@@ -23,7 +23,7 @@ Set the URL, API key, and tenant for the Synapse engine. Use a dedicated API key
 with only the scopes needed by the tools you intend to use.
 
 ```bash
-export SYNAPSE_BASE_URL="https://synapse.example.com"
+export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
 export SYNAPSE_API_KEY="YOUR_SYNAPSE_API_KEY"
 export SYNAPSE_TENANT_ID="your-tenant"
 export SYNAPSE_HTTP_TIMEOUT="15"
@@ -46,7 +46,7 @@ and environment values with your own):
     "synapse-memory": {
       "command": "synapse-mcp",
       "env": {
-        "SYNAPSE_BASE_URL": "https://synapse.example.com",
+        "SYNAPSE_BASE_URL": "http://127.0.0.1:8008",
         "SYNAPSE_API_KEY": "YOUR_SYNAPSE_API_KEY",
         "SYNAPSE_TENANT_ID": "your-tenant"
       }
