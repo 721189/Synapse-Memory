@@ -10,7 +10,7 @@ import os
 from urllib.parse import quote, urlparse
 
 import requests
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 
 def _validated_base_url(value: str) -> str:
@@ -77,7 +77,7 @@ class SynapseAPI:
         return body
 
 
-def create_server(api: SynapseAPI | None = None) -> FastMCP:
+def create_server(api: SynapseAPI | None = None) -> MCPServer:
     """Create the MCP server; injectable API adapter keeps tests deterministic."""
     if api is None:
         base_url = os.environ.get("SYNAPSE_BASE_URL", "http://127.0.0.1:8008")
@@ -93,7 +93,7 @@ def create_server(api: SynapseAPI | None = None) -> FastMCP:
             raise ValueError("SYNAPSE_TENANT_ID must contain 1–128 characters")
         api = SynapseAPI(base_url, api_key, tenant_id, timeout)
 
-    server = FastMCP(
+    server = MCPServer(
         "Synapse Memory",
         instructions=(
             "Use Synapse tools to store and retrieve tenant-scoped memory and inspect "
@@ -184,7 +184,7 @@ def create_server(api: SynapseAPI | None = None) -> FastMCP:
 
 def main() -> None:
     """Run the MCP server over stdio for local MCP hosts."""
-    create_server().run(transport="stdio")
+    create_server().run()
 
 
 if __name__ == "__main__":
