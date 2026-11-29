@@ -43,6 +43,9 @@ pgvector = [
 redis = [
     "redis>=5.0.0"
 ]
+mcp = [
+    "mcp>=1.9.0,<2.0.0"
+]
 langchain = [
     "langchain-core>=0.3.0"
 ]
