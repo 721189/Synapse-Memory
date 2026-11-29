@@ -7,7 +7,7 @@ by the engine.
 
 ## Install
 
-Use Python 3.10 or newer:
+Use Python 3.11 or newer for the MCP extra (the core Synapse SDK still supports Python 3.10):
 
 ```bash
 python -m pip install "synapse-memory-engine[mcp]==1.4.0"
@@ -18,7 +18,7 @@ The MCP adapter is being introduced in the repository source after the published
 source containing this integration or run it from a checkout:
 
 ```bash
-python -m pip install "mcp>=1.9,<2"
+python -m pip install "mcp>=2,<3"
 python -m pip install -e ./sdk/python
 ```
 
