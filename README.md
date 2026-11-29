@@ -756,7 +756,7 @@ extra from a source revision that includes the integration:
 
 ```bash
 python -m pip install -e "./sdk/python[mcp]"
-export SYNAPSE_BASE_URL="https://your-synapse-host"
+export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
 export SYNAPSE_API_KEY="YOUR_SCOPED_API_KEY"
 export SYNAPSE_TENANT_ID="your-tenant"
 synapse-mcp
