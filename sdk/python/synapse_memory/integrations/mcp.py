@@ -16,8 +16,8 @@ try:
     from mcp.server import MCPServer
 except ImportError as exc:  # pragma: no cover - exercised on Python <3.11
     raise ImportError(
-        "Synapse MCP requires Python 3.11+ and the optional dependency: "
-        'pip install "synapse-memory-engine[mcp]"'
+        "Synapse MCP requires Python 3.11+ and the optional MCP dependency. "
+        "Follow docs/mcp-server.md for source-install instructions."
     ) from exc
 
 
