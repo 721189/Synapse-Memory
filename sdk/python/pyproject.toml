@@ -43,6 +43,9 @@ pgvector = [
 redis = [
     "redis>=5.0.0"
 ]
+mcp = [
+    "mcp>=2.0.0,<3.0.0; python_version >= '3.11'"
+]
 langchain = [
     "langchain-core>=0.3.0"
 ]
@@ -75,6 +78,7 @@ dev = [
 synapse-memory = "synapse_memory.cli.synapse_cli:main"
 synapse = "synapse_memory.cli.synapse_cli:main"
 synapse-cli = "synapse_memory.cli.synapse_cli:main"
+synapse-mcp = "synapse_memory.integrations.mcp:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

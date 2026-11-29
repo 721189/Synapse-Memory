@@ -722,7 +722,7 @@ back off safely; `400`/`403`/`404` are terminal.
 pip install "synapse-memory-engine[all]"   # everything: pgvector, langchain, llamaindex, redis, local models
 ```
 
-Optional extras: `[pgvector]`, `[local-models]`, `[redis]`, `[langchain]`, `[llamaindex]`, `[all]`, `[dev]`.
+Optional extras: `[pgvector]`, `[local-models]`, `[redis]`, `[mcp]`, `[langchain]`, `[llamaindex]`, `[all]`, `[dev]`.
 
 ### 10.2 LangChain
 
@@ -747,12 +747,31 @@ from synapse_memory.integrations.llamaindex import SynapseLlamaIndexMemory
 # manager/searcher/decay/packer/embedder wiring as LangChain.
 ```
 
-### 10.4 Other languages
+### 10.4 Model Context Protocol (MCP)
 
-Any HTTP client works â€” the contract is just the envelope + API key header
+An optional stdio MCP server exposes tenant-scoped memory retrieval/creation and
+metadata-only agent-run inspection through the authenticated HTTP API. It does
+not access storage directly or accept tenant overrides. Install the optional
+extra from a source revision that includes the integration:
+
+```bash
+python -m pip install -e "./sdk/python[mcp]"
+export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
+export SYNAPSE_API_KEY="YOUR_SCOPED_API_KEY"
+export SYNAPSE_TENANT_ID="your-tenant"
+synapse-mcp
+```
+
+See [MCP server setup and security](docs/mcp-server.md) for the tool list,
+required API scopes, client configuration, and limitations. The published
+PyPI 1.4.0 artifact predates this repository-source integration; it will be
+available through a subsequent SDK release.
+
+### 10.5 Other languages
+
+Any HTTP client works — the contract is just the envelope + API key header
 (see [`docs/api-reference.md`](docs/api-reference.md)). The Node gateway (`server.ts`) also exposes
 `/api/*` aliases consumed by the React dashboard.
-
 ---
 
 ## 11. Security Model
