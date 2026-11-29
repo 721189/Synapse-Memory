@@ -89,3 +89,33 @@ policy.
 
 This is an initial stdio integration. It is not a hosted remote MCP service and
 does not imply independent security review or production workload validation.
+
+
+## Publish to the official MCP Registry
+
+Registry publication is a separate release step. The registry stores server
+metadata, not the Python package itself. Do not publish a registry entry until
+a new `synapse-memory-engine` release containing this MCP adapter is available
+on PyPI; the existing 1.4.0 artifact does not contain it.
+
+The SDK distribution README now carries the PyPI ownership marker:
+
+```text
+mcp-name: io.github.721189/synapse-memory
+```
+
+For the next SDK release:
+
+1. Run the MCP integration tests and the complete Python CI matrix.
+2. Publish the new SDK version to PyPI with the marker included in its
+   distribution README.
+3. Create `server.json` using `mcp-publisher init`, with the name
+   `io.github.721189/synapse-memory`, package type `pypi`, identifier
+   `synapse-memory-engine`, the exact published package version, and stdio
+   transport.
+4. Authenticate with `mcp-publisher login github`, validate the metadata,
+   then publish with `mcp-publisher publish`.
+
+The GitHub-authenticated namespace must match the GitHub owner. Registry
+publication must be performed by the account owner; no registry credentials
+or publishing tokens belong in this repository.
