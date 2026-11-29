@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 from mcp.server.fastmcp import FastMCP
