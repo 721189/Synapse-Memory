@@ -7,19 +7,14 @@ by the engine.
 
 ## Install
 
-Use Python 3.11 or newer for the MCP extra (the core Synapse SDK still supports Python 3.10):
+Use Python 3.11 or newer for the MCP extra (the core Synapse SDK still supports Python 3.10).
 
-```bash
-python -m pip install "mcp>=2,<3"\npython -m pip install -e "./sdk/python[mcp]"
-```
-
-The MCP adapter is being introduced in the repository source after the published
-1.4.0 SDK artifact. Until a later SDK release includes it, install the repository
-source containing this integration or run it from a checkout:
+The published PyPI 1.4.0 artifact predates this integration. From the repository
+root, install the current source and the optional MCP dependency:
 
 ```bash
 python -m pip install "mcp>=2,<3"
-python -m pip install -e ./sdk/python
+python -m pip install -e "./sdk/python[mcp]"
 ```
 
 ## Configure
