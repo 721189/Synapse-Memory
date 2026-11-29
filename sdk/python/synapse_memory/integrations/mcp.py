@@ -11,7 +11,14 @@ import re
 from urllib.parse import quote, urlparse
 
 import requests
-from mcp.server import MCPServer
+
+try:
+    from mcp.server import MCPServer
+except ImportError as exc:  # pragma: no cover - exercised on Python <3.11
+    raise ImportError(
+        "Synapse MCP requires Python 3.11+ and the optional dependency: "
+        'pip install "synapse-memory-engine[mcp]"'
+    ) from exc
 
 
 def _validated_base_url(value: str) -> str:
