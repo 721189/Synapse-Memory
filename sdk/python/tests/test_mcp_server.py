@@ -1,9 +1,11 @@
 """Tests for the optional Synapse MCP HTTP adapter."""
 import asyncio
+import sys
 
 import pytest
 
-pytest.importorskip("mcp")
+if sys.version_info < (3, 11):
+    pytest.skip("MCP SDK v2 requires Python 3.11+", allow_module_level=True)
 
 from mcp import Client
 
