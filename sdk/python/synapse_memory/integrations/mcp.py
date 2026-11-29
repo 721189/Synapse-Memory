@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from urllib.parse import quote, urlparse
 
 import requests
@@ -123,8 +124,6 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
         Requires memories:write. Trust is always set to unverified by this tool;
         trust elevation must be handled separately by an authorized platform admin.
         """
-        import re
-
         if not content.strip() or len(content) > 32000:
             raise ValueError("content must contain 1–32000 non-whitespace characters")
         if not re.fullmatch(r"[a-z0-9_-]{1,64}", category):
@@ -159,7 +158,7 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
     @server.tool()
     def synapse_get_agent_run(run_id: str) -> dict:
         """Read one tenant-scoped agent run summary. Requires agent-runs:read."""
-        if not run_id or len(run_id) > 128:
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", run_id):
             raise ValueError("run_id must contain 1–128 characters")
         return api.request("GET", f"/api/agent-runs/{quote(run_id, safe='')}")
 
