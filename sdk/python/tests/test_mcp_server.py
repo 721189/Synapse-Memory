@@ -1,9 +1,17 @@
 """Tests for the optional Synapse MCP HTTP adapter."""
+import asyncio
+
 import pytest
 
 pytest.importorskip("mcp")
 
-from synapse_memory.integrations.mcp import SynapseAPI, _validated_base_url
+from mcp import Client
+
+from synapse_memory.integrations.mcp import (
+    SynapseAPI,
+    _validated_base_url,
+    create_server,
+)
 
 
 class FakeResponse:
@@ -47,3 +55,36 @@ def test_loopback_http_is_allowed():
 def test_url_credentials_are_rejected():
     with pytest.raises(ValueError, match="credentials"):
         _validated_base_url("https://user:password@synapse.example.com")
+
+
+
+def test_mcp_server_registers_tools_and_routes_retrieval():
+    api = SynapseAPI("https://synapse.example.com", "test-key", "tenant-a")
+    api.session = FakeSession()
+    server = create_server(api)
+
+    async def exercise():
+        async with Client(server) as client:
+            listing = await client.list_tools()
+            names = {tool.name for tool in listing.tools}
+            assert names == {
+                "synapse_retrieve_memory",
+                "synapse_create_memory",
+                "synapse_list_memories",
+                "synapse_list_agent_runs",
+                "synapse_get_agent_run",
+                "synapse_list_agent_run_events",
+            }
+            result = await client.call_tool(
+                "synapse_retrieve_memory",
+                {"query": "project preference", "max_tokens": 100},
+            )
+            assert not result.is_error
+
+    asyncio.run(exercise())
+    assert api.session.calls[0][0][0] == "POST"
+    assert api.session.calls[0][0][1] == "https://synapse.example.com/query"
+    assert api.session.calls[0][1]["json"] == {
+        "prompt": "project preference",
+        "maxTokens": 100,
+    }
