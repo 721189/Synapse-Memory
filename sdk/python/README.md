@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.721189/synapse-memory -->
+
 # Synapse Memory Python SDK
 
 Python distribution for the Synapse Memory engine. The distribution name is `synapse-memory-engine`; the import package is `synapse_memory`.
