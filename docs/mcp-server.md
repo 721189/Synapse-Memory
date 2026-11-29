@@ -10,7 +10,7 @@ by the engine.
 Use Python 3.11 or newer for the MCP extra (the core Synapse SDK still supports Python 3.10):
 
 ```bash
-python -m pip install "synapse-memory-engine[mcp]==1.4.0"
+python -m pip install "mcp>=2,<3"\npython -m pip install -e "./sdk/python[mcp]"
 ```
 
 The MCP adapter is being introduced in the repository source after the published
