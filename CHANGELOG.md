@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 — unreleased
+## 1.5.0 — MCP server and SDK release
 
 - **MCP server integration:** add an optional Python 3.11+ stdio MCP server backed by the authenticated Synapse HTTP API, with tenant-bound memory tools and metadata-only agent-run inspection. The `synapse-mcp` entry point and `mcp` extra are included in the SDK distribution; trust elevation and destructive operations are intentionally excluded.
 - **Distribution metadata:** align SDK, legacy setup, client, OpenAPI, and workspace versions at 1.5.0. The package README carries the official MCP Registry ownership marker. Registry publication remains a separate step after the PyPI artifact is released.
