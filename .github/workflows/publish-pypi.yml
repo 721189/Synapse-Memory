@@ -44,7 +44,7 @@ jobs:
       - name: Install build tooling and SDK with test dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel build twine
-          pip install -e "sdk/python[pgvector,langchain,llamaindex,dev]"
+          pip install -e "sdk/python[pgvector,langchain,llamaindex,mcp,dev]"
 
       - name: Test SDK
         env:

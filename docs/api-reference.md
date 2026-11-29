@@ -1,6 +1,6 @@
 # Synapse Memory API Contract
 
-**Engine version:** 1.4.0 — **HTTP API compat:** v1
+**Engine version:** 1.5.0 — **HTTP API compat:** v1
 **Base URL:** `http://<host>:8008` (engine); the gateway proxies `/api/*` to it.
 **Auth:** `X-Synapse-API-Key` header (or `Authorization: Bearer <key>`) on all
 endpoints except the unauthenticated telemetry probes (`/liveness`, `/readiness`,

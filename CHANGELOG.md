@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 — MCP server and SDK release
+
+- **MCP server integration:** add an optional Python 3.11+ stdio MCP server backed by the authenticated Synapse HTTP API, with tenant-bound memory tools and metadata-only agent-run inspection. The `synapse-mcp` entry point and `mcp` extra are included in the SDK distribution; trust elevation and destructive operations are intentionally excluded.
+- **Distribution metadata:** align SDK, legacy setup, client, OpenAPI, and workspace versions at 1.5.0. The package README carries the official MCP Registry ownership marker. Registry publication remains a separate step after the PyPI artifact is released.
+
 ## Unreleased
 
 - **Open-core licensing:** license the current Synapse Memory developer repository and Python SDK source under Apache License 2.0; include the license in SDK distributions and define separate terms for future managed-cloud/enterprise services. This change applies only to repository revisions and package artifacts that include it; previously published versions and tagged releases retain their existing license terms.

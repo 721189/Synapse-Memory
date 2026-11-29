@@ -89,7 +89,7 @@ normal signed-tag workflow.
 3. Tag and push — the tag must equal `v<version>`:
 
    ```bash
-   VERSION=1.4.0
+   VERSION=1.5.0
    git tag -s "v${VERSION}"
    git push origin "v${VERSION}"
    ```

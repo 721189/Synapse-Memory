@@ -23,6 +23,16 @@ pip install synapse-memory-engine          # from PyPI
 pip install -e .
 ```
 
+## Optional MCP server
+
+Install the MCP extra on Python 3.11 or newer:
+
+```bash
+python -m pip install "synapse-memory-engine[mcp]"
+```
+
+Configure `SYNAPSE_BASE_URL`, `SYNAPSE_API_KEY`, and `SYNAPSE_TENANT_ID`, then run `synapse-mcp` over stdio. The server exposes tenant-scoped memory retrieval/creation and metadata-only agent-run inspection. See the [MCP server guide](https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md) for client configuration, required scopes, and security limitations. The MCP extra is optional; the core SDK remains compatible with Python 3.10.
+
 ## REST client quick start
 
 Use `SynapseClient` when connecting an application to a running Synapse API:
