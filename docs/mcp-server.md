@@ -101,7 +101,7 @@ on PyPI; the existing 1.4.0 artifact does not contain it.
 The SDK distribution README now carries the PyPI ownership marker:
 
 ```text
-mcp-name: io.github.721189/synapse-memory
+<!-- mcp-name: io.github.721189/synapse-memory -->
 ```
 
 For the next SDK release:
