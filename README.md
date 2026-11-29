@@ -55,7 +55,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (source release 1.5.0) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** (v1.5.0) is a persistent, encrypted, multi-tenant memory layer that solves the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
