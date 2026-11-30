@@ -50,14 +50,14 @@ langchain = [
     "langchain-core>=0.3.0"
 ]
 llamaindex = [
-    "llama-index-core>=0.13.0"
+    "llama-index-core>=0.14.25"
 ]
 all = [
     "sentence-transformers>=5.0.0",
     "psycopg2-binary>=2.9.9.1",
     "pgvector>=0.4.0",
     "langchain-core>=0.3.0",
-    "llama-index-core>=0.13.0",
+    "llama-index-core>=0.14.25",
     "redis>=5.0.0"
 ]
 dev = [
