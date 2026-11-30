@@ -41,7 +41,7 @@ pgvector = [
     "pgvector>=0.4.0"
 ]
 redis = [
-    "redis>=5.0.0"
+    "redis>=8.1.0"
 ]
 mcp = [
     "mcp>=2.0.0,<3.0.0; python_version >= '3.11'"
@@ -58,7 +58,7 @@ all = [
     "pgvector>=0.4.0",
     "langchain-core>=0.3.0",
     "llama-index-core>=0.13.0",
-    "redis>=5.0.0"
+    "redis>=8.1.0"
 ]
 dev = [
     "flake8>=7.0.0",
