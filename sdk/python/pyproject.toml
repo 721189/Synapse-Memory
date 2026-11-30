@@ -18,7 +18,7 @@ dependencies = [
     "fastapi>=0.115.0",
     "pydantic>=2.10.0",
     "uvicorn>=0.34.0",
-    "cryptography>=42.0.0",
+    "cryptography>=50.0.2",
     "requests>=2.31.0",
     "numpy>=1.26.0",
     # Direct floor for the HTTP dependency graph: the resolver otherwise picks
