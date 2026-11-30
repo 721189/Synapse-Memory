@@ -3,6 +3,44 @@
 Contributions are welcome. By contributing, you agree that your contribution
 will be made available under the repository's [Apache License 2.0](LICENSE).
 
+## Start here
+
+New to the project? The commands below set up the development environment and
+run the fast checks. You need Python 3.10 or newer, Node.js 20.19 or newer, and
+`make`.
+
+```bash
+git clone https://github.com/721189/Synapse-Memory.git
+cd Synapse-Memory
+make install
+make test-fast
+```
+
+`make install` creates `.venv` and installs the Python and Node dependencies.
+`make test-fast` runs the focused security and contract regression tests without
+a database. Before opening a pull request, run the full checks when practical:
+
+```bash
+make check
+make build
+```
+
+`make check` runs linting, type checks, and the Python test suite. `make build`
+builds the dashboard and bundled gateway. Run `make test` to run the Python
+test suite on its own. See `make help` for the other available tasks.
+
+## Find a task
+
+- Check [open issues](https://github.com/721189/Synapse-Memory/issues) before
+  starting work, so you can avoid duplicating an existing effort.
+- For a bug or developer-experience suggestion, use the repository's issue
+  templates and include the smallest reproducible example you can.
+- For a larger feature or behavior change, open an issue first to agree on the
+  scope before investing in implementation.
+- Keep pull requests focused. Add or update tests for behavior changes and
+  update the relevant documentation when changing an API, configuration, or
+  user-facing behavior.
+
 ## Developer Certificate of Origin
 
 Every contribution must include a Developer Certificate of Origin (DCO)
@@ -20,18 +58,6 @@ We do not require a separate Contributor License Agreement at this time.
 Contributions are accepted under Apache License 2.0; no contribution grants
 the project owner a separate right to relicense your work under proprietary
 terms.
-
-## Development Workflow
-
-1. Fork and clone the repository.
-2. Create an isolated Python environment and install the SDK development
-   dependencies as described in the repository documentation.
-3. Create a focused branch with a descriptive name.
-4. Follow the existing code style and type annotations.
-5. Add or update tests for behavior changes.
-6. Update documentation when changing an API, configuration, or user-facing
-   behavior.
-7. Run the relevant tests, linting, type checks, and packaging checks locally.
 
 ## Pull Request Process
 
