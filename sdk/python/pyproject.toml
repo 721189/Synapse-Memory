@@ -71,7 +71,7 @@ dev = [
     # 3.3.23.x, so any `types-cryptography>=42` pin is unsatisfiable; cryptography
     # itself ships inline types (py.typed) since 3.4, and this project requires
     # >=42, so mypy reads the real annotations from the package.
-    "types-requests>=2.32.0"
+    "types-requests>=2.33.0.20261030"
 ]
 
 [project.scripts]
