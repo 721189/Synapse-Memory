@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.721189/synapse-memory",
   "title": "Synapse Memory",
-  "description": "Tenant-scoped memory and AI agent execution reliability tools over the authenticated Synapse Memory API.",
+  "description": "Tenant-scoped memory and agent-run tools over the authenticated Synapse Memory API.",
   "version": "1.5.1",
   "websiteUrl": "https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md",
   "repository": {
