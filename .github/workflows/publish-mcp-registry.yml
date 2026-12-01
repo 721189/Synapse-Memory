@@ -1,0 +1,108 @@
+name: Publish to MCP Registry
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mcp-registry-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Validate and publish MCP metadata
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release version
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c "import tomllib; print(tomllib.load(open('sdk/python/pyproject.toml', 'rb'))['project']['version'])")"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            test "$TAG_VERSION" = "$VERSION" || {
+              echo "::error::Tag $TAG_VERSION does not match SDK version $VERSION"
+              exit 1
+            }
+          fi
+          jq --arg version "$VERSION" '
+            .version = $version
+            | .packages[0].version = $version
+            | .packages[0].runtimeArguments[1].value = ("synapse-memory-engine[mcp]==" + $version)
+          ' server.json > server.json.tmp
+          mv server.json.tmp server.json
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing Synapse Memory MCP metadata for SDK $VERSION"
+
+      - name: Wait for the matching PyPI release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://pypi.org/pypi/synapse-memory-engine/$VERSION/json"
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error "$url" -o /tmp/pypi-release.json; then
+              python - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("/tmp/pypi-release.json").read_text())
+          info = data["info"]
+          assert info["name"] == "synapse-memory-engine"
+          assert info["version"] == "${{ steps.release.outputs.version }}"
+          print("Verified PyPI release:", info["name"], info["version"])
+          PY
+              exit 0
+            fi
+            echo "PyPI release not visible yet (attempt $attempt/60); retrying in 10 seconds."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for synapse-memory-engine==$VERSION on PyPI."
+          exit 1
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+          chmod +x ./mcp-publisher
+
+      - name: Validate server metadata
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate to MCP Registry with GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server metadata
+        run: ./mcp-publisher publish server.json
