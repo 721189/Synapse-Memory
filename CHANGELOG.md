@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 — MCP Registry distribution compatibility
+
+- Add `synapse-memory-engine` as an MCP console-script alias so PyPI clients that launch the distribution identifier can start the MCP stdio server.
+- Add official MCP Registry metadata and a GitHub Actions OIDC publisher. The workflow waits for the matching PyPI artifact and verifies the publisher CLI with Sigstore before publishing.
+- Align SDK, workspace, API, and client version metadata at 1.5.1.
+
+
 ## 1.5.0 — MCP server and SDK release
 
 - **MCP server integration:** add an optional Python 3.11+ stdio MCP server backed by the authenticated Synapse HTTP API, with tenant-bound memory tools and metadata-only agent-run inspection. The `synapse-mcp` entry point and `mcp` extra are included in the SDK distribution; trust elevation and destructive operations are intentionally excluded.
