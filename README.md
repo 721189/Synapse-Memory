@@ -752,10 +752,10 @@ from synapse_memory.integrations.llamaindex import SynapseLlamaIndexMemory
 An optional stdio MCP server exposes tenant-scoped memory retrieval/creation and
 metadata-only agent-run inspection through the authenticated HTTP API. It does
 not access storage directly or accept tenant overrides. Install the optional
-extra from a source revision that includes the integration:
+extra from the published SDK (Python 3.11 or newer):
 
 ```bash
-python -m pip install -e "./sdk/python[mcp]"
+python -m pip install "synapse-memory-engine[mcp]==1.5.1"
 export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
 export SYNAPSE_API_KEY="YOUR_SCOPED_API_KEY"
 export SYNAPSE_TENANT_ID="your-tenant"
@@ -1032,7 +1032,7 @@ Synapse-Memory/
 | Version | Date | Highlights |
 |---|---|---|
 | **1.5.1** | 2026-12-01 | Published to PyPI under Apache 2.0; adds the MCP distribution launcher alias and publishes `io.github.721189/synapse-memory` to the official MCP Registry through GitHub Actions OIDC. |
-| **1.5.0** | 2026-11-30 | MCP stdio server backed by the authenticated Synapse API; tenant-bound memory tools and metadata-only agent-run inspection. |
+| **1.5.0** | — | MCP stdio server backed by the authenticated Synapse API; tenant-bound memory tools and metadata-only agent-run inspection. |
 | **1.4.0** | 2026-10-30 | Agent run guard and persistent tenant-scoped run traces; PyPI artifact published with provenance and retains its original proprietary terms. |
 | **1.3.1** | 2026-10-27 | Correctness and release hardening: pgvector halfvec HNSW compatibility for shipped 3,072-dimensional embeddings; guard against implicit embedding-width changes; safer SDK retry semantics; Compose failure diagnostics; aligned version metadata; least-privilege migration-role validation; tenant aliases; production gateway data hygiene. Python SDK published to PyPI. |
 | **1.2.0** | 2026-10-15 | Production-hardening release: NULL-safe RRF, combined-protection encryption (`content` + `content_plain`), `S = R Ã— D` decay composition, fail-closed gateway, thread-safe pooling, Helm split workloads (18 contract tests), load/resilience suite (17 tests), `/metrics`, distributed rate limiting, least-privilege roles, `SynapseClient`, retrieval-eval corpus |
