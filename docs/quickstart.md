@@ -18,17 +18,15 @@ source .venv/bin/activate
 .venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.4.0
+python -m pip install synapse-memory-engine==1.5.1
 ```
 
 The package is named `synapse-memory-engine`; the Python import is
-`synapse_memory`. PyPI version `1.4.0` was published on 2026-10-30 and retains the license notice
-and distribution terms included in that artifact; the later Apache 2.0 source
-migration does **not** retroactively relicense it. The current repository source
-is Apache 2.0, and that license applies to subsequent package artifacts built
-from revisions that include the Apache 2.0 license notice. Third-party
-dependencies retain their own licenses. See [LICENSE](../LICENSE) and the
-[licensing policy](licensing.md).
+`synapse_memory`. Version `1.5.1` was published to PyPI on 2026-12-01 from the
+Apache-2.0-licensed source. The older `1.4.0` artifact retains its original
+proprietary distribution terms; the later license change does **not** apply
+retroactively. Third-party dependencies retain their own licenses. See
+[LICENSE](../LICENSE) and the [licensing policy](licensing.md).
 
 ### 2. Start a local engine
 
