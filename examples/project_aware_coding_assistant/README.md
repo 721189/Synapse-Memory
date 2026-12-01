@@ -1,5 +1,7 @@
 # Project-Aware Coding Assistant
 
+> **SDK compatibility:** the example uses the current Synapse Memory Python SDK API (1.5.1). Install the SDK from the repository checkout as shown below; for released-package usage see the [PyPI package](https://pypi.org/project/synapse-memory-engine/).
+
 A FastAPI application providing project-scoped context management for coding
 agents. It stores projects, documents, code snippets, and cross-project links,
 with semantic search across all artifacts.
