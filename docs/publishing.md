@@ -70,10 +70,11 @@ through the version-tag workflow.
    A pending publisher registers a new project on its first successful OIDC
    publish — no API token is created or stored. Synapse's publisher is already
    configured; the successful 1.5.1 run verifies this path.
-2. **GitHub — `pypi` environment.** Repo → Settings → Environments → New
-   environment named `pypi`. Require reviewer approval for production releases
-   where possible. A tag-triggered package workflow validates/builds the SDK;
-   it is not a substitute for the full main-branch CI and deployment smoke test.
+2. **GitHub — `pypi` environment.** The repository's `pypi` environment is
+   configured and was exercised by the successful 1.5.1 release. Review its
+   protection rules under Settings → Environments; require reviewer approval
+   for production releases where appropriate. The tag-triggered package workflow
+   is not a substitute for full main-branch CI and deployment smoke testing.
 
 ## Release procedure
 
