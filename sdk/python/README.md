@@ -2,6 +2,8 @@
 
 # Synapse Memory Python SDK
 
+> **Current release: 1.5.1** — install with `pip install synapse-memory-engine==1.5.1`. The package includes the optional MCP server extra; see the [MCP setup guide](../../docs/mcp-server.md). Published under Apache 2.0.
+
 Python distribution for the Synapse Memory engine. The distribution name is `synapse-memory-engine`; the import package is `synapse_memory`.
 
 ## Features
