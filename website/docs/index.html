@@ -38,6 +38,7 @@
           <b>ON THIS PAGE</b>
           <a href="#version-status">Version status</a>
           <a href="#quickstart">Local quickstart</a>
+          <a href="#mcp-server">MCP server</a>
           <a href="#run-controls">Run controls</a>
           <a href="#run-traces">Run traces</a>
           <a href="#production">Production setup</a>
@@ -81,7 +82,7 @@ python -m pip install synapse-memory-engine==1.5.1</code></pre>
                 <pre><code id="docs-install-win">python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.4.0</code></pre>
+python -m pip install synapse-memory-engine==1.5.1</code></pre>
               </div>
             </div>
 
@@ -140,8 +141,21 @@ with SynapseClient(
             </div>
           </section>
 
+          <section class="docs-section" id="mcp-server">
+            <span class="docs-index">03 / MCP INTEGRATION</span>
+            <h2>Connect an MCP-compatible client</h2>
+            <p>Synapse Memory 1.5.1 includes an optional stdio MCP server. Its official Registry identifier is <code>io.github.721189/synapse-memory</code>. The registry publishes discovery metadata; the Python package is installed from PyPI.</p>
+            <div class="code-panel">
+              <div class="code-panel-head"><span>INSTALL AND LAUNCH · PYTHON 3.11+</span><button class="copy-button" type="button" data-copy="#mcp-install">Copy</button></div>
+              <pre><code id="mcp-install">uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.1" synapse-memory-engine</code></pre>
+            </div>
+            <p>Configure the MCP client process with <code>SYNAPSE_BASE_URL</code>, <code>SYNAPSE_API_KEY</code>, and <code>SYNAPSE_TENANT_ID</code>. Use a dedicated, least-privilege API key. Never commit credentials to client configuration or expose a development-open engine to a network.</p>
+            <p>The server exposes tenant-bound memory retrieval and creation plus metadata-only agent-run inspection. It does not provide hard-delete, tenant override, API-key administration, or trust-elevation tools.</p>
+            <p><a href="https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md" target="_blank" rel="noreferrer">Read the complete MCP setup, client configuration, tool scopes, and security boundaries ↗</a></p>
+          </section>
+
           <section class="docs-section" id="run-controls">
-            <span class="docs-index">03 / SOURCE TREE FEATURE</span>
+            <span class="docs-index">04 / PUBLISHED SDK FEATURE</span>
             <h2>Opt-in execution controls</h2>
             <p>The published 1.5.1 SDK includes <code>SynapseRun</code> and <code>RunPolicy</code> for work that an application explicitly routes through the guard. The guard can account for steps and tool calls, check a cooperative deadline, detect repeated failed calls, and record metadata-only events.</p>
             <div class="code-panel">
@@ -167,7 +181,7 @@ with SynapseRun(policy=policy) as run:
           </section>
 
           <section class="docs-section" id="run-traces">
-            <span class="docs-index">04 / SOURCE TREE FEATURE</span>
+            <span class="docs-index">05 / PUBLISHED SDK FEATURE</span>
             <h2>Persistent run traces and retrieval evidence</h2>
             <p>The 1.5.1 SDK includes tenant-scoped run summaries and chronological event APIs. A run can be linked to retrieval evidence: memory IDs, ranks, allowlisted score metadata, token cost, packed/not-packed decisions, and provenance lineage.</p>
             <div class="endpoint-list">
