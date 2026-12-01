@@ -53,10 +53,10 @@
             <div class="version-callout">
               <div class="version-callout-icon">i</div>
               <div>
-                <h3>SDK 1.4.0 is published; the current source tree has moved on.</h3>
-                <p><strong>PyPI:</strong> <code>synapse-memory-engine==1.4.0</code> was published on Oct 30, 2026 with provenance. It includes the opt-in run guard and persistent run-trace APIs documented below.</p>
-                <p><strong>Repository:</strong> current main-branch source is licensed under Apache 2.0 and contains additional changes that have not yet been released as a new package version.</p>
-                <p><strong>Important:</strong> the published 1.4.0 artifact contains a proprietary license notice and retains those original distribution terms. The current Apache 2.0 repository license does not retroactively change the published artifact's terms.</p>
+                <h3>SDK 1.5.1 is the current published release.</h3>
+                <p><strong>PyPI:</strong> <code>synapse-memory-engine==1.5.1</code> was published on Dec 1, 2026 under Apache 2.0. It includes the MCP stdio server, distribution launcher aliases, and the documented memory and agent-run APIs.</p>
+                <p><strong>MCP Registry:</strong> <code>io.github.721189/synapse-memory</code> has been published to the official MCP Registry. The registry stores server metadata; clients download the package from PyPI.</p>
+                <p><strong>License history:</strong> the older 1.4.0 artifact retains the proprietary terms included in that distribution. The Apache 2.0 license in 1.5.1 does not retroactively change 1.4.0.</p>
               </div>
             </div>
             <p>For the precise boundary between the Apache 2.0 repository source and previously published package artifacts, see the <a href="https://github.com/721189/Synapse-Memory/blob/main/docs/licensing.md" target="_blank" rel="noreferrer">licensing policy</a>.</p>
@@ -74,7 +74,7 @@
                 <pre><code id="docs-install">python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.4.0</code></pre>
+python -m pip install synapse-memory-engine==1.5.1</code></pre>
               </div>
               <div class="code-panel">
                 <div class="code-panel-head"><span>WINDOWS POWERSHELL</span><button class="copy-button" type="button" data-copy="#docs-install-win">Copy</button></div>
@@ -143,9 +143,9 @@ with SynapseClient(
           <section class="docs-section" id="run-controls">
             <span class="docs-index">03 / SOURCE TREE FEATURE</span>
             <h2>Opt-in execution controls</h2>
-            <p>The repository's 1.4.0 source includes <code>SynapseRun</code> and <code>RunPolicy</code> for work that an application explicitly routes through the guard. The guard can account for steps and tool calls, check a cooperative deadline, detect repeated failed calls, and record metadata-only events.</p>
+            <p>The published 1.5.1 SDK includes <code>SynapseRun</code> and <code>RunPolicy</code> for work that an application explicitly routes through the guard. The guard can account for steps and tool calls, check a cooperative deadline, detect repeated failed calls, and record metadata-only events.</p>
             <div class="code-panel">
-              <div class="code-panel-head"><span>ILLUSTRATIVE SOURCE API · 1.4.0</span><button class="copy-button" type="button" data-copy="#run-policy-code">Copy</button></div>
+              <div class="code-panel-head"><span>PUBLISHED SDK API · 1.5.1</span><button class="copy-button" type="button" data-copy="#run-policy-code">Copy</button></div>
               <pre><code id="run-policy-code">from synapse_memory.runtime import RunPolicy, SynapseRun
 
 policy = RunPolicy(
@@ -162,14 +162,14 @@ with SynapseRun(policy=policy) as run:
         lookup_customer,
     )</code></pre>
             </div>
-            <div class="note note-warning"><strong>Important limits:</strong> the run-guard API is included in the published 1.4.0 package; later main-branch additions may not be included until a subsequent release. Guards apply only to calls explicitly routed through <code>SynapseRun</code>; they do not intercept arbitrary framework/tool calls. Deadlines are cooperative and cannot forcibly interrupt a synchronous tool that is already running. A retry-safe flag is an application assertion, not proof of idempotency.</div>
+            <div class="note note-warning"><strong>Important limits:</strong> the run-guard API is included in the published 1.5.1 package. Guards apply only to calls explicitly routed through <code>SynapseRun</code>; they do not intercept arbitrary framework/tool calls. Deadlines are cooperative and cannot forcibly interrupt a synchronous tool that is already running. A retry-safe flag is an application assertion, not proof of idempotency.</div>
             <p>Applications supply their own postconditions for tool outcomes. Synapse records whether that supplied check passed or failed; it cannot independently prove that the check represents the user's real-world objective.</p>
           </section>
 
           <section class="docs-section" id="run-traces">
             <span class="docs-index">04 / SOURCE TREE FEATURE</span>
             <h2>Persistent run traces and retrieval evidence</h2>
-            <p>The 1.4.0 source includes tenant-scoped run summaries and chronological event APIs. A run can be linked to retrieval evidence: memory IDs, ranks, allowlisted score metadata, token cost, packed/not-packed decisions, and provenance lineage.</p>
+            <p>The 1.5.1 SDK includes tenant-scoped run summaries and chronological event APIs. A run can be linked to retrieval evidence: memory IDs, ranks, allowlisted score metadata, token cost, packed/not-packed decisions, and provenance lineage.</p>
             <div class="endpoint-list">
               <div><span>POST</span><code>/api/agent-runs</code><small>Create a run summary · agent-runs:write</small></div>
               <div><span>POST</span><code>/api/agent-runs/{run_id}/events</code><small>Append an event · agent-runs:write</small></div>
@@ -222,7 +222,7 @@ with SynapseRun(policy=policy) as run:
               <details><summary>HTTP 429</summary><p>The configured rate limit was reached. Back off and review <code>RATE_LIMIT_PER_MIN</code> and Redis configuration.</p></details>
               <details><summary>Readiness returns 503</summary><p>Inspect engine logs and verify database connectivity, schema availability, and the runtime database role.</p></details>
               <details><summary>Retrieval returns an empty context</summary><p>Confirm the memory write succeeded and inspect engine logs. The deterministic hash embedder is not semantic; use a real embedding provider to evaluate semantic retrieval.</p></details>
-              <details><summary>Can I use 1.4.0 from PyPI?</summary><p>Yes. Version 1.4.0 was published on Oct 30, 2026. Its artifact retains the proprietary terms included in that distribution. The current repository source is Apache 2.0; that later license change does not retroactively apply to the published artifact.</p></details>
+              <details><summary>Which version should I install?</summary><p>Install <code>synapse-memory-engine==1.5.1</code> from PyPI. It is published under Apache 2.0 and includes the MCP server. The older 1.4.0 artifact retains its original proprietary terms.</p></details>
             </div>
           </section>
 
