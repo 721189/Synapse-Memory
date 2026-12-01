@@ -99,7 +99,6 @@ normal signed-tag workflow.
    installs the wheel into a **fresh venv** and imports it (proving the
    published artifact is self-contained and owns the `synapse_memory` import)
    → publishes via OIDC.
-6. The `publish-mcp-registry.yml` workflow waits for the exact PyPI version to become available, validates `server.json`, then publishes its metadata to the official MCP Registry using GitHub Actions OIDC. The MCP registry stores metadata only; it does not host the wheel.
 5. Post-release smoke (the workflow proves wheel installation/import; a separate
    disposable PostgreSQL/pgvector smoke is still required for deployment readiness):
 
@@ -107,6 +106,8 @@ normal signed-tag workflow.
    python -m venv /tmp/smoke && /tmp/smoke/bin/pip install "synapse-memory-engine==<version>"
    /tmp/smoke/bin/python -c "import synapse_memory; print(synapse_memory.__version__)"
    ```
+
+6. The `publish-mcp-registry.yml` workflow waits for the exact PyPI version to become available, validates `server.json`, then publishes its metadata to the official MCP Registry using GitHub Actions OIDC. The MCP Registry stores metadata only; it does not host the wheel.
 
 `workflow_dispatch` runs the identical pipeline without the upload — use it to
 dry-run the build/verify stages at any time.
