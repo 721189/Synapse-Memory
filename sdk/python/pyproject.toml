@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # owned by an unrelated third-party project. Import package stays `synapse_memory`.
 # See docs/publishing.md.
 name = "synapse-memory-engine"
-version = "1.5.0"
+version = "1.5.1"
 authors = [{name = "Synapse Cognitive Systems", email = "singhshivam20009@gmail.com"}]
 description = "Tenant-aware memory and execution reliability infrastructure for AI agents, with hybrid retrieval, token-budgeted context, run traces, and an optional MCP server."
 license = "Apache-2.0"
@@ -79,6 +79,7 @@ synapse-memory = "synapse_memory.cli.synapse_cli:main"
 synapse = "synapse_memory.cli.synapse_cli:main"
 synapse-cli = "synapse_memory.cli.synapse_cli:main"
 synapse-mcp = "synapse_memory.integrations.mcp:main"
+synapse-memory-engine = "synapse_memory.integrations.mcp:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
