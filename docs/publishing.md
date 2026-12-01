@@ -91,7 +91,7 @@ through the version-tag workflow.
 3. Tag and push — the tag must equal `v<version>`:
 
    ```bash
-   VERSION=1.5.1
+   VERSION=1.5.2  # example; replace with the version being released
    git tag -a "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
    git push origin "v${VERSION}"
    ```
@@ -111,8 +111,8 @@ through the version-tag workflow.
 
 6. The `publish-mcp-registry.yml` workflow waits for the exact PyPI version to become available, validates `server.json`, then publishes its metadata to the official MCP Registry using GitHub Actions OIDC. The MCP Registry stores metadata only; it does not host the wheel.
 
-`workflow_dispatch` runs the identical pipeline without the upload — use it to
-dry-run the build/verify stages at any time.
+`workflow_dispatch` is validation-only: it checks the selected main-branch
+metadata and does not publish. Publishing is restricted to verified version tags.
 
 ## Yanking
 
