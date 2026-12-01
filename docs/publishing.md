@@ -93,7 +93,7 @@ through the version-tag workflow.
 
    ```bash
    VERSION=1.5.2  # example; replace with the version being released
-   git tag -a "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
+   git tag -s "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
    git push origin "v${VERSION}"
    ```
 
