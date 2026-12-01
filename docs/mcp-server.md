@@ -1,50 +1,59 @@
 # Synapse Memory MCP server
 
 Synapse provides an optional Model Context Protocol (MCP) server for MCP-compatible
-clients. It is a thin stdio adapter over the existing Synapse HTTP API: authentication,
-authorization scopes, tenant binding, rate limits, and storage isolation remain enforced
-by the engine.
+clients. It is a thin stdio adapter over the authenticated Synapse HTTP API:
+authentication, authorization scopes, tenant binding, rate limits, and storage
+isolation remain enforced by the engine.
 
-## Install
+## Requirements and install
 
-Use Python 3.11 or newer for the MCP extra (the core Synapse SDK still supports Python 3.10).
-
-The published PyPI 1.4.0 artifact predates this integration. From the repository
-root, install the current source and the optional MCP dependency:
+The MCP adapter requires Python 3.11 or newer. Install the published SDK with
+its optional MCP extra:
 
 ```bash
-python -m pip install "mcp>=2,<3"
-python -m pip install -e "./sdk/python[mcp]"
+uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.1" synapse-memory-engine
+```
+
+The `synapse-memory-engine` console command is an MCP launcher alias. The
+existing `synapse-mcp` command remains available after installing the extra
+with pip:
+
+```bash
+python -m pip install "synapse-memory-engine[mcp]==1.5.1"
+synapse-mcp
 ```
 
 ## Configure
 
-Set the URL, API key, and tenant for the Synapse engine. Use a dedicated API key
-with only the scopes needed by the tools you intend to use.
+Set the URL, API key, and tenant for the Synapse engine. Use a dedicated API
+key with only the scopes needed by the tools you intend to use.
 
-```bash
-export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
-export SYNAPSE_API_KEY="YOUR_SYNAPSE_API_KEY"
-export SYNAPSE_TENANT_ID="your-tenant"
-export SYNAPSE_HTTP_TIMEOUT="15"
-synapse-mcp
-```
+- `SYNAPSE_BASE_URL`: engine base URL; defaults to
+  `http://127.0.0.1:8008`. Non-loopback endpoints require HTTPS.
+- `SYNAPSE_API_KEY`: required for authenticated API access. Treat it as a secret.
+- `SYNAPSE_TENANT_ID`: tenant bound to the API key; defaults to `default`.
+- `SYNAPSE_HTTP_TIMEOUT`: request timeout in seconds; defaults to `15` and
+  must be between 1 and 120.
 
-For a local development engine, the default URL is
-`http://127.0.0.1:8008`. Non-loopback endpoints require HTTPS. Do not expose the
-development-open local engine to a network. Never put API keys in MCP tool arguments,
-client configuration committed to source control, or logs.
+Do not expose the development-open local engine to a network. Never put API
+keys in MCP tool arguments, client configuration committed to source control,
+or logs.
 
 ## MCP client configuration
 
-Example for a local MCP client that launches stdio processes (replace the path
-and environment values with your own):
+Example for a local MCP client that supports the Registry package metadata
+and `uvx` runtime:
 
 ```json
 {
   "mcpServers": {
     "synapse-memory": {
-      "command": "synapse-mcp",
+      "command": "uvx",
+      "args": [
+        "--python", "3.11",
+        "--from", "synapse-memory-engine[mcp]==1.5.1",
+        "synapse-memory-engine"
+      ],
       "env": {
         "SYNAPSE_BASE_URL": "http://127.0.0.1:8008",
         "SYNAPSE_API_KEY": "YOUR_SYNAPSE_API_KEY",
@@ -66,16 +75,17 @@ and environment values with your own):
 | `synapse_get_agent_run` | `agent-runs:read` | Read one run summary |
 | `synapse_list_agent_run_events` | `agent-runs:read` | Read chronological metadata-only events |
 
-No tool accepts a tenant override. The configured tenant header is passed to the
-engine, which validates it against the API key. The adapter intentionally omits
-hard-delete, retract, clear, API-key administration, and trust-elevation tools.
-Use the engine's normal authenticated API for those administrative workflows.
+No tool accepts a tenant override. The configured tenant header is passed to
+the engine, which validates it against the API key. The adapter intentionally
+omits hard-delete, retract, clear, API-key administration, and trust-elevation
+tools. Use the engine's normal authenticated API for those administrative
+workflows.
 
 Run events are metadata-only by design. Raw prompts, memory contents, tool
 arguments, and tool results are not exposed by the run-event API. Retrieved
 memory content can itself be sensitive; MCP clients and model providers may
-receive tool output, so connect only trusted clients and apply your data-handling
-policy.
+receive tool output, so connect only trusted clients and apply your
+data-handling policy.
 
 ## Local smoke test
 
@@ -87,35 +97,25 @@ policy.
 6. If run-trace tools are needed, use an API key with `agent-runs:read`
    and test against a run created in that same tenant.
 
-This is an initial stdio integration. It is not a hosted remote MCP service and
-does not imply independent security review or production workload validation.
-
+This is a stdio integration, not a hosted remote MCP service. Registry
+publication makes the server discoverable; it does not host the Python package
+or imply independent security review or production workload validation.
 
 ## Publish to the official MCP Registry
 
-Registry publication is a separate release step. The registry stores server
-metadata, not the Python package itself. Do not publish a registry entry until
-a new `synapse-memory-engine` release containing this MCP adapter is available
-on PyPI; the existing 1.4.0 artifact does not contain it.
+The SDK package is published to PyPI first. The repository's
+`.github/workflows/publish-mcp-registry.yml` workflow waits for the exact
+version to become available on PyPI, validates `server.json`, and publishes
+the metadata to the official MCP Registry using GitHub Actions OIDC. No
+registry token or publishing secret is stored in the repository.
 
-The SDK distribution README now carries the PyPI ownership marker:
+The PyPI distribution README contains the ownership marker:
 
 ```text
 <!-- mcp-name: io.github.721189/synapse-memory -->
 ```
 
-For the next SDK release:
-
-1. Run the MCP integration tests and the complete Python CI matrix.
-2. Publish the new SDK version to PyPI with the marker included in its
-   distribution README.
-3. Create `server.json` using `mcp-publisher init`, with the name
-   `io.github.721189/synapse-memory`, package type `pypi`, identifier
-   `synapse-memory-engine`, the exact published package version, and stdio
-   transport.
-4. Authenticate with `mcp-publisher login github`, validate the metadata,
-   then publish with `mcp-publisher publish`.
-
-The GitHub-authenticated namespace must match the GitHub owner. Registry
-publication must be performed by the account owner; no registry credentials
-or publishing tokens belong in this repository.
+The registry entry uses the PyPI distribution name
+`synapse-memory-engine`, the optional `mcp` extra, Python 3.11+, and the
+`synapse-memory-engine` MCP launcher alias. The registry stores discovery
+metadata only; clients still install the package from PyPI.
