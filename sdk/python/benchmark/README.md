@@ -1,5 +1,7 @@
 # Reproducible Retrieval and Packing Benchmarks
 
+> **Current SDK baseline:** 1.5.1. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
+
 ## What CI measures
 
 The dedicated CI job runs both fixtures five times after one warm-up and uploads
