@@ -17,7 +17,7 @@ import requests
 
 __all__ = ["SynapseClient", "SynapseError", "CreateResult", "QueryResult"]
 
-SDK_VERSION = "1.5.0"
+SDK_VERSION = "1.5.1"
 API_COMPAT_VERSION = "v1"
 
 

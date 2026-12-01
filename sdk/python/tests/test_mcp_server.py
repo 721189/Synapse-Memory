@@ -1,6 +1,7 @@
 """Tests for the optional Synapse MCP HTTP adapter."""
 import asyncio
 import sys
+from importlib.metadata import distribution
 
 import pytest
 
@@ -14,6 +15,16 @@ from synapse_memory.integrations.mcp import (
     _validated_base_url,
     create_server,
 )
+
+
+def test_distribution_name_exposes_mcp_launcher_alias():
+    scripts = {
+        entry.name: entry.value
+        for entry in distribution("synapse-memory-engine").entry_points
+        if entry.group == "console_scripts"
+    }
+    assert scripts["synapse-memory-engine"] == "synapse_memory.integrations.mcp:main"
+    assert scripts["synapse-mcp"] == "synapse_memory.integrations.mcp:main"
 
 
 class FakeResponse:

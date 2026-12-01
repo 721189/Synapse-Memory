@@ -19,7 +19,7 @@ Consequences of the rename:
 | PyPI project / dist name | `synapse-memory-engine` |
 | Import package | `synapse_memory` (unchanged) |
 | Wheel / sdist filename | `synapse_memory_engine-<ver>-…` |
-| Console scripts | `synapse`, `synapse-cli`, `synapse-memory` (unchanged) |
+| Console scripts | `synapse`, `synapse-cli`, `synapse-memory`, `synapse-mcp`, `synapse-memory-engine` (MCP aliases) |
 | Published source tree | `sdk/python/` (root `pyproject.toml` is the non-published `synapse-memory-workspace` tooling manifest) |
 
 A user must never be able to `pip install synapse-memory` and believe they got
@@ -89,7 +89,7 @@ normal signed-tag workflow.
 3. Tag and push — the tag must equal `v<version>`:
 
    ```bash
-   VERSION=1.5.0
+   VERSION=1.5.1
    git tag -s "v${VERSION}"
    git push origin "v${VERSION}"
    ```
@@ -106,6 +106,8 @@ normal signed-tag workflow.
    python -m venv /tmp/smoke && /tmp/smoke/bin/pip install "synapse-memory-engine==<version>"
    /tmp/smoke/bin/python -c "import synapse_memory; print(synapse_memory.__version__)"
    ```
+
+6. The `publish-mcp-registry.yml` workflow waits for the exact PyPI version to become available, validates `server.json`, then publishes its metadata to the official MCP Registry using GitHub Actions OIDC. The MCP Registry stores metadata only; it does not host the wheel.
 
 `workflow_dispatch` runs the identical pipeline without the upload — use it to
 dry-run the build/verify stages at any time.

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.721189/synapse-memory",
+  "title": "Synapse Memory",
+  "description": "Tenant-scoped memory and agent-run tools over the authenticated Synapse Memory API.",
+  "version": "1.5.1",
+  "websiteUrl": "https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md",
+  "repository": {
+    "url": "https://github.com/721189/Synapse-Memory",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "synapse-memory-engine",
+      "version": "1.5.1",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--python",
+          "value": "3.11",
+          "description": "Use Python 3.11 or newer for the MCP SDK."
+        },
+        {
+          "type": "named",
+          "name": "--from",
+          "value": "synapse-memory-engine[mcp]==1.5.1",
+          "description": "Install the published SDK with its optional MCP dependency."
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SYNAPSE_BASE_URL",
+          "description": "Base URL of the Synapse Memory API. Non-loopback URLs must use HTTPS.",
+          "default": "http://127.0.0.1:8008"
+        },
+        {
+          "name": "SYNAPSE_API_KEY",
+          "description": "Synapse API key with only the memories and/or agent-runs scopes required by the tools.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "SYNAPSE_TENANT_ID",
+          "description": "Tenant bound to the supplied API key.",
+          "default": "default"
+        },
+        {
+          "name": "SYNAPSE_HTTP_TIMEOUT",
+          "description": "HTTP request timeout in seconds (1–120).",
+          "default": "15",
+          "format": "number"
+        }
+      ]
+    }
+  ]
+}
