@@ -1,5 +1,7 @@
 # Observability — Prometheus + Grafana
 
+> **Compatibility:** this monitoring configuration documents the current Synapse Memory 1.5.1 service metrics. See the [API reference](../../docs/api-reference.md) for the metrics contract.
+
 Basic monitoring stack for the Synapse Memory engine. The engine already exposes a
 dependency-free Prometheus text endpoint at `GET /metrics` (port `8008`); this stack
 just scrapes it and renders a dashboard.

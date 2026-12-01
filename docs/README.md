@@ -1,5 +1,7 @@
 # Synapse-Memory Documentation
 
+> **Current release: 1.5.1** — published to [PyPI](https://pypi.org/project/synapse-memory-engine/) on 2026-12-01 under Apache 2.0. The MCP server is also published to the official MCP Registry as `io.github.721189/synapse-memory`. See the [MCP setup guide](mcp-server.md) and [release procedure](publishing.md). Version 1.4.0 retains its original proprietary terms.
+
 Sovereign, token-aware cognitive memory substrate: DB-level multi-tenancy, Fernet encryption, 0/1 Knapsack DP context budgeting, hybrid retrieval (BM25 + pgvector HNSW + RRF), Ebbinghaus decay, deduplication, RLAIF feedback.
 
 ## Quick Start

@@ -28,14 +28,14 @@ install commands as `pip install synapse-memory-engine[...]`.
 
 ## License metadata and distribution checks
 
-The current repository SDK source is licensed under Apache License 2.0. The
-PyPI `1.4.0` artifact published on 2026-10-30 retains the license notice and
-distribution terms included in that artifact; the later repository migration
-does not retroactively relicense it. Do not describe the published `1.4.0`
-artifact as Apache-licensed. For a future release built from the current
-Apache-licensed source, verify the wheel and sdist contain the intended Apache
-license file and metadata before publishing. Keep the root `LICENSE`, SDK
-copy, `pyproject.toml`, and legacy `setup.py` metadata in sync.
+The repository SDK source and the published `1.5.1` PyPI artifact (released
+2026-12-01) are licensed under Apache License 2.0. The earlier PyPI `1.4.0`
+artifact retains the license notice and distribution terms included in that
+artifact; the later repository migration does not retroactively relicense it.
+Do not describe `1.4.0` as Apache-licensed. For every future release, verify
+the wheel and sdist contain the intended Apache license file and metadata
+before publishing. Keep the root `LICENSE`, SDK copy, `pyproject.toml`, and
+legacy `setup.py` metadata in sync.
 
 Before publishing, build both artifacts and verify that their metadata and
 license file are present:
@@ -51,27 +51,30 @@ Also generate and review the resolved Python and Node dependency license
 inventories described in [the licensing policy](licensing.md). Do not infer
 that dependencies are Apache-licensed merely because Synapse is.
 
-The Apache 2.0 license applies only to repository revisions and package
-artifacts that actually include this licensing change. Previously published
-artifacts, including `1.4.0`, are not retroactively relicensed. Do not overwrite
-or relabel an existing PyPI release; publish the next version through the
-normal signed-tag workflow.
+The Apache 2.0 license applies to repository revisions and package artifacts
+that include the licensing change, including the published `1.5.1` artifact.
+Previously published artifacts such as `1.4.0` are not retroactively relicensed.
+Do not overwrite or relabel an existing PyPI release; publish the next version
+through the version-tag workflow.
 
 ## One-time setup (operator / maintainer)
 
-1. **PyPI — pending trusted publisher.** On PyPI → Account settings →
-   Publishing → *Add a new pending publisher*:
+1. **PyPI — trusted publishing configured and verified.** The `1.5.1` release
+   completed successfully through the configured GitHub Actions OIDC publisher.
+   For a new project, configure it on PyPI → Account settings → Publishing →
+   *Add a new pending publisher*:
    - Project name: `synapse-memory-engine`
    - Owner: `721189` · Repository: `Synapse-Memory`
    - Workflow name: `publish-pypi.yml` · Environment name: `pypi`
 
-   The *pending* publisher registers the project on first successful OIDC
-   publish — no API token is ever created or stored. After the first release,
-   PyPI shows it as a normal trusted publisher on the (now existing) project.
-2. **GitHub — `pypi` environment.** Repo → Settings → Environments → New
-   environment named `pypi`. Require reviewer approval for production releases
-   where possible. A tag-triggered package workflow validates/builds the SDK;
-   it is not a substitute for the full main-branch CI and deployment smoke test.
+   A pending publisher registers a new project on its first successful OIDC
+   publish — no API token is created or stored. Synapse's publisher is already
+   configured; the successful 1.5.1 run verifies this path.
+2. **GitHub — `pypi` environment.** The repository's `pypi` environment is
+   configured and was exercised by the successful 1.5.1 release. Review its
+   protection rules under Settings → Environments; require reviewer approval
+   for production releases where appropriate. The tag-triggered package workflow
+   is not a substitute for full main-branch CI and deployment smoke testing.
 
 ## Release procedure
 
@@ -89,8 +92,8 @@ normal signed-tag workflow.
 3. Tag and push — the tag must equal `v<version>`:
 
    ```bash
-   VERSION=1.5.1
-   git tag -s "v${VERSION}"
+   VERSION=1.5.2  # example; replace with the version being released
+   git tag -s "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
    git push origin "v${VERSION}"
    ```
 
@@ -109,8 +112,8 @@ normal signed-tag workflow.
 
 6. The `publish-mcp-registry.yml` workflow waits for the exact PyPI version to become available, validates `server.json`, then publishes its metadata to the official MCP Registry using GitHub Actions OIDC. The MCP Registry stores metadata only; it does not host the wheel.
 
-`workflow_dispatch` runs the identical pipeline without the upload — use it to
-dry-run the build/verify stages at any time.
+`workflow_dispatch` is validation-only: it checks the selected main-branch
+metadata and does not publish. Publishing is restricted to verified version tags.
 
 ## Yanking
 
