@@ -33,6 +33,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restrict manual runs to main
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main" || {
+            echo "::error::Manual validation runs are allowed only from main; manual runs never publish."
+            exit 1
+          }
+
       - name: Resolve and validate release version
         id: release
         shell: bash
@@ -54,6 +64,29 @@ jobs:
           mv server.json.tmp server.json
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing Synapse Memory MCP metadata for SDK $VERSION"
+
+      - name: Require release tag to equal main and main CI to be green
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_SHA="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          MAIN_SHA="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+          echo "tag=$TAG_SHA main=$MAIN_SHA"
+          test -n "$MAIN_SHA"
+          test "$TAG_SHA" = "$MAIN_SHA" || {
+            echo "::error::Refusing Registry publication: tag must point to the exact current main commit."
+            exit 1
+          }
+          CI_JSON="$(gh api "/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=50")"
+          GREEN_RUNS="$(printf '%s' "$CI_JSON" | jq --arg sha "$MAIN_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .conclusion == "success")] | length')"
+          echo "successful_main_CI_runs_for_tagged_sha=$GREEN_RUNS"
+          test "$GREEN_RUNS" -gt 0 || {
+            echo "::error::Refusing Registry publication: no successful main CI run exists for the exact tagged commit."
+            exit 1
+          }
 
       - name: Wait for the matching PyPI release
         env:
@@ -108,7 +141,9 @@ jobs:
         run: ./mcp-publisher validate server.json
 
       - name: Authenticate to MCP Registry with GitHub OIDC
+        if: startsWith(github.ref, 'refs/tags/')
         run: ./mcp-publisher login github-oidc
 
       - name: Publish server metadata
+        if: startsWith(github.ref, 'refs/tags/')
         run: ./mcp-publisher publish server.json
