@@ -106,6 +106,14 @@ def test_mcp_server_rejects_out_of_range_timeout_configuration(monkeypatch):
         create_server()
 
 
+def test_mcp_server_rejects_invalid_tenant_configuration(monkeypatch):
+    monkeypatch.setenv("SYNAPSE_API_KEY", "test-key")
+    monkeypatch.setenv("SYNAPSE_TENANT_ID", "x" * 129)
+
+    with pytest.raises(ValueError, match="SYNAPSE_TENANT_ID must contain 1–128 characters"):
+        create_server()
+
+
 def test_non_loopback_http_is_rejected():
     with pytest.raises(ValueError, match="HTTPS"):
         _validated_base_url("http://synapse.example.com")
