@@ -33,7 +33,11 @@ Install the MCP extra on Python 3.11 or newer:
 python -m pip install "synapse-memory-engine[mcp]"
 ```
 
-Configure `SYNAPSE_BASE_URL`, `SYNAPSE_API_KEY`, and `SYNAPSE_TENANT_ID`, then run `synapse-mcp` over stdio. The server exposes tenant-scoped memory retrieval/creation and metadata-only agent-run inspection. See the [MCP server guide](https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md) for client configuration, required scopes, and security limitations. The MCP extra is optional; the core SDK remains compatible with Python 3.10.
+Configure `SYNAPSE_BASE_URL`, the required `SYNAPSE_API_KEY`, and `SYNAPSE_TENANT_ID`, then run `synapse-mcp` over stdio. The six tools provide tenant-scoped memory retrieval, memory creation, memory listing, and metadata-only agent-run inspection.
+
+The API key should use only the scopes needed by the connected tools: `memories:read` for retrieval/listing, `memories:write` for creation, and `agent-runs:read` for run inspection. Retrieval increments access counts for memories included in the returned context to support temporal-decay ranking; this is a metadata-write side effect. Memory creation writes a new memory and always assigns the `unverified` trust level. The MCP adapter does not expose hard-delete, clear, API-key administration, or trust-elevation operations.
+
+See the [MCP server guide](https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md) for client configuration, tool behavior, required scopes, and security limitations. The MCP extra is optional; the core SDK remains compatible with Python 3.10.
 
 ## REST client quick start
 
