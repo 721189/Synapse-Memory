@@ -139,7 +139,7 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 "synapse_list_agent_run_events",
             }
             for tool in listing.tools:
-                assert "tenant_id" not in tool.inputSchema.get("properties", {})
+                assert "tenant_id" not in tool.input_schema.get("properties", {})
             calls = [
                 ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
                 ("synapse_create_memory", {"content": "harmless test memory"}),
