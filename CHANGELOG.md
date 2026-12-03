@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.2 — MCP server hardening and marketplace readiness
+
+- Fail closed before starting the MCP stdio server when `SYNAPSE_API_KEY` is missing or blank.
+- Add explicit MCP read/write annotations for all six tools; document retrieval access-metadata updates and unverified trust on newly created memories.
+- Strengthen regression coverage for startup configuration, upstream authentication failures, fixed tenant binding, tool schemas, and authorization boundaries.
+- Add official MCP Registry schema validation and a clean published-package stdio smoke workflow; verify both MCP console-script aliases and all six tool schemas.
+- Fix the gateway image's transitive `ws` dependency security advisory by updating the lockfile to `ws@8.23.1`; no scanner suppression or severity downgrade.
+- Validate Apache-2.0 SDK metadata and resolved dependency license inventories in CI. This source release candidate is not yet published to PyPI.
+
 ## 1.5.1 — MCP Registry distribution compatibility
 
 - Add `synapse-memory-engine` as an MCP console-script alias so PyPI clients that launch the distribution identifier can start the MCP stdio server.

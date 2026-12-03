@@ -55,7 +55,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (v1.5.1) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** (v1.5.2) is a persistent, encrypted, multi-tenant memory layer that solves the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
@@ -63,7 +63,7 @@ truncation.
 
 | | |
 |---|---|
-| **Status** | Python SDK 1.5.1 was published to PyPI on 2026-12-01 under Apache 2.0. Its MCP server metadata was successfully published to the official MCP Registry as `io.github.721189/synapse-memory`. The older 1.4.0 artifact retains its original proprietary terms. CI and release checks passing are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| **Status** | Source version 1.5.2 is in release-candidate validation; it is not yet published. The latest PyPI release remains SDK 1.5.1 (published 2026-12-01 under Apache 2.0), and MCP Registry metadata for 1.5.1 is published as `io.github.721189/synapse-memory`. The older 1.4.0 artifact retains its original proprietary terms. CI and release checks passing are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
 | **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.1 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |

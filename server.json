@@ -3,7 +3,7 @@
   "name": "io.github.721189/synapse-memory",
   "title": "Synapse Memory",
   "description": "Tenant-scoped memory and agent-run tools; retrieval updates access metadata.",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "websiteUrl": "https://github.com/721189/Synapse-Memory/blob/main/docs/mcp-server.md",
   "repository": {
     "url": "https://github.com/721189/Synapse-Memory",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "synapse-memory-engine",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
@@ -26,7 +26,7 @@
         {
           "type": "named",
           "name": "--from",
-          "value": "synapse-memory-engine[mcp]==1.5.1",
+          "value": "synapse-memory-engine[mcp]==1.5.2",
           "description": "Install the published SDK with its optional MCP dependency."
         }
       ],
