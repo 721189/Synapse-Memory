@@ -1,6 +1,8 @@
 name: MCP Published Package Smoke Test
 
 on:
+  push:
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
