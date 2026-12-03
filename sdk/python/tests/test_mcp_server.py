@@ -152,6 +152,23 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 tool for tool in listing.tools if tool.name == "synapse_retrieve_memory"
             )
             assert "access metadata" in retrieval_tool.description
+            assert retrieval_tool.annotations.read_only_hint is False
+            assert retrieval_tool.annotations.destructive_hint is False
+            assert retrieval_tool.annotations.idempotent_hint is False
+
+            create_tool = next(
+                tool for tool in listing.tools if tool.name == "synapse_create_memory"
+            )
+            assert create_tool.annotations.read_only_hint is False
+            assert create_tool.annotations.destructive_hint is False
+            for read_tool_name in {
+                "synapse_list_memories",
+                "synapse_list_agent_runs",
+                "synapse_get_agent_run",
+                "synapse_list_agent_run_events",
+            }:
+                read_tool = next(tool for tool in listing.tools if tool.name == read_tool_name)
+                assert read_tool.annotations.read_only_hint is True
             calls = [
                 ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
                 ("synapse_create_memory", {"content": "harmless test memory"}),
