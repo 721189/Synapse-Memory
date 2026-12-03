@@ -90,6 +90,8 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
     if api is None:
         base_url = os.environ.get("SYNAPSE_BASE_URL", "http://127.0.0.1:8008")
         api_key = os.environ.get("SYNAPSE_API_KEY")
+        if not api_key or not api_key.strip():
+            raise ValueError("SYNAPSE_API_KEY is required to start the MCP server")
         tenant_id = os.environ.get("SYNAPSE_TENANT_ID", "default")
         try:
             timeout = float(os.environ.get("SYNAPSE_HTTP_TIMEOUT", "15"))
