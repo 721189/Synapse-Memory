@@ -56,8 +56,12 @@ def test_mcp_api_forwards_api_key_and_fixed_tenant():
     assert kwargs["timeout"] == 15.0
 
 
-def test_mcp_server_requires_api_key(monkeypatch):
-    monkeypatch.delenv("SYNAPSE_API_KEY", raising=False)
+@pytest.mark.parametrize("api_key", [None, "", "   "])
+def test_mcp_server_requires_nonblank_api_key(monkeypatch, api_key):
+    if api_key is None:
+        monkeypatch.delenv("SYNAPSE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("SYNAPSE_API_KEY", api_key)
 
     with pytest.raises(ValueError, match="SYNAPSE_API_KEY is required"):
         create_server()
@@ -95,6 +99,8 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 "synapse_get_agent_run",
                 "synapse_list_agent_run_events",
             }
+            for tool in listing.tools:
+                assert "tenant_id" not in tool.inputSchema.get("properties", {})
             result = await client.call_tool(
                 "synapse_retrieve_memory",
                 {"query": "project preference", "max_tokens": 100},
