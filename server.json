@@ -26,7 +26,7 @@
         {
           "type": "named",
           "name": "--from",
-          "value": "synapse-memory-engine[mcp]==1.5.1",
+          "value": "synapse-memory-engine[mcp]==1.5.2",
           "description": "Install the published SDK with its optional MCP dependency."
         }
       ],
