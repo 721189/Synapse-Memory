@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from importlib.metadata import distribution
 
 os.environ.setdefault("SYNAPSE_API_KEY", "mcp-package-smoke-test")
 
-from mcp import Client  # noqa: E402
-from synapse_memory.integrations.mcp import create_server  # noqa: E402
+from mcp import Client, StdioServerParameters  # noqa: E402
 
 EXPECTED_TOOLS = {
     "synapse_retrieve_memory",
@@ -38,23 +38,39 @@ async def main() -> None:
     assert scripts.get("synapse-memory-engine") == expected_entry
     assert scripts.get("synapse-mcp") == expected_entry
 
-    async with Client(create_server()) as client:
-        listing = await client.list_tools()
-
-    actual_tools = {tool.name for tool in listing.tools}
-    assert actual_tools == EXPECTED_TOOLS, (
-        f"MCP tool mismatch: missing={EXPECTED_TOOLS - actual_tools}, "
-        f"unexpected={actual_tools - EXPECTED_TOOLS}"
-    )
-    for tool in listing.tools:
-        assert tool.description, f"{tool.name} has no description"
-        assert isinstance(tool.input_schema, dict), (
-            f"{tool.name} has no structured input schema"
+    child_env = {
+        name: os.environ[name]
+        for name in (
+            "SYNAPSE_API_KEY",
+            "SYNAPSE_BASE_URL",
+            "SYNAPSE_TENANT_ID",
+            "SYNAPSE_HTTP_TIMEOUT",
         )
+        if name in os.environ
+    }
+    observed_tools: set[str] = set()
+    for command_name in ("synapse-memory-engine", "synapse-mcp"):
+        command = shutil.which(command_name)
+        assert command, f"Installed console script not found on PATH: {command_name}"
+        params = StdioServerParameters(command=command, args=[], env=child_env)
+        async with Client(params) as client:
+            listing = await client.list_tools()
+
+        actual_tools = {tool.name for tool in listing.tools}
+        assert actual_tools == EXPECTED_TOOLS, (
+            f"{command_name} MCP tool mismatch: missing={EXPECTED_TOOLS - actual_tools}, "
+            f"unexpected={actual_tools - EXPECTED_TOOLS}"
+        )
+        for tool in listing.tools:
+            assert tool.description, f"{tool.name} has no description"
+            assert isinstance(tool.input_schema, dict), (
+                f"{tool.name} has no structured input schema"
+            )
+        observed_tools.update(actual_tools)
 
     print(f"Installed synapse-memory-engine=={version} in isolated uv environment")
-    print("Verified console-script aliases: synapse-memory-engine, synapse-mcp")
-    print(f"Verified {len(actual_tools)} MCP tools and their input schemas")
+    print("Started both console-script aliases over real stdio subprocess transport")
+    print(f"Verified {len(observed_tools)} MCP tools and their input schemas")
 
 
 if __name__ == "__main__":
