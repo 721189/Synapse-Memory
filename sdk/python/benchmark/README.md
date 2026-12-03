@@ -107,6 +107,34 @@ not a blind annotation study conducted specifically for Synapse. Do not
 redistribute the downloaded data without checking the dataset's applicable
 license and terms.
 
+## LongMemEval packing feasibility finding
+
+The external evaluator treats each full conversation session as one indivisible
+memory record and uses a 512-token optional-memory budget. This is materially
+different from the curated 24-query fixture, whose memory records are short,
+fact-sized items. In the latest 500-question run, the packer returned an empty
+selection for 379 of 441 positive-evidence questions (86.0%); mean packed
+context was only 47.5 tokens. Retrieval still placed at least one judged evidence
+session in the top 10 for 96.2% of positive questions. The current result
+therefore exposes a granularity/budget feasibility mismatch; it must not be
+presented as evidence that the production packer generally retains only 1.1%
+of ordinary memory facts.
+
+The evaluator now reports, per packing strategy, how many candidate sessions
+fit the configured budget, how many judged evidence candidates are themselves
+over budget, how often selection is empty, and whether every candidate was too
+large. Candidate recall/retention is computed against the exact candidate list
+given to each strategy (top 5 for `top_k_fit`, top 10 for the other strategies),
+rather than incorrectly reusing the top-10 set for every strategy.
+
+Before making a packing-quality claim from LongMemEval, run a budget sweep and
+use a memory granularity representative of the product (for example, fact-sized
+or chunked memories with a defensible evidence-label mapping). Do not increase
+the budget solely to make the score look better, and do not infer answer quality
+from session inclusion. The current 512-token run remains a valid measurement
+of whole-session inclusion under that strict budget, but it is not comparable
+to the 90-token fact-sized fixture.
+
 ## Developer-specific relevance review (human step required)
 
 The same CI job creates a blinded packet from the top-ranked developer-memory

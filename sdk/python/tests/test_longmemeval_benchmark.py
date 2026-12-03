@@ -129,6 +129,24 @@ class LongMemEvalBenchmarkTests(unittest.TestCase):
         self.assertEqual(values["mrr"], 0.5)
         self.assertEqual(values["ndcg_at_10"], 0.6309)
 
+    def test_candidate_packability_uses_actual_candidates_and_reports_oversize_evidence(self):
+        candidates = [
+            {"id": "evidence", "token_cost": 20},
+            {"id": "distractor", "token_cost": 8},
+            {"id": "oversize-distractor", "token_cost": 40},
+        ]
+        relevant_candidates, metrics = MODULE._candidate_packability(
+            candidates, {"evidence", "missing-evidence"}, token_budget=10
+        )
+        self.assertEqual(relevant_candidates, {"evidence"})
+        self.assertEqual(metrics["candidate_count"], 3)
+        self.assertEqual(metrics["candidate_count_within_budget"], 1)
+        self.assertEqual(metrics["candidate_count_over_budget"], 2)
+        self.assertEqual(metrics["relevant_candidate_count"], 1)
+        self.assertEqual(metrics["relevant_candidate_count_within_budget"], 0)
+        self.assertEqual(metrics["relevant_candidate_count_over_budget"], 1)
+        self.assertEqual(metrics["candidate_recall"], 0.5)
+
     def test_source_timestamp_formats_are_strictly_parsed(self):
         self.assertEqual(
             MODULE._parse_timestamp("2023/05/30 (Tue) 23:40").isoformat(),
