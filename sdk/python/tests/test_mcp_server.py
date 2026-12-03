@@ -56,6 +56,64 @@ def test_mcp_api_forwards_api_key_and_fixed_tenant():
     assert kwargs["timeout"] == 15.0
 
 
+@pytest.mark.parametrize("api_key", [None, "", "   "])
+def test_mcp_server_requires_nonblank_api_key(monkeypatch, api_key):
+    if api_key is None:
+        monkeypatch.delenv("SYNAPSE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("SYNAPSE_API_KEY", api_key)
+
+    with pytest.raises(ValueError, match="SYNAPSE_API_KEY is required"):
+        create_server()
+
+
+class UnauthorizedResponse:
+    ok = False
+    status_code = 401
+
+    def json(self):
+        return {"detail": "internal auth diagnostics must not escape"}
+
+
+class UnauthorizedSession:
+    def request(self, *args, **kwargs):
+        return UnauthorizedResponse()
+
+
+def test_mcp_api_auth_failure_does_not_leak_upstream_body():
+    api = SynapseAPI("https://synapse.example.com", "bad-key", "tenant-a")
+    api.session = UnauthorizedSession()
+
+    with pytest.raises(RuntimeError, match="HTTP 401") as exc_info:
+        api.request("GET", "/health")
+
+    assert "internal auth diagnostics" not in str(exc_info.value)
+
+
+def test_mcp_server_rejects_invalid_timeout_configuration(monkeypatch):
+    monkeypatch.setenv("SYNAPSE_API_KEY", "test-key")
+    monkeypatch.setenv("SYNAPSE_HTTP_TIMEOUT", "not-a-number")
+
+    with pytest.raises(ValueError, match="SYNAPSE_HTTP_TIMEOUT must be a number"):
+        create_server()
+
+
+def test_mcp_server_rejects_out_of_range_timeout_configuration(monkeypatch):
+    monkeypatch.setenv("SYNAPSE_API_KEY", "test-key")
+    monkeypatch.setenv("SYNAPSE_HTTP_TIMEOUT", "0")
+
+    with pytest.raises(ValueError, match="between 1 and 120 seconds"):
+        create_server()
+
+
+def test_mcp_server_rejects_invalid_tenant_configuration(monkeypatch):
+    monkeypatch.setenv("SYNAPSE_API_KEY", "test-key")
+    monkeypatch.setenv("SYNAPSE_TENANT_ID", "x" * 129)
+
+    with pytest.raises(ValueError, match="SYNAPSE_TENANT_ID must contain 1–128 characters"):
+        create_server()
+
+
 def test_non_loopback_http_is_rejected():
     with pytest.raises(ValueError, match="HTTPS"):
         _validated_base_url("http://synapse.example.com")
@@ -88,13 +146,48 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 "synapse_get_agent_run",
                 "synapse_list_agent_run_events",
             }
-            result = await client.call_tool(
-                "synapse_retrieve_memory",
-                {"query": "project preference", "max_tokens": 100},
+            for tool in listing.tools:
+                assert "tenant_id" not in tool.input_schema.get("properties", {})
+            retrieval_tool = next(
+                tool for tool in listing.tools if tool.name == "synapse_retrieve_memory"
             )
-            assert not result.is_error
+            assert "access metadata" in retrieval_tool.description
+            assert retrieval_tool.annotations.read_only_hint is False
+            assert retrieval_tool.annotations.destructive_hint is False
+            assert retrieval_tool.annotations.idempotent_hint is False
+
+            create_tool = next(
+                tool for tool in listing.tools if tool.name == "synapse_create_memory"
+            )
+            assert create_tool.annotations.read_only_hint is False
+            assert create_tool.annotations.destructive_hint is False
+            for read_tool_name in {
+                "synapse_list_memories",
+                "synapse_list_agent_runs",
+                "synapse_get_agent_run",
+                "synapse_list_agent_run_events",
+            }:
+                read_tool = next(tool for tool in listing.tools if tool.name == read_tool_name)
+                assert read_tool.annotations.read_only_hint is True
+            calls = [
+                ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
+                ("synapse_create_memory", {"content": "harmless test memory"}),
+                ("synapse_list_memories", {"limit": 10, "offset": 0}),
+                ("synapse_list_agent_runs", {"limit": 10, "offset": 0}),
+                ("synapse_get_agent_run", {"run_id": "run-1"}),
+                ("synapse_list_agent_run_events", {"run_id": "run-1", "limit": 10, "offset": 0}),
+            ]
+            for tool_name, arguments in calls:
+                result = await client.call_tool(tool_name, arguments)
+                assert not result.is_error
 
     asyncio.run(exercise())
+    assert len(api.session.calls) == 6
+    for _, kwargs in api.session.calls:
+        assert kwargs["headers"]["X-Synapse-API-Key"] == "test-key"
+        assert kwargs["headers"]["X-Tenant-ID"] == "tenant-a"
+        assert "tenant_id" not in (kwargs.get("params") or {})
+        assert "tenantId" not in (kwargs.get("json") or {})
     assert api.session.calls[0][0][0] == "POST"
     assert api.session.calls[0][0][1] == "https://synapse.example.com/query"
     assert api.session.calls[0][1]["json"] == {

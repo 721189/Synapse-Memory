@@ -68,7 +68,7 @@ and `uvx` runtime:
 
 | Tool | Required API scope | Behavior |
 |---|---|---|
-| `synapse_retrieve_memory` | `memories:read` | Hybrid retrieval and token-budgeted context packing |
+| `synapse_retrieve_memory` | `memories:read` | Hybrid retrieval and token-budgeted context packing; increments access counts for memories included in the returned context |
 | `synapse_create_memory` | `memories:write` | Store a memory; trust is fixed to `unverified` |
 | `synapse_list_memories` | `memories:read` | List a bounded page of tenant memories |
 | `synapse_list_agent_runs` | `agent-runs:read` | List tenant-scoped run summaries |
@@ -76,10 +76,12 @@ and `uvx` runtime:
 | `synapse_list_agent_run_events` | `agent-runs:read` | Read chronological metadata-only events |
 
 No tool accepts a tenant override. The configured tenant header is passed to
-the engine, which validates it against the API key. The adapter intentionally
-omits hard-delete, retract, clear, API-key administration, and trust-elevation
-tools. Use the engine's normal authenticated API for those administrative
-workflows.
+the engine, which validates it against the API key. Retrieval is read-oriented,
+but the engine increments access counts for memories included in the returned
+context to support temporal-decay ranking. Memory creation writes a new memory
+and always assigns the `unverified` trust level. The adapter intentionally omits
+hard-delete, retract, clear, API-key administration, and trust-elevation tools.
+Use the engine's normal authenticated API for those administrative workflows.
 
 Run events are metadata-only by design. Raw prompts, memory contents, tool
 arguments, and tool results are not exposed by the run-event API. Retrieved

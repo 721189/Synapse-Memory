@@ -14,6 +14,8 @@
 
 ## Unreleased
 
+- **MCP server hardening and marketplace readiness:** fail startup when `SYNAPSE_API_KEY` is missing or blank; declare explicit MCP read/write annotations for all six tools; disclose that retrieval increments access metadata and memory creation writes with `unverified` trust; add authorization, configuration, schema, and published-package smoke coverage. No destructive or trust-elevation tools are exposed.
+
 - **Open-core licensing:** license the current Synapse Memory developer repository and Python SDK source under Apache License 2.0; include the license in SDK distributions and define separate terms for future managed-cloud/enterprise services. This change applies only to repository revisions and package artifacts that include it; previously published versions and tagged releases retain their existing license terms.
 
 - **Agent run trace inspector:** add a tenant-scoped dashboard view for run status/duration, chronological tool/retrieval/verification events, memory provenance and packing evidence, partial trace pagination, and metadata-allowlisted redacted JSON export. Gateway proxy forwards caller credentials to the engine; raw content remains unavailable by design.

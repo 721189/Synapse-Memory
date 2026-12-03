@@ -27,8 +27,9 @@ To help us triage and resolve the issue quickly, please include:
 
 | Version | Status | Guidance |
 | :--- | :--- | :--- |
-| `1.3.1` (published SDK) | Published; pre-production caveats remain | The release workflow completed package build, metadata/version checks, a fresh-environment install, and trusted publishing. Workload-specific validation, an independent security review, and customer usage remain open. |
-| `1.3.0` (published SDK/API package) | Published; pre-production caveats remain | The published artifact predates the 3,072-dimensional HNSW and clean-deployment fixes; these changes are not retroactively included in 1.3.0. |
+| `1.5.1` (current published SDK) | Current release; pre-production caveats remain | Published to PyPI on 2026-12-01 under Apache 2.0. The release workflow verifies package build, metadata/version consistency, fresh-environment installation, and trusted publishing. Workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| `1.4.0` | Legacy; original artifact terms remain in force | This published artifact retains the proprietary terms included at release. The later Apache 2.0 licensing change does not apply retroactively. Review its release notes before upgrading. |
+| `1.3.x` | Legacy | Superseded by later releases. Review the release notes and deployment prerequisites before upgrading. |
 | `1.2.x` | Legacy | No new feature work; upgrade only after checking the release notes and deployment prerequisites. |
 | `0.1.x` | Legacy | Critical fixes only where feasible. |
 | `< 0.1.0` | End of life | Upgrade after reviewing schema/data migration requirements. |

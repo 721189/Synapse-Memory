@@ -14,6 +14,7 @@ import requests
 
 try:
     from mcp.server import MCPServer
+    from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover - exercised on Python <3.11
     raise ImportError(
         "Synapse MCP requires Python 3.11+ and the optional MCP dependency. "
@@ -90,6 +91,8 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
     if api is None:
         base_url = os.environ.get("SYNAPSE_BASE_URL", "http://127.0.0.1:8008")
         api_key = os.environ.get("SYNAPSE_API_KEY")
+        if not api_key or not api_key.strip():
+            raise ValueError("SYNAPSE_API_KEY is required to start the MCP server")
         tenant_id = os.environ.get("SYNAPSE_TENANT_ID", "default")
         try:
             timeout = float(os.environ.get("SYNAPSE_HTTP_TIMEOUT", "15"))
@@ -111,12 +114,22 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
         ),
     )
 
-    @server.tool()
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        )
+    )
     def synapse_retrieve_memory(query: str, max_tokens: int = 1500) -> dict:
         """Retrieve tenant-scoped memories and pack relevant context within a token budget.
 
-        Requires a Synapse API key with memories:read. Returned context may contain
-        sensitive application data; handle it according to the connected user's policy.
+        The engine increments access metadata for memories included in the returned
+        context to support temporal-decay ranking; retrieval therefore has this
+        metadata-write side effect. Requires memories:read. Returned context may
+        contain sensitive application data; handle it according to the connected
+        user's policy.
         """
         if not query.strip() or len(query) > 8000:
             raise ValueError("query must contain 1–8000 non-whitespace characters")
@@ -124,7 +137,14 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
             raise ValueError("max_tokens must be between 50 and 8000")
         return api.request("POST", "/query", json={"prompt": query, "maxTokens": max_tokens})
 
-    @server.tool()
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        )
+    )
     def synapse_create_memory(content: str, category: str = "interaction", confidence: float = 0.95) -> dict:
         """Store a memory in the configured tenant.
 
@@ -148,28 +168,28 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
             },
         )
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def synapse_list_memories(limit: int = 50, offset: int = 0) -> dict:
         """List a bounded page of tenant-scoped memories. Requires memories:read."""
         if not 1 <= limit <= 100 or offset < 0:
             raise ValueError("limit must be 1–100 and offset must be non-negative")
         return api.request("GET", "/api/memories/list", params={"limit": limit, "offset": offset})
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def synapse_list_agent_runs(limit: int = 50, offset: int = 0) -> dict:
         """List tenant-scoped agent run summaries. Requires agent-runs:read."""
         if not 1 <= limit <= 100 or offset < 0:
             raise ValueError("limit must be 1–100 and offset must be non-negative")
         return api.request("GET", "/api/agent-runs", params={"limit": limit, "offset": offset})
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def synapse_get_agent_run(run_id: str) -> dict:
         """Read one tenant-scoped agent run summary. Requires agent-runs:read."""
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", run_id):
             raise ValueError("run_id must contain 1–128 characters")
         return api.request("GET", f"/api/agent-runs/{quote(run_id, safe='')}")
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def synapse_list_agent_run_events(run_id: str, limit: int = 100, offset: int = 0) -> dict:
         """Read chronological, metadata-only events for a run. Requires agent-runs:read.
 
