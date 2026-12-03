@@ -48,7 +48,7 @@ async def main() -> None:
     )
     for tool in listing.tools:
         assert tool.description, f"{tool.name} has no description"
-        assert isinstance(tool.inputSchema, dict), (
+        assert isinstance(tool.input_schema, dict), (
             f"{tool.name} has no structured input schema"
         )
 
