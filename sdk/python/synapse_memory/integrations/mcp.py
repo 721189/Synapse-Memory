@@ -117,8 +117,11 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
     def synapse_retrieve_memory(query: str, max_tokens: int = 1500) -> dict:
         """Retrieve tenant-scoped memories and pack relevant context within a token budget.
 
-        Requires a Synapse API key with memories:read. Returned context may contain
-        sensitive application data; handle it according to the connected user's policy.
+        The engine increments access metadata for memories included in the returned
+        context to support temporal-decay ranking; retrieval therefore has this
+        metadata-write side effect. Requires memories:read. Returned context may
+        contain sensitive application data; handle it according to the connected
+        user's policy.
         """
         if not query.strip() or len(query) > 8000:
             raise ValueError("query must contain 1–8000 non-whitespace characters")
