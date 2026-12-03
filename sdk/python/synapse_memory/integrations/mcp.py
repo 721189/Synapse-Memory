@@ -14,7 +14,7 @@ import requests
 
 try:
     from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
+    from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover - exercised on Python <3.11
     raise ImportError(
         "Synapse MCP requires Python 3.11+ and the optional MCP dependency. "
