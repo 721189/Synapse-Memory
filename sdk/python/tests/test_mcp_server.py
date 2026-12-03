@@ -157,8 +157,8 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
     for _, kwargs in api.session.calls:
         assert kwargs["headers"]["X-Synapse-API-Key"] == "test-key"
         assert kwargs["headers"]["X-Tenant-ID"] == "tenant-a"
-        assert "tenant_id" not in kwargs.get("params", {})
-        assert "tenantId" not in kwargs.get("json", {})
+        assert "tenant_id" not in (kwargs.get("params") or {})
+        assert "tenantId" not in (kwargs.get("json") or {})
     assert api.session.calls[0][0][0] == "POST"
     assert api.session.calls[0][0][1] == "https://synapse.example.com/query"
     assert api.session.calls[0][1]["json"] == {
