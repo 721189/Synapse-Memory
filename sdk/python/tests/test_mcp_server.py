@@ -148,6 +148,10 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
             }
             for tool in listing.tools:
                 assert "tenant_id" not in tool.input_schema.get("properties", {})
+            retrieval_tool = next(
+                tool for tool in listing.tools if tool.name == "synapse_retrieve_memory"
+            )
+            assert "access metadata" in retrieval_tool.description
             calls = [
                 ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
                 ("synapse_create_memory", {"content": "harmless test memory"}),
