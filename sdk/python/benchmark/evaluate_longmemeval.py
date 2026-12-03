@@ -133,6 +133,36 @@ def _metrics(ranked_ids: Sequence[str], relevant_ids: Set[str]) -> Dict[str, flo
     }
 
 
+def _candidate_packability(
+    candidates: Sequence[Dict[str, Any]],
+    relevant_ids: Set[str],
+    token_budget: int,
+) -> Tuple[Set[str], Dict[str, Any]]:
+    """Measure which judged evidence candidates can physically fit the budget."""
+    candidate_ids = {str(item["id"]) for item in candidates}
+    relevant_candidates = candidate_ids & relevant_ids
+    costs = {
+        str(item["id"]): max(1, int(item.get("token_cost", 1)))
+        for item in candidates
+    }
+    relevant_costs = [costs[item] for item in relevant_candidates]
+    return relevant_candidates, {
+        "candidate_count": len(candidates),
+        "candidate_count_within_budget": sum(cost <= token_budget for cost in costs.values()),
+        "candidate_count_over_budget": sum(cost > token_budget for cost in costs.values()),
+        "relevant_candidate_count": len(relevant_candidates),
+        "relevant_candidate_count_within_budget": sum(
+            cost <= token_budget for cost in relevant_costs
+        ),
+        "relevant_candidate_count_over_budget": sum(
+            cost > token_budget for cost in relevant_costs
+        ),
+        "candidate_recall": round(
+            len(relevant_candidates) / len(relevant_ids), 4
+        ) if relevant_ids else 0.0,
+    }
+
+
 def _average_metrics(rows: Sequence[Dict[str, float]]) -> Dict[str, float]:
     if not rows:
         return {}
@@ -457,7 +487,10 @@ def evaluate(
                 )
             packing_latency[method].append((time.perf_counter() - started) * 1000.0)
             selected_ids = [str(item["id"]) for item in selected]
-            candidate_relevant = {str(x["id"]) for x in hybrid_candidates} & relevant
+            method_candidates = candidates_by_method[method]
+            candidate_relevant, candidate_metrics = _candidate_packability(
+                method_candidates, relevant, token_budget
+            )
             selected_relevant = set(selected_ids) & relevant
             selected_token_cost = sum(max(1, int(x.get("token_cost", 1))) for x in selected)
             candidate_retention = (
@@ -465,11 +498,13 @@ def evaluate(
                 if candidate_relevant else None
             )
             row = {
+                **candidate_metrics,
+                "candidate_count_all_over_budget": bool(method_candidates) and (
+                    candidate_metrics["candidate_count_within_budget"] == 0
+                ),
+                "empty_selection": not bool(selected_ids),
                 "evidence_recall_at_budget": round(
                     len(selected_relevant) / len(relevant), 4
-                ),
-                "candidate_recall": round(
-                    len(candidate_relevant) / len(relevant), 4
                 ),
                 "retained_candidate_evidence_recall": (
                     round(candidate_retention, 4)
@@ -528,6 +563,20 @@ def evaluate(
             ),
             "queries_with_relevant_candidate": len(retained_values),
             "queries_without_relevant_candidate": len(rows) - len(retained_values),
+            "queries_with_empty_selection": sum(1 for row in rows if row["empty_selection"]),
+            "queries_with_all_candidates_over_budget": sum(
+                1 for row in rows if row["candidate_count_all_over_budget"]
+            ),
+            "candidate_records_total": sum(row["candidate_count"] for row in rows),
+            "candidate_records_over_budget": sum(
+                row["candidate_count_over_budget"] for row in rows
+            ),
+            "relevant_candidate_records_total": sum(
+                row["relevant_candidate_count"] for row in rows
+            ),
+            "relevant_candidate_records_over_budget": sum(
+                row["relevant_candidate_count_over_budget"] for row in rows
+            ),
             "mean_tokens_used": round(
                 statistics.fmean(row["tokens_used"] for row in rows), 2
             ),
