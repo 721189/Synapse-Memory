@@ -56,6 +56,13 @@ def test_mcp_api_forwards_api_key_and_fixed_tenant():
     assert kwargs["timeout"] == 15.0
 
 
+def test_mcp_server_requires_api_key(monkeypatch):
+    monkeypatch.delenv("SYNAPSE_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="SYNAPSE_API_KEY is required"):
+        create_server()
+
+
 def test_non_loopback_http_is_rejected():
     with pytest.raises(ValueError, match="HTTPS"):
         _validated_base_url("http://synapse.example.com")
