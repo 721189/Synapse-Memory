@@ -53,7 +53,7 @@ async def main() -> None:
         )
 
     print(f"Installed synapse-memory-engine=={version} in isolated uv environment")
-    print(f"Verified console-script aliases: synapse-memory-engine, synapse-mcp")
+    print("Verified console-script aliases: synapse-memory-engine, synapse-mcp")
     print(f"Verified {len(actual_tools)} MCP tools and their input schemas")
 
 
