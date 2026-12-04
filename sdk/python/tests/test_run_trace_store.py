@@ -11,7 +11,7 @@ from synapse_memory.core.run_trace_store import (
 )
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.runtime import (
-    RunEventType, RunPolicy, RunStatus, RunToolCallLimitExceeded, SynapseRun,
+    RunCancelled, RunEventType, RunPolicy, RunStatus, RunToolCallLimitExceeded, SynapseRun,
 )
 
 
@@ -228,6 +228,54 @@ class TestRunTraceStore(unittest.TestCase):
         self.assertNotIn(secret, serialized)
         self.assertNotIn("receipt_id", serialized)
         self.assertNotIn("resource_id", serialized)
+
+    def test_cancelled_run_events_persist_through_terminal_finish(self):
+        run = SynapseRun(run_id="trace-cancelled-run")
+        with run:
+            self.assertTrue(run.cancel())
+            with self.assertRaises(RunCancelled):
+                run.checkpoint()
+
+        self.assertEqual(run.status, RunStatus.ABORTED)
+        self._persist("tenant-alpha", run)
+        events = self.traces.list_events("tenant-alpha", run.run_id)
+        types = [event["event_type"] for event in events]
+        self.assertIn(RunEventType.RUN_CANCELLED.value, types)
+        self.assertEqual(types[-2], RunEventType.RUN_CANCELLED.value)
+        self.assertEqual(types[-1], RunEventType.RUN_FINISHED.value)
+        self.assertEqual(events[-2]["run_status"], RunStatus.ABORTED.value)
+        self.assertEqual(self.traces.get_run("tenant-alpha", run.run_id)["status"], RunStatus.ABORTED.value)
+
+    def test_cooperative_tool_cancellation_persists_without_post_terminal_failure(self):
+        run = SynapseRun(run_id="trace-cooperative-cancel")
+
+        def cooperative_tool(**_kwargs):
+            self.assertTrue(run.cancel())
+            run.checkpoint()
+
+        with self.assertRaises(RunCancelled):
+            with run:
+                run.call_tool("cooperative_cancel", {}, cooperative_tool)
+
+        self.assertEqual(run.status, RunStatus.ABORTED)
+        event_types = [event.event_type for event in run.events]
+        self.assertEqual(
+            event_types[-2:],
+            [RunEventType.RUN_CANCELLED, RunEventType.RUN_FINISHED],
+        )
+        self.assertNotIn(RunEventType.TOOL_CALL_FAILED, event_types)
+
+        self._persist("tenant-alpha", run)
+        events = self.traces.list_events("tenant-alpha", run.run_id)
+        persisted_types = [event["event_type"] for event in events]
+        self.assertEqual(
+            persisted_types[-2:],
+            [RunEventType.RUN_CANCELLED.value, RunEventType.RUN_FINISHED.value],
+        )
+        self.assertEqual(
+            self.traces.get_run("tenant-alpha", run.run_id)["status"],
+            RunStatus.ABORTED.value,
+        )
 
     def test_delete_removes_run_and_events(self):
         run = self._completed_run("trace-delete")

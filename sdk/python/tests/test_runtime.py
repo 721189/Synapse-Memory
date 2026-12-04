@@ -1,5 +1,6 @@
 """Regression tests for the opt-in agent run guard."""
 from datetime import timezone
+import threading
 
 import pytest
 
@@ -8,6 +9,7 @@ from synapse_memory.runtime import (
     RepeatedToolCallError,
     PostconditionFailed,
     RunDeadlineExceeded,
+    RunCancelled,
     RunPolicy,
     RunStateError,
     RunStatus,
@@ -550,3 +552,343 @@ def test_interruption_and_async_cancellation_leave_aborted_terminal_state(cancel
     assert finished.reason == "aborted"
     assert finished.error_type == cancellation.__name__
     assert "operator interruption" not in repr(run.events)
+
+
+
+def test_run_cancelled_exception_is_a_public_run_guard_error():
+    from synapse_memory.runtime import RunGuardError
+
+    assert issubclass(RunCancelled, RuntimeError)
+    assert issubclass(RunCancelled, RunGuardError)
+
+
+def test_cancel_before_next_guarded_operation_aborts_without_running_tool():
+    executed = False
+    run = SynapseRun()
+
+    with run:
+        assert run.cancel() is True
+        assert run.cancel() is False
+
+        def tool(**_kwargs):
+            nonlocal executed
+            executed = True
+
+        with pytest.raises(RunCancelled):
+            run.call_tool("must_not_run", {}, tool)
+
+    assert executed is False
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.RUN_CANCELLED for event in run.events)
+    assert run.events[-1].reason == "aborted"
+
+
+def test_cooperative_tool_checkpoint_observes_cancellation_without_retry():
+    attempts = 0
+    run = SynapseRun()
+
+    def cooperative_tool(**_kwargs):
+        nonlocal attempts
+        attempts += 1
+        assert run.cancel() is True
+        run.checkpoint()
+
+    with pytest.raises(RunCancelled):
+        with run:
+            run.call_tool_with_retry(
+                "cooperative",
+                {},
+                cooperative_tool,
+                retry_safe=True,
+                max_attempts=2,
+            )
+
+    assert attempts == 1
+    assert run.status is RunStatus.ABORTED
+    event_types = [event.event_type for event in run.events]
+    assert event_types[-2:] == [
+        RunEventType.RUN_CANCELLED,
+        RunEventType.RUN_FINISHED,
+    ]
+    assert RunEventType.TOOL_CALL_FAILED not in event_types
+    assert not any(
+        event.event_type is RunEventType.TOOL_CALL_RETRYING
+        for event in run.events
+    )
+
+
+def test_concurrent_cancel_is_observed_after_non_cooperative_tool_returns():
+    tool_started = threading.Event()
+    release_tool = threading.Event()
+    errors = []
+    run = SynapseRun()
+
+    def blocking_tool(**_kwargs):
+        tool_started.set()
+        assert release_tool.wait(timeout=3)
+        return "completed"
+
+    def execute_run():
+        try:
+            with run:
+                run.call_tool("blocking", {}, blocking_tool)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=execute_run)
+    worker.start()
+    assert tool_started.wait(timeout=3)
+    assert run.cancel() is True
+    assert run.cancel() is False
+    release_tool.set()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], RunCancelled)
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.TOOL_CALL_SUCCEEDED for event in run.events)
+    assert run.events[-1].reason == "aborted"
+
+
+def test_cancel_after_run_finishes_is_a_noop():
+    run = SynapseRun()
+    with run:
+        pass
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.cancel() is False
+
+
+def test_verified_tool_observes_cancellation_requested_during_postcondition():
+    run = SynapseRun()
+
+    def verify(_result):
+        assert run.cancel() is True
+        run.checkpoint()
+
+    with pytest.raises(RunCancelled):
+        with run:
+            run.call_tool_verified(
+                "verify_after_cancel",
+                {},
+                lambda: {"ok": True},
+                postcondition=verify,
+            )
+
+    assert run.status is RunStatus.ABORTED
+    assert not any(
+        event.event_type is RunEventType.TOOL_CALL_VERIFICATION_PASSED
+        for event in run.events
+    )
+
+
+def test_concurrent_cancel_is_observed_after_failing_non_cooperative_tool():
+    tool_started = threading.Event()
+    release_tool = threading.Event()
+    errors = []
+    run = SynapseRun()
+
+    def blocking_failing_tool(**_kwargs):
+        tool_started.set()
+        assert release_tool.wait(timeout=3)
+        raise ValueError("tool failed after cancellation request")
+
+    def execute_run():
+        try:
+            with run:
+                run.call_tool("blocking_failure", {}, blocking_failing_tool)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=execute_run)
+    worker.start()
+    assert tool_started.wait(timeout=3)
+    assert run.cancel() is True
+    release_tool.set()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], RunCancelled)
+    assert run.status is RunStatus.ABORTED
+    assert any(
+        event.event_type is RunEventType.TOOL_CALL_FAILED
+        and event.error_type == "ValueError"
+        for event in run.events
+    )
+    assert run.events[-1].reason == "aborted"
+
+
+
+def test_concurrent_cancel_is_serialized_with_verification_failure():
+    run = SynapseRun()
+    failure_recording = threading.Event()
+    release_failure_recording = threading.Event()
+    cancellation_lock_contended = threading.Event()
+    cancel_results = []
+    errors = []
+    original_emit = run._emit
+    canceller_ident = []
+
+    class ObservedRLock:
+        """Test lock that signals only after a real non-blocking contention."""
+
+        def __init__(self):
+            self._lock = threading.RLock()
+
+        def __enter__(self):
+            if canceller_ident and threading.get_ident() == canceller_ident[0]:
+                if not self._lock.acquire(blocking=False):
+                    cancellation_lock_contended.set()
+                    self._lock.acquire()
+            else:
+                self._lock.acquire()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            self._lock.release()
+            return False
+
+    run._cancel_lock = ObservedRLock()
+
+    def pause_on_verification_failure(event_type, **kwargs):
+        if event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED:
+            failure_recording.set()
+            assert release_failure_recording.wait(timeout=3)
+        original_emit(event_type, **kwargs)
+
+    run._emit = pause_on_verification_failure
+
+    def execute_verification():
+        try:
+            with run:
+                run.call_tool_verified(
+                    "verify_failure_race",
+                    {},
+                    lambda: {"persisted": False},
+                    postcondition=lambda result: result["persisted"] is True,
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def request_cancellation():
+        canceller_ident.append(threading.get_ident())
+        cancel_results.append(run.cancel())
+
+    worker = threading.Thread(target=execute_verification)
+    worker.start()
+    assert failure_recording.wait(timeout=3), "verification failure was not recorded"
+
+    canceller = threading.Thread(target=request_cancellation)
+    canceller.start()
+    # This event is emitted only after the canceller's non-blocking acquire
+    # fails, proving it reached the lock while failure recording owns it.
+    assert cancellation_lock_contended.wait(timeout=3), "canceller never contended on the run lock"
+
+    release_failure_recording.set()
+    worker.join(timeout=3)
+    canceller.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert not canceller.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], PostconditionFailed)
+    assert cancel_results == [False]
+    assert run.status is RunStatus.FAILED
+    assert any(
+        event.event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED
+        for event in run.events
+    )
+
+
+def test_deadline_exception_from_postcondition_is_preserved(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("synapse_memory.runtime.time.monotonic", lambda: clock[0])
+    run = SynapseRun(policy=RunPolicy(timeout_seconds=1))
+
+    def deadline_postcondition(_result):
+        clock[0] = 102.0
+        run.checkpoint()
+
+    with pytest.raises(RunDeadlineExceeded):
+        with run:
+            run.call_tool_verified(
+                "verify_deadline",
+                {},
+                lambda: "completed",
+                postcondition=deadline_postcondition,
+            )
+
+    assert run.status is RunStatus.TIMED_OUT
+    assert any(
+        event.event_type is RunEventType.LIMIT_EXCEEDED
+        and event.reason == "timeout"
+        for event in run.events
+    )
+    assert run.events[-1].event_type is RunEventType.RUN_FINISHED
+    assert run.events[-1].error_type == "RunDeadlineExceeded"
+
+def test_accepted_cancellation_wins_before_run_limit_transition():
+    run = SynapseRun()
+
+    with run:
+        assert run.cancel() is True
+        with pytest.raises(RunCancelled):
+            run._mark_limit(RunStatus.LIMIT_EXCEEDED, "max_steps")
+
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.RUN_CANCELLED for event in run.events)
+    assert not any(
+        event.event_type is RunEventType.LIMIT_EXCEEDED
+        and event.reason == "max_steps"
+        for event in run.events
+    )
+
+
+def test_accepted_cancellation_wins_before_tool_call_limit_transition():
+    run = SynapseRun()
+
+    with run:
+        assert run.cancel() is True
+        with pytest.raises(RunCancelled):
+            run._block_call(
+                RunToolCallLimitExceeded("Configured maximum tool calls reached."),
+                "max_tool_calls",
+                "cancel_race",
+                "test-fingerprint",
+            )
+
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.RUN_CANCELLED for event in run.events)
+    assert not any(
+        event.event_type in {
+            RunEventType.TOOL_CALL_BLOCKED,
+            RunEventType.LIMIT_EXCEEDED,
+        }
+        for event in run.events
+    )
+
+def test_cancellation_after_step_reservation_prevents_tool_admission():
+    run = SynapseRun()
+    tool_calls = []
+    original_reserve_step = run._reserve_step
+
+    def reserve_step_then_cancel():
+        original_reserve_step()
+        assert run.cancel() is True
+
+    run._reserve_step = reserve_step_then_cancel
+
+    with pytest.raises(RunCancelled):
+        with run:
+            run.call_tool(
+                "cancel_before_admission",
+                {},
+                lambda: tool_calls.append("executed"),
+            )
+
+    assert tool_calls == []
+    assert run.status is RunStatus.ABORTED
+    assert not any(
+        event.event_type is RunEventType.TOOL_CALL_STARTED
+        for event in run.events
+    )
+

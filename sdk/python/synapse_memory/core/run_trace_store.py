@@ -32,6 +32,7 @@ _ALLOWED_REASONS = {
     "budget_exceeded", "verification_failed", "unknown_outcome", "cancelled",
     "manual_stop", "approval_required", "approval_granted", "approval_denied",
     "safe_transient_retry", "retry_not_safe", "postcondition_passed", "postcondition_failed",
+    "cancellation_requested",
 }
 _TERMINAL_STATUSES = {
     RunStatus.SUCCEEDED.value,
@@ -475,9 +476,12 @@ class RunTraceStore:
                 RunStatus.LIMIT_EXCEEDED.value, RunStatus.TIMED_OUT.value
             }:
                 raise RunConflictError("run.limit_exceeded must have a limit terminal status.")
+            if event_type == RunEventType.RUN_CANCELLED.value and status != RunStatus.ABORTED.value:
+                raise RunConflictError("run.cancelled must have run_status=aborted.")
             if event_type not in {
                 RunEventType.RUN_STARTED.value,
                 RunEventType.RUN_FINISHED.value,
+                RunEventType.RUN_CANCELLED.value,
                 RunEventType.TOOL_CALL_BLOCKED.value,
                 RunEventType.LIMIT_EXCEEDED.value,
             } and status != RunStatus.RUNNING.value:

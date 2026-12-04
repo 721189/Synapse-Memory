@@ -1,9 +1,11 @@
 """Opt-in, synchronous guard for bounded and inspectable agent runs.
 
 This module guards only work explicitly routed through SynapseRun. It does not
-intercept arbitrary framework calls or forcibly cancel an already-running tool.
-Events are held in memory and contain metadata only; tool arguments are never
-stored in the event stream.
+intercept arbitrary framework calls or forcibly terminate an already-running
+synchronous tool. Cancellation is cooperative: tools may call checkpoint()
+between bounded units of work, and guarded calls observe requests before and
+after tool execution. Events are held in memory and contain metadata only; tool
+arguments are never stored in the event stream.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import json
 import math
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -35,6 +38,7 @@ __all__ = [
     "RunStepLimitExceeded",
     "RunToolCallLimitExceeded",
     "RunDeadlineExceeded",
+    "RunCancelled",
     "RepeatedToolCallError",
     "PostconditionFailed",
 ]
@@ -66,6 +70,7 @@ class RunEventType(str, Enum):
     LIMIT_EXCEEDED = "run.limit_exceeded"
     RUN_FINISHED = "run.finished"
     MEMORY_RETRIEVAL = "memory.retrieval"
+    RUN_CANCELLED = "run.cancelled"
 
 
 @dataclass(frozen=True)
@@ -221,6 +226,10 @@ class RunDeadlineExceeded(RunLimitExceeded):
     """Raised when the cooperative run deadline has passed."""
 
 
+class RunCancelled(RunGuardError):
+    """Raised when cooperative cancellation has been requested for a run."""
+
+
 class RepeatedToolCallError(RunLimitExceeded):
     """Raised when an equivalent tool call has failed too many times."""
 
@@ -277,7 +286,8 @@ class SynapseRun:
 
     Each call to call_tool consumes one step and, if admitted, one tool call.
     record_step() accounts for non-tool work. The tool callable receives the
-    provided JSON-compatible arguments as keyword arguments.
+    provided JSON-compatible arguments as keyword arguments. Cancellation is
+    cooperative; long-running tools should call checkpoint() periodically.
     """
 
     def __init__(self, policy: Optional[RunPolicy] = None, run_id: Optional[str] = None):
@@ -295,10 +305,38 @@ class SynapseRun:
         self._failure_counts: dict[str, int] = {}
         self._fingerprint_key = secrets.token_bytes(32)
         self._events: list[RunEvent] = []
+        self._cancel_requested = threading.Event()
+        self._cancel_lock = threading.RLock()
 
     @property
     def status(self) -> RunStatus:
-        return self._status
+        with self._cancel_lock:
+            return self._status
+
+    def cancel(self) -> bool:
+        """Request cooperative cancellation from any thread.
+
+        Returns True only for the first request while the run is active. The
+        request is observed at the next checkpoint; it does not kill a running
+        synchronous callable or undo side effects already performed.
+        """
+        with self._cancel_lock:
+            if self._status is not RunStatus.RUNNING:
+                return False
+            already_requested = self._cancel_requested.is_set()
+            self._cancel_requested.set()
+            return not already_requested
+
+    def checkpoint(self) -> None:
+        """Raise when cancellation or the cooperative deadline is observed."""
+        with self._cancel_lock:
+            self._assert_running()
+            if self._cancel_requested.is_set():
+                self._mark_cancelled()
+                raise RunCancelled("Cancellation was requested for this run.")
+            if self._deadline_passed():
+                self._mark_limit(RunStatus.TIMED_OUT, "timeout")
+                raise RunDeadlineExceeded("The configured run deadline has passed.")
 
     @property
     def steps(self) -> int:
@@ -322,15 +360,20 @@ class SynapseRun:
         return self
 
     def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> Literal[False]:
-        if self._status is RunStatus.RUNNING:
-            if self._deadline_passed():
-                self._mark_limit(RunStatus.TIMED_OUT, "timeout")
-            elif exc_type is None:
-                self._status = RunStatus.SUCCEEDED
-            elif isinstance(exc_type, type) and issubclass(exc_type, Exception):
-                self._status = RunStatus.FAILED
-            else:
-                self._status = RunStatus.ABORTED
+        with self._cancel_lock:
+            if self._status is RunStatus.RUNNING:
+                if self._cancel_requested.is_set() or (
+                    isinstance(exc_type, type) and issubclass(exc_type, RunCancelled)
+                ):
+                    self._mark_cancelled()
+                elif self._deadline_passed():
+                    self._mark_limit(RunStatus.TIMED_OUT, "timeout")
+                elif exc_type is None:
+                    self._status = RunStatus.SUCCEEDED
+                elif isinstance(exc_type, type) and issubclass(exc_type, Exception):
+                    self._status = RunStatus.FAILED
+                else:
+                    self._status = RunStatus.ABORTED
         self._emit(
             RunEventType.RUN_FINISHED,
             reason=self._status.value,
@@ -540,20 +583,19 @@ class SynapseRun:
         raise AssertionError("bounded retry loop exited without returning or raising")
 
     def _wait_for_retry(self, delay_seconds: float) -> None:
-        """Wait only within the cooperative run deadline; never sleep past it."""
+        """Wait interruptibly within the cooperative run deadline."""
+        self.checkpoint()
         if self._started_monotonic is None:
-            time.sleep(delay_seconds)
-            return
-        remaining = self.policy.timeout_seconds - (
-            time.monotonic() - self._started_monotonic
-        )
-        if remaining <= 0:
-            self._mark_limit(RunStatus.TIMED_OUT, "timeout")
-            raise RunDeadlineExceeded("The configured run deadline passed before retry.")
-        time.sleep(min(delay_seconds, remaining))
-        if self._deadline_passed():
-            self._mark_limit(RunStatus.TIMED_OUT, "timeout")
-            raise RunDeadlineExceeded("The configured run deadline passed during retry backoff.")
+            self._cancel_requested.wait(delay_seconds)
+        else:
+            remaining = self.policy.timeout_seconds - (
+                time.monotonic() - self._started_monotonic
+            )
+            if remaining <= 0:
+                self._mark_limit(RunStatus.TIMED_OUT, "timeout")
+                raise RunDeadlineExceeded("The configured run deadline passed before retry.")
+            self._cancel_requested.wait(min(delay_seconds, remaining))
+        self.checkpoint()
 
     def call_tool_verified(
         self,
@@ -571,29 +613,20 @@ class SynapseRun:
         if not callable(postcondition):
             raise TypeError("postcondition must be callable")
         result = self.call_tool(tool_name, arguments, tool)
+        self.checkpoint()
         try:
             verified = postcondition(result)
+        except RunGuardError:
+            # Preserve cancellation, deadline, and terminal-state exceptions
+            # raised by a verifier; they already carry the authoritative run
+            # status and must not be rewritten as verification failures.
+            raise
         except Exception as exc:
-            self._emit(
-                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
-                step_index=self._steps,
-                tool_call_index=self._tool_calls,
-                tool_name=tool_name,
-                reason="postcondition_failed",
-                error_type=type(exc).__name__,
-            )
-            self._status = RunStatus.FAILED
+            self._mark_verification_failed(tool_name, type(exc).__name__)
             raise PostconditionFailed("Tool result failed its independent postcondition.") from None
+        self.checkpoint()
         if verified is not True:
-            self._emit(
-                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
-                step_index=self._steps,
-                tool_call_index=self._tool_calls,
-                tool_name=tool_name,
-                reason="postcondition_failed",
-                error_type="PostconditionFailed",
-            )
-            self._status = RunStatus.FAILED
+            self._mark_verification_failed(tool_name, "PostconditionFailed")
             raise PostconditionFailed("Tool result failed its independent postcondition.")
         self._emit(
             RunEventType.TOOL_CALL_VERIFICATION_PASSED,
@@ -603,6 +636,22 @@ class SynapseRun:
             reason="postcondition_passed",
         )
         return result
+
+    def _mark_verification_failed(self, tool_name: str, error_type: str) -> None:
+        """Atomically choose cancellation or a terminal verification failure."""
+        with self._cancel_lock:
+            # Keep the cancellation check and FAILED transition in one critical
+            # section so cancel() cannot report success between them.
+            self.checkpoint()
+            self._emit(
+                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                reason="postcondition_failed",
+                error_type=error_type,
+            )
+            self._status = RunStatus.FAILED
 
     def _call_tool(
         self,
@@ -615,7 +664,7 @@ class SynapseRun:
         Only a per-run keyed HMAC fingerprint of canonical arguments is emitted.
         Raw arguments and exception messages are never added to events.
         """
-        self._assert_running()
+        self.checkpoint()
         if not isinstance(tool_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", tool_name.strip()):
             raise ValueError("tool_name must be a safe identifier of at most 128 characters")
         tool_name = tool_name.strip()
@@ -636,32 +685,42 @@ class SynapseRun:
 
         self._reserve_step()
         self._emit(RunEventType.STEP_STARTED, step_index=self._steps)
-        if self._tool_calls >= self.policy.max_tool_calls:
-            self._block_call(
-                RunToolCallLimitExceeded("Configured maximum tool calls reached."),
-                "max_tool_calls",
-                tool_name,
-                fingerprint,
-            )
-        if self._failure_counts.get(fingerprint, 0) >= self.policy.max_repeated_failures:
-            self._block_call(
-                RepeatedToolCallError("Equivalent tool call blocked after repeated failures."),
-                "repeated_tool_call_failures",
-                tool_name,
-                fingerprint,
-            )
+        # Admission and the final pre-call checkpoint share the cancellation
+        # lock. A request accepted before TOOL_CALL_STARTED prevents execution;
+        # a request accepted afterward applies to the already-admitted call.
+        with self._cancel_lock:
+            self.checkpoint()
+            if self._tool_calls >= self.policy.max_tool_calls:
+                self._block_call(
+                    RunToolCallLimitExceeded("Configured maximum tool calls reached."),
+                    "max_tool_calls",
+                    tool_name,
+                    fingerprint,
+                )
+            if self._failure_counts.get(fingerprint, 0) >= self.policy.max_repeated_failures:
+                self._block_call(
+                    RepeatedToolCallError("Equivalent tool call blocked after repeated failures."),
+                    "repeated_tool_call_failures",
+                    tool_name,
+                    fingerprint,
+                )
 
-        self._tool_calls += 1
-        self._emit(
-            RunEventType.TOOL_CALL_STARTED,
-            step_index=self._steps,
-            tool_call_index=self._tool_calls,
-            tool_name=tool_name,
-            tool_fingerprint=fingerprint,
-        )
+            self._tool_calls += 1
+            self._emit(
+                RunEventType.TOOL_CALL_STARTED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                tool_fingerprint=fingerprint,
+            )
         try:
             result = tool(**normalized)
         except BaseException as exc:
+            if isinstance(exc, RunCancelled):
+                # A cooperative checkpoint has already emitted the terminal
+                # run.cancelled event. Do not append a work event afterward:
+                # persistent trace stores correctly reject work after terminal.
+                raise
             self._failure_counts[fingerprint] = self._failure_counts.get(fingerprint, 0) + 1
             self._emit(
                 RunEventType.TOOL_CALL_FAILED,
@@ -671,6 +730,8 @@ class SynapseRun:
                 tool_fingerprint=fingerprint,
                 error_type=type(exc).__name__,
             )
+            if self._cancel_requested.is_set():
+                self.checkpoint()
             raise
         self._failure_counts.pop(fingerprint, None)
         self._emit(
@@ -680,17 +741,22 @@ class SynapseRun:
             tool_name=tool_name,
             tool_fingerprint=fingerprint,
         )
+        self.checkpoint()
         return result
 
     def _assert_running(self) -> None:
-        if self._status is not RunStatus.RUNNING:
-            raise RunStateError("Guarded work requires an active, non-terminal SynapseRun.")
+        with self._cancel_lock:
+            if self._status is not RunStatus.RUNNING:
+                raise RunStateError("Guarded work requires an active, non-terminal SynapseRun.")
+
+    def _mark_cancelled(self) -> None:
+        with self._cancel_lock:
+            if self._status is RunStatus.RUNNING:
+                self._status = RunStatus.ABORTED
+                self._emit(RunEventType.RUN_CANCELLED, reason="cancellation_requested")
 
     def _reserve_step(self) -> None:
-        self._assert_running()
-        if self._deadline_passed():
-            self._mark_limit(RunStatus.TIMED_OUT, "timeout")
-            raise RunDeadlineExceeded("The configured run deadline has passed.")
+        self.checkpoint()
         if self._steps >= self.policy.max_steps:
             self._mark_limit(RunStatus.LIMIT_EXCEEDED, "max_steps")
             raise RunStepLimitExceeded("Configured maximum steps reached.")
@@ -703,16 +769,21 @@ class SynapseRun:
         tool_name: str,
         fingerprint: str,
     ) -> None:
-        self._status = RunStatus.LIMIT_EXCEEDED
-        self._emit(
-            RunEventType.TOOL_CALL_BLOCKED,
-            step_index=self._steps,
-            tool_call_index=self._tool_calls,
-            tool_name=tool_name,
-            tool_fingerprint=fingerprint,
-            reason=reason,
-        )
-        self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
+        """Atomically choose cancellation or a terminal tool-call limit."""
+        with self._cancel_lock:
+            if self._status is not RunStatus.RUNNING:
+                raise RunStateError("Guarded work requires an active, non-terminal SynapseRun.")
+            self._raise_if_cancel_requested_locked()
+            self._status = RunStatus.LIMIT_EXCEEDED
+            self._emit(
+                RunEventType.TOOL_CALL_BLOCKED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                tool_fingerprint=fingerprint,
+                reason=reason,
+            )
+            self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
         raise exception
 
     def _deadline_passed(self) -> bool:
@@ -721,10 +792,22 @@ class SynapseRun:
             and time.monotonic() - self._started_monotonic >= self.policy.timeout_seconds
         )
 
+    def _raise_if_cancel_requested_locked(self) -> None:
+        """Preserve an accepted cancellation before any terminal limit transition.
+
+        The caller must hold _cancel_lock. cancel() uses the same lock, making
+        cancellation and terminal-limit selection a single ordered decision.
+        """
+        if self._cancel_requested.is_set():
+            self._mark_cancelled()
+            raise RunCancelled("Cancellation was requested for this run.")
+
     def _mark_limit(self, status: RunStatus, reason: str) -> None:
-        if self._status is RunStatus.RUNNING:
-            self._status = status
-            self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
+        with self._cancel_lock:
+            if self._status is RunStatus.RUNNING:
+                self._raise_if_cancel_requested_locked()
+                self._status = status
+                self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
 
     def _emit(
         self,
