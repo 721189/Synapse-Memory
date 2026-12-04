@@ -658,7 +658,7 @@ def test_verified_tool_observes_cancellation_requested_during_postcondition():
 
     def verify(_result):
         assert run.cancel() is True
-        return True
+        run.checkpoint()
 
     with pytest.raises(RunCancelled):
         with run:
