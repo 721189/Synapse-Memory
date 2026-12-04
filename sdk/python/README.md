@@ -15,7 +15,7 @@ Python distribution for the Synapse Memory engine. The distribution name is `syn
 - **Hybrid Retrieval**: BM25 sparse lexical ranking fused with dense vector embeddings via Reciprocal Rank Fusion (RRF).
 - **Framework Integrations**: True drop-in adapters for LangChain (`BaseMemory`) and LlamaIndex (`BaseMemory`).
 - **Agent reliability runtime**: Opt-in run budgets, repeated failed-call blocking, versioned event serialization, and persistent tenant-scoped run traces.
-- **Opt-in agent run guard**: Bounded steps/tool calls, cooperative deadlines, repeated-failure blocking, and privacy-minimized in-memory events.
+- **Opt-in agent run guard**: Bounded steps/tool calls, cooperative deadlines and cancellation, repeated-failure blocking, and privacy-minimized in-memory events.
 
 ## Installation
 
@@ -84,6 +84,21 @@ with SynapseRun(policy=policy) as run:
 # Inspect metadata-only events after the context exits.
 for event in run.events:
     print(event.event_type.value, event.reason, event.tool_fingerprint)
+```
+
+Cancellation is also cooperative and thread-safe. Call `run.cancel()` from an operator/control thread; it returns `True` only when it accepts the first request while the run is active. Guarded tool admission checks for cancellation immediately before execution, and guarded calls check again after execution. A long-running tool should call `run.checkpoint()` between bounded units of work so it can stop promptly. Synapse cannot forcibly terminate an already-running synchronous callable or undo side effects it has already performed. If cancellation is accepted before a limit transition, cancellation wins and the run records `run.cancelled` with an `aborted` status.
+
+```python
+def process_batches():
+    for batch in batches:
+        run.checkpoint()  # observe cancellation between bounded operations
+        process_batch(batch)
+
+with SynapseRun(policy=policy) as run:
+    run.call_tool("process_batches", {}, lambda: process_batches())
+
+# A separate control thread may request cancellation:
+# accepted = run.cancel()
 ```
 
 Limits are checked before admitting each step/tool call. The deadline is cooperative: a synchronous tool already in progress cannot be forcibly interrupted. A run guard is not a sandbox, does not authorize tools, does not intercept unwrapped calls, or enforce provider token/cost budgets. Repeated-call blocking applies after the configured number of consecutive failures for the same tool and equivalent JSON arguments; a successful call resets that failure count.
