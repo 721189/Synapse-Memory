@@ -716,8 +716,12 @@ class SynapseRun:
         try:
             result = tool(**normalized)
         except BaseException as exc:
-            if not isinstance(exc, RunCancelled):
-                self._failure_counts[fingerprint] = self._failure_counts.get(fingerprint, 0) + 1
+            if isinstance(exc, RunCancelled):
+                # A cooperative checkpoint has already emitted the terminal
+                # run.cancelled event. Do not append a work event afterward:
+                # persistent trace stores correctly reject work after terminal.
+                raise
+            self._failure_counts[fingerprint] = self._failure_counts.get(fingerprint, 0) + 1
             self._emit(
                 RunEventType.TOOL_CALL_FAILED,
                 step_index=self._steps,
@@ -726,7 +730,7 @@ class SynapseRun:
                 tool_fingerprint=fingerprint,
                 error_type=type(exc).__name__,
             )
-            if self._cancel_requested.is_set() and not isinstance(exc, RunCancelled):
+            if self._cancel_requested.is_set():
                 self.checkpoint()
             raise
         self._failure_counts.pop(fingerprint, None)
