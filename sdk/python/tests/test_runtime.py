@@ -717,11 +717,32 @@ def test_concurrent_cancel_is_serialized_with_verification_failure():
     run = SynapseRun()
     failure_recording = threading.Event()
     release_failure_recording = threading.Event()
-    cancel_started = threading.Event()
-    cancel_finished = threading.Event()
+    cancellation_lock_contended = threading.Event()
     cancel_results = []
     errors = []
     original_emit = run._emit
+    canceller_ident = []
+
+    class ObservedRLock:
+        """Test lock that signals only after a real non-blocking contention."""
+
+        def __init__(self):
+            self._lock = threading.RLock()
+
+        def __enter__(self):
+            if canceller_ident and threading.get_ident() == canceller_ident[0]:
+                if not self._lock.acquire(blocking=False):
+                    cancellation_lock_contended.set()
+                    self._lock.acquire()
+            else:
+                self._lock.acquire()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            self._lock.release()
+            return False
+
+    run._cancel_lock = ObservedRLock()
 
     def pause_on_verification_failure(event_type, **kwargs):
         if event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED:
@@ -744,9 +765,8 @@ def test_concurrent_cancel_is_serialized_with_verification_failure():
             errors.append(exc)
 
     def request_cancellation():
-        cancel_started.set()
+        canceller_ident.append(threading.get_ident())
         cancel_results.append(run.cancel())
-        cancel_finished.set()
 
     worker = threading.Thread(target=execute_verification)
     worker.start()
@@ -754,10 +774,9 @@ def test_concurrent_cancel_is_serialized_with_verification_failure():
 
     canceller = threading.Thread(target=request_cancellation)
     canceller.start()
-    assert cancel_started.wait(timeout=3)
-    # The verification-failure transition owns the run lock. Cancellation must
-    # wait until FAILED is committed, then report that the run is terminal.
-    assert not cancel_finished.wait(timeout=0.05)
+    # This event is emitted only after the canceller's non-blocking acquire
+    # fails, proving it reached the lock while failure recording owns it.
+    assert cancellation_lock_contended.wait(timeout=3), "canceller never contended on the run lock"
 
     release_failure_recording.set()
     worker.join(timeout=3)
@@ -772,3 +791,31 @@ def test_concurrent_cancel_is_serialized_with_verification_failure():
         event.event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED
         for event in run.events
     )
+
+
+def test_deadline_exception_from_postcondition_is_preserved(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("synapse_memory.runtime.time.monotonic", lambda: clock[0])
+    run = SynapseRun(policy=RunPolicy(timeout_seconds=1))
+
+    def deadline_postcondition(_result):
+        clock[0] = 102.0
+        run.checkpoint()
+
+    with pytest.raises(RunDeadlineExceeded):
+        with run:
+            run.call_tool_verified(
+                "verify_deadline",
+                {},
+                lambda: "completed",
+                postcondition=deadline_postcondition,
+            )
+
+    assert run.status is RunStatus.TIMED_OUT
+    assert any(
+        event.event_type is RunEventType.LIMIT_EXCEEDED
+        and event.reason == "timeout"
+        for event in run.events
+    )
+    assert run.events[-1].event_type is RunEventType.RUN_FINISHED
+    assert run.events[-1].error_type == "RunDeadlineExceeded"
