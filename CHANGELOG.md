@@ -8,6 +8,7 @@
 - Add official MCP Registry schema validation and a clean published-package stdio smoke workflow; verify both MCP console-script aliases and all six tool schemas.
 - Fix the gateway image's transitive `ws` dependency security advisory by updating the lockfile to `ws@8.23.1`; no scanner suppression or severity downgrade.
 - Validate Apache-2.0 SDK metadata and resolved dependency license inventories in CI. This source release candidate is not yet published to PyPI.
+- Constrain `opentelemetry-api` to the tested 1.45.x compatibility line after the 1.46.0 resolver result caused FastAPI native-telemetry logger initialization to fail in the agent-run test harness.
 
 ## 1.5.1 — MCP Registry distribution compatibility
 
