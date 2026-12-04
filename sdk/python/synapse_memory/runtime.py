@@ -685,29 +685,34 @@ class SynapseRun:
 
         self._reserve_step()
         self._emit(RunEventType.STEP_STARTED, step_index=self._steps)
-        if self._tool_calls >= self.policy.max_tool_calls:
-            self._block_call(
-                RunToolCallLimitExceeded("Configured maximum tool calls reached."),
-                "max_tool_calls",
-                tool_name,
-                fingerprint,
-            )
-        if self._failure_counts.get(fingerprint, 0) >= self.policy.max_repeated_failures:
-            self._block_call(
-                RepeatedToolCallError("Equivalent tool call blocked after repeated failures."),
-                "repeated_tool_call_failures",
-                tool_name,
-                fingerprint,
-            )
+        # Admission and the final pre-call checkpoint share the cancellation
+        # lock. A request accepted before TOOL_CALL_STARTED prevents execution;
+        # a request accepted afterward applies to the already-admitted call.
+        with self._cancel_lock:
+            self.checkpoint()
+            if self._tool_calls >= self.policy.max_tool_calls:
+                self._block_call(
+                    RunToolCallLimitExceeded("Configured maximum tool calls reached."),
+                    "max_tool_calls",
+                    tool_name,
+                    fingerprint,
+                )
+            if self._failure_counts.get(fingerprint, 0) >= self.policy.max_repeated_failures:
+                self._block_call(
+                    RepeatedToolCallError("Equivalent tool call blocked after repeated failures."),
+                    "repeated_tool_call_failures",
+                    tool_name,
+                    fingerprint,
+                )
 
-        self._tool_calls += 1
-        self._emit(
-            RunEventType.TOOL_CALL_STARTED,
-            step_index=self._steps,
-            tool_call_index=self._tool_calls,
-            tool_name=tool_name,
-            tool_fingerprint=fingerprint,
-        )
+            self._tool_calls += 1
+            self._emit(
+                RunEventType.TOOL_CALL_STARTED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                tool_fingerprint=fingerprint,
+            )
         try:
             result = tool(**normalized)
         except BaseException as exc:
