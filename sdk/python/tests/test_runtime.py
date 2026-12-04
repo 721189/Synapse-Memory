@@ -819,3 +819,44 @@ def test_deadline_exception_from_postcondition_is_preserved(monkeypatch):
     )
     assert run.events[-1].event_type is RunEventType.RUN_FINISHED
     assert run.events[-1].error_type == "RunDeadlineExceeded"
+
+def test_accepted_cancellation_wins_before_run_limit_transition():
+    run = SynapseRun()
+
+    with run:
+        assert run.cancel() is True
+        with pytest.raises(RunCancelled):
+            run._mark_limit(RunStatus.LIMIT_EXCEEDED, "max_steps")
+
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.RUN_CANCELLED for event in run.events)
+    assert not any(
+        event.event_type is RunEventType.LIMIT_EXCEEDED
+        and event.reason == "max_steps"
+        for event in run.events
+    )
+
+
+def test_accepted_cancellation_wins_before_tool_call_limit_transition():
+    run = SynapseRun()
+
+    with run:
+        assert run.cancel() is True
+        with pytest.raises(RunCancelled):
+            run._block_call(
+                RunToolCallLimitExceeded("Configured maximum tool calls reached."),
+                "max_tool_calls",
+                "cancel_race",
+                "test-fingerprint",
+            )
+
+    assert run.status is RunStatus.ABORTED
+    assert any(event.event_type is RunEventType.RUN_CANCELLED for event in run.events)
+    assert not any(
+        event.event_type in {
+            RunEventType.TOOL_CALL_BLOCKED,
+            RunEventType.LIMIT_EXCEEDED,
+        }
+        for event in run.events
+    )
+
