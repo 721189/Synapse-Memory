@@ -616,8 +616,9 @@ class SynapseRun:
         self.checkpoint()
         try:
             verified = postcondition(result)
-            self.checkpoint()
         except Exception as exc:
+            if self._cancel_requested.is_set():
+                self.checkpoint()
             self._emit(
                 RunEventType.TOOL_CALL_VERIFICATION_FAILED,
                 step_index=self._steps,
@@ -628,6 +629,7 @@ class SynapseRun:
             )
             self._status = RunStatus.FAILED
             raise PostconditionFailed("Tool result failed its independent postcondition.") from None
+        self.checkpoint()
         if verified is not True:
             self._emit(
                 RunEventType.TOOL_CALL_VERIFICATION_FAILED,
