@@ -119,7 +119,7 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
             read_only_hint=False,
             destructive_hint=False,
             idempotent_hint=False,
-            open_world_hint=False,
+            open_world_hint=True,
         )
     )
     def synapse_retrieve_memory(query: str, max_tokens: int = 1500) -> dict:
@@ -142,7 +142,7 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
             read_only_hint=False,
             destructive_hint=False,
             idempotent_hint=False,
-            open_world_hint=False,
+            open_world_hint=True,
         )
     )
     def synapse_create_memory(content: str, category: str = "interaction", confidence: float = 0.95) -> dict:
@@ -150,6 +150,7 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
 
         Requires memories:write. Trust is always set to unverified by this tool;
         trust elevation must be handled separately by an authorized platform admin.
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
         """
         if not content.strip() or len(content) > 32000:
             raise ValueError("content must contain 1–32000 non-whitespace characters")
@@ -168,31 +169,41 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
             },
         )
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True))
     def synapse_list_memories(limit: int = 50, offset: int = 0) -> dict:
-        """List a bounded page of tenant-scoped memories. Requires memories:read."""
+        """List a bounded page of tenant-scoped memories. Requires memories:read.
+
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
+        """
         if not 1 <= limit <= 100 or offset < 0:
             raise ValueError("limit must be 1–100 and offset must be non-negative")
         return api.request("GET", "/api/memories/list", params={"limit": limit, "offset": offset})
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True))
     def synapse_list_agent_runs(limit: int = 50, offset: int = 0) -> dict:
-        """List tenant-scoped agent run summaries. Requires agent-runs:read."""
+        """List tenant-scoped agent run summaries. Requires agent-runs:read.
+
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
+        """
         if not 1 <= limit <= 100 or offset < 0:
             raise ValueError("limit must be 1–100 and offset must be non-negative")
         return api.request("GET", "/api/agent-runs", params={"limit": limit, "offset": offset})
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True))
     def synapse_get_agent_run(run_id: str) -> dict:
-        """Read one tenant-scoped agent run summary. Requires agent-runs:read."""
+        """Read one tenant-scoped agent run summary. Requires agent-runs:read.
+
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
+        """
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", run_id):
             raise ValueError("run_id must contain 1–128 characters")
         return api.request("GET", f"/api/agent-runs/{quote(run_id, safe='')}")
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True))
     def synapse_list_agent_run_events(run_id: str, limit: int = 100, offset: int = 0) -> dict:
         """Read chronological, metadata-only events for a run. Requires agent-runs:read.
 
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
         The API intentionally excludes raw prompts, memory contents, and tool payloads.
         """
         if not run_id or len(run_id) > 128:

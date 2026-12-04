@@ -148,6 +148,8 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
             }
             for tool in listing.tools:
                 assert "tenant_id" not in tool.input_schema.get("properties", {})
+                # Every MCP tool performs an HTTP(S) request to the configured API.
+                assert tool.annotations.open_world_hint is True
             retrieval_tool = next(
                 tool for tool in listing.tools if tool.name == "synapse_retrieve_memory"
             )
@@ -169,6 +171,7 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
             }:
                 read_tool = next(tool for tool in listing.tools if tool.name == read_tool_name)
                 assert read_tool.annotations.read_only_hint is True
+                assert read_tool.annotations.idempotent_hint is True
             calls = [
                 ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
                 ("synapse_create_memory", {"content": "harmless test memory"}),
