@@ -5,15 +5,23 @@ will be made available under the repository's [Apache License 2.0](LICENSE).
 
 ## Start here
 
-New to the project? The commands below set up the development environment and
-run the fast checks. You need Python 3.10 or newer, Node.js 20.19 or newer, and
+New to the project? You need Python 3.10 or newer, Node.js 20.19 or newer, and
 `make`.
+
+1. Fork [Synapse Memory](https://github.com/721189/Synapse-Memory/fork) on GitHub.
+2. Clone your fork and enter the repository:
+
+```bash
+git clone https://github.com/YOUR_GITHUB_USERNAME/Synapse-Memory.git
+cd Synapse-Memory
+```
+
+If you already have write access to the upstream repository, you can clone
+`https://github.com/721189/Synapse-Memory.git` instead.
 
 On systems where `python` is available:
 
 ```bash
-git clone https://github.com/721189/Synapse-Memory.git
-cd Synapse-Memory
 make install
 make test-fast
 ```
