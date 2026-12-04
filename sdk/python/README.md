@@ -96,9 +96,7 @@ def process_batches():
 
 with SynapseRun(policy=policy) as run:
     run.call_tool("process_batches", {}, lambda: process_batches())
-
-# A separate control thread may request cancellation:
-# accepted = run.cancel()
+    # A separate control thread may call run.cancel() while this context is active.
 ```
 
 Limits are checked before admitting each step/tool call. The deadline is cooperative: a synchronous tool already in progress cannot be forcibly interrupted. A run guard is not a sandbox, does not authorize tools, does not intercept unwrapped calls, or enforce provider token/cost budgets. Repeated-call blocking applies after the configured number of consecutive failures for the same tool and equivalent JSON arguments; a successful call resets that failure count.
