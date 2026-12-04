@@ -56,6 +56,35 @@ def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation():
     run = SynapseRun(policy=RunPolicy(max_retry_attempts=2))
     errors = []
 
+    class ObservedEvent:
+        """Portable Event test double that exposes entry into its wait path."""
+
+        def __init__(self):
+            self._condition = threading.Condition()
+            self._flag = False
+            self.wait_entered = threading.Event()
+
+        def is_set(self):
+            with self._condition:
+                return self._flag
+
+        def set(self):
+            with self._condition:
+                self._flag = True
+                self._condition.notify_all()
+
+        def wait(self, timeout=None):
+            with self._condition:
+                if not self._flag:
+                    # The condition lock remains held until Condition.wait()
+                    # atomically registers the waiter and releases the lock.
+                    self.wait_entered.set()
+                    self._condition.wait(timeout)
+                return self._flag
+
+    cancellation_event = ObservedEvent()
+    run._cancel_requested = cancellation_event
+
     def transient_failure(**_kwargs):
         raise ConnectionError("temporary unavailable")
 
@@ -76,20 +105,12 @@ def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation():
     worker = threading.Thread(target=execute_retry)
     worker.start()
 
-    # Wait until Event.wait() has registered a real waiter on the cancellation
-    # event. Merely observing entry into Event.wait() leaves a race where cancel()
-    # can happen before the worker is actually blocked.
-    condition = run._cancel_requested._cond
-    deadline = time.monotonic() + 3
-    parked = False
-    while time.monotonic() < deadline:
-        with condition:
-            if condition._waiters:
-                parked = True
-                break
-        time.sleep(0.001)
-
-    assert parked, "retry worker never parked on the cancellation event"
+    # The event test double holds its Condition lock after signaling entry.
+    # cancel() must acquire that same lock to set the event, so it cannot proceed
+    # until Condition.wait() has atomically registered the waiter and released it.
+    assert cancellation_event.wait_entered.wait(timeout=3), (
+        "retry worker never entered the cancellation wait"
+    )
     assert run.cancel() is True
     worker.join(timeout=3)
 
