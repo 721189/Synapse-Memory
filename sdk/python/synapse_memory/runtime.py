@@ -617,7 +617,7 @@ class SynapseRun:
         try:
             verified = postcondition(result)
         except Exception as exc:
-            if self._cancel_requested.is_set():
+            if self._cancel_requested.is_set() and not isinstance(exc, RunCancelled):
                 self.checkpoint()
             self._emit(
                 RunEventType.TOOL_CALL_VERIFICATION_FAILED,
