@@ -718,7 +718,7 @@ class SynapseRun:
                 tool_fingerprint=fingerprint,
                 error_type=type(exc).__name__,
             )
-            if self._cancel_requested.is_set():
+            if self._cancel_requested.is_set() and not isinstance(exc, RunCancelled):
                 self.checkpoint()
             raise
         self._failure_counts.pop(fingerprint, None)
