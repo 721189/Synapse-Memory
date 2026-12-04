@@ -619,29 +619,11 @@ class SynapseRun:
         except Exception as exc:
             if isinstance(exc, RunCancelled):
                 raise
-            if self._cancel_requested.is_set():
-                self.checkpoint()
-            self._emit(
-                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
-                step_index=self._steps,
-                tool_call_index=self._tool_calls,
-                tool_name=tool_name,
-                reason="postcondition_failed",
-                error_type=type(exc).__name__,
-            )
-            self._status = RunStatus.FAILED
+            self._mark_verification_failed(tool_name, type(exc).__name__)
             raise PostconditionFailed("Tool result failed its independent postcondition.") from None
         self.checkpoint()
         if verified is not True:
-            self._emit(
-                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
-                step_index=self._steps,
-                tool_call_index=self._tool_calls,
-                tool_name=tool_name,
-                reason="postcondition_failed",
-                error_type="PostconditionFailed",
-            )
-            self._status = RunStatus.FAILED
+            self._mark_verification_failed(tool_name, "PostconditionFailed")
             raise PostconditionFailed("Tool result failed its independent postcondition.")
         self._emit(
             RunEventType.TOOL_CALL_VERIFICATION_PASSED,
@@ -651,6 +633,22 @@ class SynapseRun:
             reason="postcondition_passed",
         )
         return result
+
+    def _mark_verification_failed(self, tool_name: str, error_type: str) -> None:
+        """Atomically choose cancellation or a terminal verification failure."""
+        with self._cancel_lock:
+            # Keep the cancellation check and FAILED transition in one critical
+            # section so cancel() cannot report success between them.
+            self.checkpoint()
+            self._emit(
+                RunEventType.TOOL_CALL_VERIFICATION_FAILED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                reason="postcondition_failed",
+                error_type=error_type,
+            )
+            self._status = RunStatus.FAILED
 
     def _call_tool(
         self,
