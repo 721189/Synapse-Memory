@@ -1,6 +1,7 @@
 """Retry backoff must never outlive the cooperative run deadline."""
 
 import threading
+import time
 from unittest.mock import patch
 
 import pytest
@@ -51,18 +52,9 @@ def test_safe_retry_backoff_is_capped_to_remaining_run_deadline():
     assert run.tool_calls == 1
 
 
-def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation(monkeypatch):
+def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation():
     run = SynapseRun(policy=RunPolicy(max_retry_attempts=2))
-    wait_started = threading.Event()
-    original_wait = threading.Event.wait
     errors = []
-
-    def observe_cancel_wait(event, timeout=None):
-        if event is run._cancel_requested:
-            wait_started.set()
-        return original_wait(event, timeout)
-
-    monkeypatch.setattr(threading.Event, "wait", observe_cancel_wait)
 
     def transient_failure(**_kwargs):
         raise ConnectionError("temporary unavailable")
@@ -84,7 +76,20 @@ def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation(monkeypat
     worker = threading.Thread(target=execute_retry)
     worker.start()
 
-    assert wait_started.wait(timeout=3)
+    # Wait until Event.wait() has registered a real waiter on the cancellation
+    # event. Merely observing entry into Event.wait() leaves a race where cancel()
+    # can happen before the worker is actually blocked.
+    condition = run._cancel_requested._cond
+    deadline = time.monotonic() + 3
+    parked = False
+    while time.monotonic() < deadline:
+        with condition:
+            if condition._waiters:
+                parked = True
+                break
+        time.sleep(0.001)
+
+    assert parked, "retry worker never parked on the cancellation event"
     assert run.cancel() is True
     worker.join(timeout=3)
 
