@@ -674,3 +674,39 @@ def test_verified_tool_observes_cancellation_requested_during_postcondition():
         event.event_type is RunEventType.TOOL_CALL_VERIFICATION_PASSED
         for event in run.events
     )
+
+
+def test_concurrent_cancel_is_observed_after_failing_non_cooperative_tool():
+    tool_started = threading.Event()
+    release_tool = threading.Event()
+    errors = []
+    run = SynapseRun()
+
+    def blocking_failing_tool(**_kwargs):
+        tool_started.set()
+        assert release_tool.wait(timeout=3)
+        raise ValueError("tool failed after cancellation request")
+
+    def execute_run():
+        try:
+            with run:
+                run.call_tool("blocking_failure", {}, blocking_failing_tool)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=execute_run)
+    worker.start()
+    assert tool_started.wait(timeout=3)
+    assert run.cancel() is True
+    release_tool.set()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], RunCancelled)
+    assert run.status is RunStatus.ABORTED
+    assert any(
+        event.event_type is RunEventType.TOOL_CALL_FAILED
+        and event.error_type == "ValueError"
+        for event in run.events
+    )
+    assert run.events[-1].reason == "aborted"
