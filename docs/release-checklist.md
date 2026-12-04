@@ -34,9 +34,17 @@ the artifacts below carry the same version and the tests for that commit passed.
 5. **Verify the published artifact**, not the working tree:
    `pip install synapse-memory-engine==X.Y.Z` in a clean venv and run
    `python -c "import synapse_memory; print(synapse_memory.__version__)"`.
-6. **Create the GitHub release** referencing the changelog section, then confirm
+   Confirm the release workflow's built-wheel MCP stdio smoke passed before
+   publication. Then set `SYNAPSE_MCP_EXPECTED_VERSION` in
+   `.github/workflows/mcp-package-smoke.yml` to `X.Y.Z` and run the published
+   package smoke workflow; it must verify both console-script aliases and all
+   six tool names/input schemas from the PyPI artifact.
+6. **Verify official MCP Registry publication.** Confirm the tag-triggered
+   `publish-mcp-registry.yml` run succeeds and the registry entry reports
+   `X.Y.Z` with the matching `synapse-memory-engine[mcp]==X.Y.Z` runtime pin.
+7. **Create the GitHub release** referencing the changelog section, then confirm
    the release page lists the tag and the assets.
-7. **Only then** update README/docs to call the version released.
+8. **Only then** update README, website and docs to call the version released.
 
 ## Documentation honesty rules
 
