@@ -710,3 +710,65 @@ def test_concurrent_cancel_is_observed_after_failing_non_cooperative_tool():
         for event in run.events
     )
     assert run.events[-1].reason == "aborted"
+
+
+
+def test_concurrent_cancel_is_serialized_with_verification_failure():
+    run = SynapseRun()
+    failure_recording = threading.Event()
+    release_failure_recording = threading.Event()
+    cancel_started = threading.Event()
+    cancel_finished = threading.Event()
+    cancel_results = []
+    errors = []
+    original_emit = run._emit
+
+    def pause_on_verification_failure(event_type, **kwargs):
+        if event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED:
+            failure_recording.set()
+            assert release_failure_recording.wait(timeout=3)
+        original_emit(event_type, **kwargs)
+
+    run._emit = pause_on_verification_failure
+
+    def execute_verification():
+        try:
+            with run:
+                run.call_tool_verified(
+                    "verify_failure_race",
+                    {},
+                    lambda: {"persisted": False},
+                    postcondition=lambda result: result["persisted"] is True,
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def request_cancellation():
+        cancel_started.set()
+        cancel_results.append(run.cancel())
+        cancel_finished.set()
+
+    worker = threading.Thread(target=execute_verification)
+    worker.start()
+    assert failure_recording.wait(timeout=3), "verification failure was not recorded"
+
+    canceller = threading.Thread(target=request_cancellation)
+    canceller.start()
+    assert cancel_started.wait(timeout=3)
+    # The verification-failure transition owns the run lock. Cancellation must
+    # wait until FAILED is committed, then report that the run is terminal.
+    assert not cancel_finished.wait(timeout=0.05)
+
+    release_failure_recording.set()
+    worker.join(timeout=3)
+    canceller.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert not canceller.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], PostconditionFailed)
+    assert cancel_results == [False]
+    assert run.status is RunStatus.FAILED
+    assert any(
+        event.event_type is RunEventType.TOOL_CALL_VERIFICATION_FAILED
+        for event in run.events
+    )
