@@ -12,6 +12,7 @@ setup(
     python_requires=">=3.10",
     install_requires=[
         "fastapi>=0.115.0",
+        "opentelemetry-api>=1.45.3,<1.46.0",
         "pydantic>=2.10.0",
         "uvicorn>=0.34.0",
         "cryptography>=42.0.0",
