@@ -475,9 +475,12 @@ class RunTraceStore:
                 RunStatus.LIMIT_EXCEEDED.value, RunStatus.TIMED_OUT.value
             }:
                 raise RunConflictError("run.limit_exceeded must have a limit terminal status.")
+            if event_type == RunEventType.RUN_CANCELLED.value and status != RunStatus.ABORTED.value:
+                raise RunConflictError("run.cancelled must have run_status=aborted.")
             if event_type not in {
                 RunEventType.RUN_STARTED.value,
                 RunEventType.RUN_FINISHED.value,
+                RunEventType.RUN_CANCELLED.value,
                 RunEventType.TOOL_CALL_BLOCKED.value,
                 RunEventType.LIMIT_EXCEEDED.value,
             } and status != RunStatus.RUNNING.value:
