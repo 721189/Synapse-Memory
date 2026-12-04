@@ -12,6 +12,8 @@ run the fast checks. You need Python 3.10 or newer, Node.js 20.19 or newer, and
 ```bash
 git clone https://github.com/721189/Synapse-Memory.git
 cd Synapse-Memory
+# If your system exposes Python as `python3` instead of `python`, use:
+# PY=python3 make install
 make install
 make test-fast
 ```
