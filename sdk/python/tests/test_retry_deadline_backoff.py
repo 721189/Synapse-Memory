@@ -1,7 +1,6 @@
 """Retry backoff must never outlive the cooperative run deadline."""
 
 import threading
-import time
 from unittest.mock import patch
 
 import pytest
