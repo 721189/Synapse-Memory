@@ -605,6 +605,12 @@ def test_cooperative_tool_checkpoint_observes_cancellation_without_retry():
 
     assert attempts == 1
     assert run.status is RunStatus.ABORTED
+    event_types = [event.event_type for event in run.events]
+    assert event_types[-2:] == [
+        RunEventType.RUN_CANCELLED,
+        RunEventType.RUN_FINISHED,
+    ]
+    assert RunEventType.TOOL_CALL_FAILED not in event_types
     assert not any(
         event.event_type is RunEventType.TOOL_CALL_RETRYING
         for event in run.events
