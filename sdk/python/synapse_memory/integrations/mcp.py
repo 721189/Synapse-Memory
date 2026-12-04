@@ -150,6 +150,7 @@ def create_server(api: SynapseAPI | None = None) -> MCPServer:
 
         Requires memories:write. Trust is always set to unverified by this tool;
         trust elevation must be handled separately by an authorized platform admin.
+        Sends an authenticated HTTP(S) request to the configured Synapse API.
         """
         if not content.strip() or len(content) > 32000:
             raise ValueError("content must contain 1–32000 non-whitespace characters")
