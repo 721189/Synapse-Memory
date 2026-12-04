@@ -760,16 +760,21 @@ class SynapseRun:
         tool_name: str,
         fingerprint: str,
     ) -> None:
-        self._status = RunStatus.LIMIT_EXCEEDED
-        self._emit(
-            RunEventType.TOOL_CALL_BLOCKED,
-            step_index=self._steps,
-            tool_call_index=self._tool_calls,
-            tool_name=tool_name,
-            tool_fingerprint=fingerprint,
-            reason=reason,
-        )
-        self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
+        """Atomically choose cancellation or a terminal tool-call limit."""
+        with self._cancel_lock:
+            if self._status is not RunStatus.RUNNING:
+                raise RunStateError("Guarded work requires an active, non-terminal SynapseRun.")
+            self._raise_if_cancel_requested_locked()
+            self._status = RunStatus.LIMIT_EXCEEDED
+            self._emit(
+                RunEventType.TOOL_CALL_BLOCKED,
+                step_index=self._steps,
+                tool_call_index=self._tool_calls,
+                tool_name=tool_name,
+                tool_fingerprint=fingerprint,
+                reason=reason,
+            )
+            self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
         raise exception
 
     def _deadline_passed(self) -> bool:
@@ -778,9 +783,20 @@ class SynapseRun:
             and time.monotonic() - self._started_monotonic >= self.policy.timeout_seconds
         )
 
+    def _raise_if_cancel_requested_locked(self) -> None:
+        """Preserve an accepted cancellation before any terminal limit transition.
+
+        The caller must hold _cancel_lock. cancel() uses the same lock, making
+        cancellation and terminal-limit selection a single ordered decision.
+        """
+        if self._cancel_requested.is_set():
+            self._mark_cancelled()
+            raise RunCancelled("Cancellation was requested for this run.")
+
     def _mark_limit(self, status: RunStatus, reason: str) -> None:
         with self._cancel_lock:
             if self._status is RunStatus.RUNNING:
+                self._raise_if_cancel_requested_locked()
                 self._status = status
                 self._emit(RunEventType.LIMIT_EXCEEDED, reason=reason)
 
