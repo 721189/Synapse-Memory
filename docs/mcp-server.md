@@ -89,6 +89,11 @@ memory content can itself be sensitive; MCP clients and model providers may
 receive tool output, so connect only trusted clients and apply your
 data-handling policy.
 
+## Support
+
+For MCP server and SDK support, open an issue in the [GitHub issue tracker](https://github.com/721189/Synapse-Memory/issues).
+Maintainer responses are best-effort; there is no guaranteed response time or service-level agreement.
+
 ## Local smoke test
 
 1. Start a local Synapse engine and verify `/readiness`.
