@@ -229,6 +229,24 @@ class TestRunTraceStore(unittest.TestCase):
         self.assertNotIn("receipt_id", serialized)
         self.assertNotIn("resource_id", serialized)
 
+    def test_cancelled_run_events_persist_through_terminal_finish(self):
+        run = SynapseRun(run_id="trace-cancelled-run")
+        with run:
+            self.assertTrue(run.cancel())
+            with self.assertRaises(Exception) as raised:
+                run.checkpoint()
+            self.assertEqual(type(raised.exception).__name__, "RunCancelled")
+
+        self.assertEqual(run.status, RunStatus.ABORTED)
+        self._persist("tenant-alpha", run)
+        events = self.traces.list_events("tenant-alpha", run.run_id)
+        types = [event["event_type"] for event in events]
+        self.assertIn(RunEventType.RUN_CANCELLED.value, types)
+        self.assertEqual(types[-2], RunEventType.RUN_CANCELLED.value)
+        self.assertEqual(types[-1], RunEventType.RUN_FINISHED.value)
+        self.assertEqual(events[-2]["run_status"], RunStatus.ABORTED.value)
+        self.assertEqual(self.traces.get_run("tenant-alpha", run.run_id)["status"], RunStatus.ABORTED.value)
+
     def test_delete_removes_run_and_events(self):
         run = self._completed_run("trace-delete")
         self._persist("tenant-alpha", run)
