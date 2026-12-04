@@ -99,8 +99,14 @@ pinned to snapshot `f8bd08fd19ef175c99c7065c322191e16c69f0ea`. The card reports
 SHA-256 `f8b308cc2d184d029dd2226e0c0a88eeac298e6318706d588e015beb1b83fc7d`,
 but the file retrieved from that exact snapshot hashes to
 `57ed3225673015880c42eaf764406e656d9ac3fc4821337e3ec3c28ac8259823`.
-CI records this discrepancy explicitly and validates the actual bytes, all 500
-records, and every reviewed evidence timestamp before scoring. The dataset card
+This is an unresolved upstream provenance discrepancy: the pinned snapshot and
+downloaded bytes are reproducible in CI, but the dataset publisher's card does
+not currently attest to those exact bytes. The evaluator preserves both hashes,
+checks the downloaded bytes against the independently observed file hash, and
+validates all 500 records and reviewed evidence timestamps before scoring. It
+does not silently rewrite the card hash or claim that the publisher has
+confirmed the discrepancy. Resolve this only after the dataset maintainer
+confirms the intended artifact or updates the card. The dataset card
 documents corrections to answer and evidence-session labels, including
 future-evidence leakage. This is a third-party corrected benchmark label set,
 not a blind annotation study conducted specifically for Synapse. Do not
@@ -134,6 +140,40 @@ the budget solely to make the score look better, and do not infer answer quality
 from session inclusion. The current 512-token run remains a valid measurement
 of whole-session inclusion under that strict budget, but it is not comparable
 to the 90-token fact-sized fixture.
+
+## Controlled whole-session packing budget sweep
+
+CI runs the same pinned dataset, semantic model, retrieval configuration, and
+reviewed evidence labels at **512, 1,024, 2,048, and 4,096 tokens**. Retrieval
+is recomputed for each run as a cross-check; the sweep fails if ranking metrics,
+dataset identity, evidence-validation metadata, or candidate recall drift
+between budgets. The output reports evidence feasibility, evidence recall after
+packing, empty selections, over-budget evidence candidates, token use, and
+budget utilization separately for each strategy and budget.
+
+The 512-token result remains the strict-budget baseline. Larger budgets are
+sensitivity measurements, not a contest to select the best-looking setting.
+No production default is changed by this benchmark.
+
+The reviewed LongMemEval labels identify supporting **session IDs**, not
+supporting turns, sentences, or token spans. Consequently, this dataset cannot
+support a defensible fact/chunk-level ground-truth evaluation without new
+annotations. The sweep deliberately retains whole-session granularity and
+records that limitation rather than copying a session label onto every chunk.
+A chunk-level experiment requires separately reviewed evidence-span annotations
+before it can be scored.
+
+Reproduce the CI sweep with:
+
+```bash
+python sdk/python/benchmark/sweep_longmemeval_budgets.py \
+  --dataset /path/to/longmemeval_s_reme_cleaned.json \
+  --output longmemeval-budget-sweep-results.json \
+  --embedding-provider sentence-transformers \
+  --model-name sentence-transformers/all-MiniLM-L6-v2 \
+  --model-revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 \
+  --token-budgets 512 1024 2048 4096
+```
 
 ## Developer-specific relevance review (human step required)
 

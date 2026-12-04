@@ -542,7 +542,7 @@ jobs:
   semantic-retrieval-benchmark:
     name: Semantic Retrieval + Packing Evaluation
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       HF_HOME: ~/.cache/huggingface
       HF_HUB_DISABLE_TELEMETRY: "1"
@@ -684,18 +684,18 @@ jobs:
           print("path=" + path)
           PY
 
-      - name: Evaluate full LongMemEval-S with reviewed evidence-session labels
+      - name: Run fixed-retrieval LongMemEval packing budget sweep
         id: longmemeval_eval
         run: |
-          python sdk/python/benchmark/evaluate_longmemeval.py \
+          python sdk/python/benchmark/sweep_longmemeval_budgets.py \
             --dataset "${{ steps.longmemeval-data.outputs.path }}" \
-            --output longmemeval-external-results.json \
+            --output longmemeval-budget-sweep-results.json \
             --embedding-provider sentence-transformers \
             --model-name sentence-transformers/all-MiniLM-L6-v2 \
             --model-revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 \
             --top-k 5 \
             --candidate-k 10 \
-            --token-budget 512
+            --token-budgets 512 1024 2048 4096
 
       - name: Validate external benchmark provenance and output
         if: always() && steps.longmemeval_eval.outcome == 'success'
@@ -704,13 +704,15 @@ jobs:
           import json
           from pathlib import Path
 
-          result_path = Path("longmemeval-external-results.json")
+          result_path = Path("longmemeval-budget-sweep-results.json")
           if not result_path.is_file():
               raise SystemExit("LongMemEval result file is missing because the evaluation step did not complete.")
           result = json.loads(result_path.read_text())
           assert result["source"]["dataset_sha256"] == "57ed3225673015880c42eaf764406e656d9ac3fc4821337e3ec3c28ac8259823"
           assert result["source"]["dataset_revision"] == "f8bd08fd19ef175c99c7065c322191e16c69f0ea"
-          assert result["source"]["dataset_card_sha256_mismatch"] is True
+          assert result["source"]["dataset_card_sha256_mismatch"] == (
+              result["source"]["dataset_sha256"] != result["source"]["dataset_card_reported_sha256"]
+          )
           assert result["source"]["question_count"] == 500
           assert result["source"]["positive_evidence_question_count"] > 0
           assert result["source"]["label_validation"].startswith("passed:")
@@ -718,7 +720,27 @@ jobs:
           assert result["environment"]["embedding_model_revision"] == "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
           assert set(result["ranking"]) == {"lexical_bm25", "dense_cosine", "hybrid_rrf"}
           assert len(result["ranking"]["hybrid_rrf"]["per_question_type"]) >= 5
-          assert all(v["over_budget_query_count"] == 0 for v in result["context_packing"].values())
+          assert result["configuration"]["token_budgets"] == [512, 1024, 2048, 4096]
+          assert result["configuration"]["retrieval_fixed_across_budgets"] is True
+          assert result["configuration"]["dataset_and_evidence_validation_fixed_across_budgets"] is True
+          assert set(result["budgets"]) == {"512", "1024", "2048", "4096"}
+          for budget, data in result["budgets"].items():
+              assert data["token_budget"] == int(budget)
+              assert all(
+                  metrics["over_budget_query_count"] == 0
+                  for metrics in data["context_packing"].values()
+              )
+              assert set(data["context_packing"]) == {
+                  "top_k_fit", "ranked_fit", "greedy_ratio", "knapsack_dp", "rank_discount_dp"
+              }
+          # Candidate recall is a retrieval-stage metric and must not change
+          # when only the packing budget changes.
+          for method in ("top_k_fit", "ranked_fit", "greedy_ratio", "knapsack_dp", "rank_discount_dp"):
+              values = {
+                  data["context_packing"][method]["mean_candidate_recall"]
+                  for data in result["budgets"].values()
+              }
+              assert len(values) == 1, (method, values)
           packet = json.loads(Path("developer-relevance-review-packet.json").read_text())
           assert packet["label_status"] == "awaiting_independent_human_review"
           assert packet["review_protocol"]["reviewers_required"] == 2
@@ -732,6 +754,14 @@ jobs:
                   method, metrics["mean_recall_at_5"], metrics["mean_recall_at_10"],
                   metrics["mean_mrr"], metrics["mean_ndcg_at_10"]
               ))
+          for budget, data in result["budgets"].items():
+              metrics = data["context_packing"]["ranked_fit"]
+              print("budget={0} ranked_fit evidence_recall={1:.3f}, candidate_recall={2:.3f}, empty={3}, mean_tokens={4:.1f}".format(
+                  budget, metrics["mean_evidence_recall_at_budget"],
+                  metrics["mean_candidate_recall"], metrics["queries_with_empty_selection"],
+                  metrics["mean_tokens_used"]
+              ))
+          print("Dataset card SHA discrepancy:", result["source"]["dataset_card_sha256_mismatch"])
           print("Developer review cases awaiting two independent reviewers:", len(packet["cases"]))
           PY
 
@@ -743,7 +773,7 @@ jobs:
           path: |
             semantic-eval-hash-baseline.json
             semantic-eval-neural.json
-            longmemeval-external-results.json
+            longmemeval-budget-sweep-results.json
           if-no-files-found: ignore
           retention-days: 30
 
