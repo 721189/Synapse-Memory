@@ -616,9 +616,12 @@ class SynapseRun:
         self.checkpoint()
         try:
             verified = postcondition(result)
+        except RunGuardError:
+            # Preserve cancellation, deadline, and terminal-state exceptions
+            # raised by a verifier; they already carry the authoritative run
+            # status and must not be rewritten as verification failures.
+            raise
         except Exception as exc:
-            if isinstance(exc, RunCancelled):
-                raise
             self._mark_verification_failed(tool_name, type(exc).__name__)
             raise PostconditionFailed("Tool result failed its independent postcondition.") from None
         self.checkpoint()
