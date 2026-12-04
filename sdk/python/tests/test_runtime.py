@@ -860,3 +860,29 @@ def test_accepted_cancellation_wins_before_tool_call_limit_transition():
         for event in run.events
     )
 
+def test_cancellation_after_step_reservation_prevents_tool_admission():
+    run = SynapseRun()
+    tool_calls = []
+    original_reserve_step = run._reserve_step
+
+    def reserve_step_then_cancel():
+        original_reserve_step()
+        assert run.cancel() is True
+
+    run._reserve_step = reserve_step_then_cancel
+
+    with pytest.raises(RunCancelled):
+        with run:
+            run.call_tool(
+                "cancel_before_admission",
+                {},
+                lambda: tool_calls.append("executed"),
+            )
+
+    assert tool_calls == []
+    assert run.status is RunStatus.ABORTED
+    assert not any(
+        event.event_type is RunEventType.TOOL_CALL_STARTED
+        for event in run.events
+    )
+
