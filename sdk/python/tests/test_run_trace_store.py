@@ -11,7 +11,7 @@ from synapse_memory.core.run_trace_store import (
 )
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.runtime import (
-    RunEventType, RunPolicy, RunStatus, RunToolCallLimitExceeded, SynapseRun,
+    RunCancelled, RunEventType, RunPolicy, RunStatus, RunToolCallLimitExceeded, SynapseRun,
 )
 
 
@@ -233,9 +233,8 @@ class TestRunTraceStore(unittest.TestCase):
         run = SynapseRun(run_id="trace-cancelled-run")
         with run:
             self.assertTrue(run.cancel())
-            with self.assertRaises(Exception) as raised:
+            with self.assertRaises(RunCancelled):
                 run.checkpoint()
-            self.assertEqual(type(raised.exception).__name__, "RunCancelled")
 
         self.assertEqual(run.status, RunStatus.ABORTED)
         self._persist("tenant-alpha", run)
