@@ -1,10 +1,18 @@
 """Retry backoff must never outlive the cooperative run deadline."""
 
+import threading
 from unittest.mock import patch
 
 import pytest
 
-from synapse_memory.runtime import RunDeadlineExceeded, RunPolicy, RunStatus, SynapseRun
+from synapse_memory.runtime import (
+    RunCancelled,
+    RunDeadlineExceeded,
+    RunEventType,
+    RunPolicy,
+    RunStatus,
+    SynapseRun,
+)
 
 
 def test_safe_retry_backoff_is_capped_to_remaining_run_deadline():
@@ -41,3 +49,55 @@ def test_safe_retry_backoff_is_capped_to_remaining_run_deadline():
     wait.assert_called_once()
     assert run.status is RunStatus.TIMED_OUT
     assert run.tool_calls == 1
+
+
+def test_safe_retry_backoff_is_interrupted_by_cooperative_cancellation(monkeypatch):
+    run = SynapseRun(policy=RunPolicy(max_retry_attempts=2))
+    wait_started = threading.Event()
+    original_wait = threading.Event.wait
+    errors = []
+
+    def observe_cancel_wait(event, timeout=None):
+        if event is run._cancel_requested:
+            wait_started.set()
+        return original_wait(event, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", observe_cancel_wait)
+
+    def transient_failure(**_kwargs):
+        raise ConnectionError("temporary unavailable")
+
+    def execute_retry():
+        try:
+            with run:
+                run.call_tool_with_retry(
+                    "read_status",
+                    {"resource_id": "res-43"},
+                    transient_failure,
+                    retry_safe=True,
+                    retry_on=(ConnectionError,),
+                    retry_delay_seconds=30.0,
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=execute_retry)
+    worker.start()
+
+    assert wait_started.wait(timeout=3)
+    assert run.cancel() is True
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RunCancelled)
+    assert run.status is RunStatus.ABORTED
+    assert run.tool_calls == 1
+    assert sum(
+        event.event_type is RunEventType.TOOL_CALL_STARTED
+        for event in run.events
+    ) == 1
+    assert any(
+        event.event_type is RunEventType.RUN_CANCELLED
+        for event in run.events
+    )
