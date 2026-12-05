@@ -105,6 +105,20 @@ jobs:
           print(f"fresh install OK: {dist_name}=={installed} (import synapse_memory from {origin})")
           PY
 
+      - name: Verify MCP stdio launch from the exact release wheel
+        env:
+          SYNAPSE_API_KEY: mcp-release-smoke-test
+          SYNAPSE_BASE_URL: http://127.0.0.1:8008
+          SYNAPSE_TENANT_ID: release-smoke
+        run: |
+          set -euo pipefail
+          WHEEL="$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)"
+          test -n "$WHEEL"
+          /tmp/fresh-env/bin/python -m pip install "${WHEEL}[mcp]"
+          export PATH="/tmp/fresh-env/bin:$PATH"
+          export SYNAPSE_MCP_EXPECTED_VERSION="$(python -c "import tomllib; print(tomllib.load(open('sdk/python/pyproject.toml', 'rb'))['project']['version'])")"
+          /tmp/fresh-env/bin/python scripts/smoke_test_pypi_mcp.py
+
       - name: Publish to PyPI using trusted publishing
         if: startsWith(github.ref, 'refs/tags/')
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2

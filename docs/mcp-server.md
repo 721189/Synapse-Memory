@@ -91,8 +91,9 @@ data-handling policy.
 
 ## Support
 
-For MCP server and SDK support, open an issue in the [GitHub issue tracker](https://github.com/721189/Synapse-Memory/issues).
-Maintainer responses are best-effort; there is no guaranteed response time or service-level agreement.
+For MCP server and SDK support, contact the maintainer at `singhshivam20009@gmail.com` or open an issue in the [GitHub issue tracker](https://github.com/721189/Synapse-Memory/issues). Please do not include API keys, memory contents, prompts, or other sensitive customer data in public issues.
+
+Support is best-effort and has no service-level agreement. The current response targets are an initial acknowledgment within 24–48 hours and triage within 5 business days. Complex reports, weekends, and holidays may take longer. Security vulnerabilities should be reported privately using the process in [SECURITY.md](../SECURITY.md).
 
 ## Local smoke test
 

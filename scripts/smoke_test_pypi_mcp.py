@@ -27,7 +27,10 @@ EXPECTED_TOOLS = {
 async def main() -> None:
     package = distribution("synapse-memory-engine")
     version = package.version
-    assert version == "1.5.1", f"Expected published package 1.5.1, got {version}"
+    expected_version = os.environ.get("SYNAPSE_MCP_EXPECTED_VERSION", "1.5.1")
+    assert version == expected_version, (
+        f"Expected package {expected_version}, got {version}"
+    )
 
     scripts = {
         entry.name: entry.value
