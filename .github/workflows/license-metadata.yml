@@ -101,6 +101,21 @@ jobs:
           print("SDK wheel and sdist both carry Apache-2.0 metadata and license text.")
           PY
 
+      - name: Verify MCP stdio launch from the built SDK wheel
+        env:
+          SYNAPSE_API_KEY: mcp-release-smoke-test
+          SYNAPSE_BASE_URL: http://127.0.0.1:8008
+          SYNAPSE_TENANT_ID: release-smoke
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/mcp-wheel-smoke
+          WHEEL="$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)"
+          test -n "$WHEEL"
+          /tmp/mcp-wheel-smoke/bin/python -m pip install "${WHEEL}[mcp]"
+          export PATH="/tmp/mcp-wheel-smoke/bin:$PATH"
+          export SYNAPSE_MCP_EXPECTED_VERSION="$(python -c "import tomllib; print(tomllib.load(open('sdk/python/pyproject.toml', 'rb'))['project']['version'])")"
+          /tmp/mcp-wheel-smoke/bin/python scripts/smoke_test_pypi_mcp.py
+
   dependency-license-inventory:
     name: Generate resolved dependency license inventories
     runs-on: ubuntu-latest
