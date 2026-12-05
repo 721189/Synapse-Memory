@@ -16,6 +16,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
+    # FastAPI native telemetry currently calls the OTel logger provider using the 1.45.x API.
+    # OTel API 1.46.0 currently breaks TestClient/application request finalization.
+    "opentelemetry-api>=1.45.3,<1.46.0",
     "pydantic>=2.10.0",
     "uvicorn>=0.34.0",
     "cryptography>=42.0.0",
