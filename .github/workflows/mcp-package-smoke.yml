@@ -60,7 +60,7 @@ jobs:
           SYNAPSE_API_KEY: mcp-package-smoke-test
           SYNAPSE_BASE_URL: http://127.0.0.1:8008
           SYNAPSE_TENANT_ID: smoke-test
-          SYNAPSE_MCP_EXPECTED_VERSION: 1.5.1
+          SYNAPSE_MCP_EXPECTED_VERSION: 1.5.2
         run: |
           uvx --python 3.11 \
             --from "synapse-memory-engine[mcp]==${SYNAPSE_MCP_EXPECTED_VERSION}" \
