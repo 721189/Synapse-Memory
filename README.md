@@ -64,7 +64,7 @@ truncation.
 | | |
 |---|---|
 | **Status** | SDK 1.5.2 was published to PyPI on 2026-12-07, and the official MCP Registry publisher workflow completed successfully for `io.github.721189/synapse-memory` version 1.5.2. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
-| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.1 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
+| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
 | **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
