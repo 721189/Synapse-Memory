@@ -80,7 +80,7 @@ The schedule below assumes a part-time solo builder with study/interview prepara
 
 ### Phase 0 — Verify the customer problem and repo seams
 
-**Planning window:** Week 1–2.  
+**Planning window:** Week 1–2.\n\n**Execution kit:** [Customer discovery interview guide and evidence template](customer-discovery/phase-0-interview-kit.md).  
 **Owner:** Product/founder + tech lead.
 
 Tasks:
