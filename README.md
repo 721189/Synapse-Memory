@@ -1031,7 +1031,8 @@ Synapse-Memory/
 
 | Version | Date | Highlights |
 |---|---|---|
-| **1.5.2** | 2026-12-07 | Published to PyPI under Apache 2.0; hardens MCP startup/authentication, adds explicit tool annotations, validates all six tool schemas, and completes official MCP Registry publication. |\n| **1.5.1** | 2026-12-01 | Published to PyPI under Apache 2.0; adds the MCP distribution launcher alias and publishes `io.github.721189/synapse-memory` to the official MCP Registry through GitHub Actions OIDC. |
+| **1.5.2** | 2026-12-07 | Published to PyPI under Apache 2.0; hardens MCP startup/authentication, adds explicit tool annotations, validates all six tool schemas, and completes official MCP Registry publication. |
+| **1.5.1** | 2026-12-01 | Published to PyPI under Apache 2.0; adds the MCP distribution launcher alias and publishes `io.github.721189/synapse-memory` to the official MCP Registry through GitHub Actions OIDC. |
 | **1.5.0** | — | MCP stdio server backed by the authenticated Synapse API; tenant-bound memory tools and metadata-only agent-run inspection. |
 | **1.4.0** | 2026-10-30 | Agent run guard and persistent tenant-scoped run traces; PyPI artifact published with provenance and retains its original proprietary terms. |
 | **1.3.1** | 2026-10-27 | Correctness and release hardening: pgvector halfvec HNSW compatibility for shipped 3,072-dimensional embeddings; guard against implicit embedding-width changes; safer SDK retry semantics; Compose failure diagnostics; aligned version metadata; least-privilege migration-role validation; tenant aliases; production gateway data hygiene. Python SDK published to PyPI. |
