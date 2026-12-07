@@ -7,7 +7,7 @@
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
 
 Field-level encryption on `content` at rest (the `content_plain` search projection is plaintext â€” see [SECURITY.md](SECURITY.md)) Â· Hybrid retrieval (BM25 + pgvector HNSW + RRF) Â· Token-budgeted context packing (0/1 Knapsack DP)
-Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI 1.5.1 published under Apache 2.0; the older 1.4.0 artifact retains its original proprietary terms
+Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI 1.5.2 published under Apache 2.0; the older 1.4.0 artifact retains its original proprietary terms
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/721189/badge.svg)](https://hub.xerj.org/contributors/721189)
 [![CI/CD Pipeline](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml/badge.svg)](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml)
@@ -63,8 +63,8 @@ truncation.
 
 | | |
 |---|---|
-| **Status** | Source version 1.5.2 is in release-candidate validation; it is not yet published. The latest PyPI release remains SDK 1.5.1 (published 2026-12-01 under Apache 2.0), and MCP Registry metadata for 1.5.1 is published as `io.github.721189/synapse-memory`. The older 1.4.0 artifact retains its original proprietary terms. CI and release checks passing are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
-| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.1 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
+| **Status** | SDK 1.5.2 was published to PyPI on 2026-12-07, and the official MCP Registry publisher workflow completed successfully for `io.github.721189/synapse-memory` version 1.5.2. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
 | **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
@@ -571,7 +571,7 @@ python scripts/provision_db_roles.py --verify-only   # must exit 0
 
 | Component | Version | Notes |
 |---|---|---|
-| Python SDK (`synapse-memory-engine`) | **1.5.1 published** | Published 2026-12-01 under Apache 2.0; includes the MCP stdio server and official MCP Registry metadata. Version 1.4.0 retains its original proprietary terms. |
+| Python SDK (`synapse-memory-engine`) | **1.5.2 published** | Published 2026-12-07 under Apache 2.0; includes MCP stdio hardening and six tenant-scoped tools. Official MCP Registry publication workflow completed for version 1.5.2. Version 1.4.0 retains its original proprietary terms. |
 | HTTP API compat | **v1** | canonical `{success, data, request_id}` envelope; `/api/*` aliases stable |
 | Engine / gateway images | **v1.3.1 default image tags** | PyPI publication does not publish container images; Helm defaults remain pinned to the last image tag |
 | Helm chart | **0.3.0** (app 1.3.1) | chart version â‰  app version; see `Chart.yaml` |
@@ -755,7 +755,7 @@ not access storage directly or accept tenant overrides. Install the optional
 extra from the published SDK (Python 3.11 or newer):
 
 ```bash
-python -m pip install "synapse-memory-engine[mcp]==1.5.1"
+python -m pip install "synapse-memory-engine[mcp]==1.5.2"
 export SYNAPSE_BASE_URL="http://127.0.0.1:8008"
 export SYNAPSE_API_KEY="YOUR_SCOPED_API_KEY"
 export SYNAPSE_TENANT_ID="your-tenant"
@@ -764,7 +764,7 @@ synapse-mcp
 
 See [MCP server setup and security](docs/mcp-server.md) for the tool list,
 required API scopes, client configuration, and limitations. The integration is
-included in the published `1.5.1` package and registered as
+included in the published `1.5.2` package and registered as
 `io.github.721189/synapse-memory` in the official MCP Registry.
 
 ### 10.5 Other languages
@@ -1031,6 +1031,7 @@ Synapse-Memory/
 
 | Version | Date | Highlights |
 |---|---|---|
+| **1.5.2** | 2026-12-07 | Published to PyPI under Apache 2.0; hardens MCP startup/authentication, adds explicit tool annotations, validates all six tool schemas, and completes official MCP Registry publication. |
 | **1.5.1** | 2026-12-01 | Published to PyPI under Apache 2.0; adds the MCP distribution launcher alias and publishes `io.github.721189/synapse-memory` to the official MCP Registry through GitHub Actions OIDC. |
 | **1.5.0** | — | MCP stdio server backed by the authenticated Synapse API; tenant-bound memory tools and metadata-only agent-run inspection. |
 | **1.4.0** | 2026-10-30 | Agent run guard and persistent tenant-scoped run traces; PyPI artifact published with provenance and retains its original proprietary terms. |
