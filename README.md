@@ -488,6 +488,22 @@ PYTHONPATH=sdk/python uvicorn synapse_memory.api.fastapi_server:app --port 8008
 
 ---
 
+### 6.2 Reproducible agent reliability demo
+
+The SDK also includes a deterministic, local-only example of the opt-in run guard.
+It simulates a read-only tool timing out twice, then verifies that an equivalent
+third call is blocked before the tool executes. No database, API key, model
+provider, or network connection is required.
+
+```bash
+python -m pip install "synapse-memory-engine==1.5.2"
+python examples/agent_reliability_demo.py
+```
+
+Source: [examples/agent_reliability_demo.py](examples/agent_reliability_demo.py).
+This demonstrates guard behavior with a synthetic tool; it is not evidence of
+real-world agent reliability or a production workload evaluation.
+
 ## 7. Deployment
 
 ### 7.1 Docker Compose
