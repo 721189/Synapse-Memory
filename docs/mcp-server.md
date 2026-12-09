@@ -11,7 +11,7 @@ The MCP adapter requires Python 3.11 or newer. Install the published SDK with
 its optional MCP extra:
 
 ```bash
-uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.1" synapse-memory-engine
+uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.2" synapse-memory-engine
 ```
 
 The `synapse-memory-engine` console command is an MCP launcher alias. The
@@ -19,7 +19,7 @@ existing `synapse-mcp` command remains available after installing the extra
 with pip:
 
 ```bash
-python -m pip install "synapse-memory-engine[mcp]==1.5.1"
+python -m pip install "synapse-memory-engine[mcp]==1.5.2"
 synapse-mcp
 ```
 
@@ -51,7 +51,7 @@ and `uvx` runtime:
       "command": "uvx",
       "args": [
         "--python", "3.11",
-        "--from", "synapse-memory-engine[mcp]==1.5.1",
+        "--from", "synapse-memory-engine[mcp]==1.5.2",
         "synapse-memory-engine"
       ],
       "env": {

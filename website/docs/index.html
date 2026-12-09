@@ -28,7 +28,7 @@
         <span class="section-kicker">DEVELOPER GUIDE</span>
         <h1>From first install<br><span class="gradient-text">to a useful integration.</span></h1>
         <p>Start with a local memory write and retrieval. Then explore the API, runtime controls, deployment model, and the boundaries you should understand before using real data.</p>
-        <div class="docs-hero-meta"><span>SDK 1.5.1</span><span>Python 3.10+</span><span>HTTP API v1</span><span>Self-hosted</span></div>
+        <div class="docs-hero-meta"><span>SDK 1.5.2</span><span>Python 3.10+</span><span>HTTP API v1</span><span>Self-hosted</span></div>
       </div>
     </section>
 
@@ -54,10 +54,10 @@
             <div class="version-callout">
               <div class="version-callout-icon">i</div>
               <div>
-                <h3>SDK 1.5.1 is the current published release.</h3>
-                <p><strong>PyPI:</strong> <code>synapse-memory-engine==1.5.1</code> was published on Dec 1, 2026 under Apache 2.0. It includes the MCP stdio server, distribution launcher aliases, and the documented memory and agent-run APIs.</p>
+                <h3>SDK 1.5.2 is the current published release.</h3>
+                <p><strong>PyPI:</strong> <code>synapse-memory-engine==1.5.2</code> was published on Dec 7, 2026 under Apache 2.0. It includes the MCP stdio server, distribution launcher aliases, and the documented memory and agent-run APIs.</p>
                 <p><strong>MCP Registry:</strong> <code>io.github.721189/synapse-memory</code> has been published to the official MCP Registry. The registry stores server metadata; clients download the package from PyPI.</p>
-                <p><strong>License history:</strong> the older 1.4.0 artifact retains the proprietary terms included in that distribution. The Apache 2.0 license in 1.5.1 does not retroactively change 1.4.0.</p>
+                <p><strong>License history:</strong> the older 1.4.0 artifact retains the proprietary terms included in that distribution. The Apache 2.0 license in 1.5.2 does not retroactively change 1.4.0.</p>
               </div>
             </div>
             <p>For the precise boundary between the Apache 2.0 repository source and previously published package artifacts, see the <a href="https://github.com/721189/Synapse-Memory/blob/main/docs/licensing.md" target="_blank" rel="noreferrer">licensing policy</a>.</p>
@@ -75,14 +75,14 @@
                 <pre><code id="docs-install">python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.5.1</code></pre>
+python -m pip install synapse-memory-engine==1.5.2</code></pre>
               </div>
               <div class="code-panel">
                 <div class="code-panel-head"><span>WINDOWS POWERSHELL</span><button class="copy-button" type="button" data-copy="#docs-install-win">Copy</button></div>
                 <pre><code id="docs-install-win">python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.5.1</code></pre>
+python -m pip install synapse-memory-engine==1.5.2</code></pre>
               </div>
             </div>
 
@@ -144,10 +144,10 @@ with SynapseClient(
           <section class="docs-section" id="mcp-server">
             <span class="docs-index">03 / MCP INTEGRATION</span>
             <h2>Connect an MCP-compatible client</h2>
-            <p>Synapse Memory 1.5.1 includes an optional stdio MCP server. Its official Registry identifier is <code>io.github.721189/synapse-memory</code>. The registry publishes discovery metadata; the Python package is installed from PyPI.</p>
+            <p>Synapse Memory 1.5.2 includes an optional stdio MCP server. Its official Registry identifier is <code>io.github.721189/synapse-memory</code>. The registry publishes discovery metadata; the Python package is installed from PyPI.</p>
             <div class="code-panel">
               <div class="code-panel-head"><span>INSTALL AND LAUNCH · PYTHON 3.11+</span><button class="copy-button" type="button" data-copy="#mcp-install">Copy</button></div>
-              <pre><code id="mcp-install">uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.1" synapse-memory-engine</code></pre>
+              <pre><code id="mcp-install">uvx --python 3.11 --from "synapse-memory-engine[mcp]==1.5.2" synapse-memory-engine</code></pre>
             </div>
             <p>Configure the MCP client process with <code>SYNAPSE_BASE_URL</code>, <code>SYNAPSE_API_KEY</code>, and <code>SYNAPSE_TENANT_ID</code>. Use a dedicated, least-privilege API key. Never commit credentials to client configuration or expose a development-open engine to a network.</p>
             <p>The server exposes tenant-bound memory retrieval and creation plus metadata-only agent-run inspection. It does not provide hard-delete, tenant override, API-key administration, or trust-elevation tools.</p>
@@ -157,9 +157,9 @@ with SynapseClient(
           <section class="docs-section" id="run-controls">
             <span class="docs-index">04 / PUBLISHED SDK FEATURE</span>
             <h2>Opt-in execution controls</h2>
-            <p>The published 1.5.1 SDK includes <code>SynapseRun</code> and <code>RunPolicy</code> for work that an application explicitly routes through the guard. The guard can account for steps and tool calls, check a cooperative deadline, detect repeated failed calls, and record metadata-only events.</p>
+            <p>The published 1.5.2 SDK includes <code>SynapseRun</code> and <code>RunPolicy</code> for work that an application explicitly routes through the guard. The guard can account for steps and tool calls, check a cooperative deadline, detect repeated failed calls, and record metadata-only events.</p>
             <div class="code-panel">
-              <div class="code-panel-head"><span>PUBLISHED SDK API · 1.5.1</span><button class="copy-button" type="button" data-copy="#run-policy-code">Copy</button></div>
+              <div class="code-panel-head"><span>PUBLISHED SDK API · 1.5.2</span><button class="copy-button" type="button" data-copy="#run-policy-code">Copy</button></div>
               <pre><code id="run-policy-code">from synapse_memory.runtime import RunPolicy, SynapseRun
 
 policy = RunPolicy(
@@ -176,14 +176,14 @@ with SynapseRun(policy=policy) as run:
         lookup_customer,
     )</code></pre>
             </div>
-            <div class="note note-warning"><strong>Important limits:</strong> the run-guard API is included in the published 1.5.1 package. Guards apply only to calls explicitly routed through <code>SynapseRun</code>; they do not intercept arbitrary framework/tool calls. Deadlines are cooperative and cannot forcibly interrupt a synchronous tool that is already running. A retry-safe flag is an application assertion, not proof of idempotency.</div>
+            <div class="note note-warning"><strong>Important limits:</strong> the run-guard API is included in the published 1.5.2 package. Guards apply only to calls explicitly routed through <code>SynapseRun</code>; they do not intercept arbitrary framework/tool calls. Deadlines are cooperative and cannot forcibly interrupt a synchronous tool that is already running. A retry-safe flag is an application assertion, not proof of idempotency.</div>
             <p>Applications supply their own postconditions for tool outcomes. Synapse records whether that supplied check passed or failed; it cannot independently prove that the check represents the user's real-world objective.</p>
           </section>
 
           <section class="docs-section" id="run-traces">
             <span class="docs-index">05 / PUBLISHED SDK FEATURE</span>
             <h2>Persistent run traces and retrieval evidence</h2>
-            <p>The 1.5.1 SDK includes tenant-scoped run summaries and chronological event APIs. A run can be linked to retrieval evidence: memory IDs, ranks, allowlisted score metadata, token cost, packed/not-packed decisions, and provenance lineage.</p>
+            <p>The 1.5.2 SDK includes tenant-scoped run summaries and chronological event APIs. A run can be linked to retrieval evidence: memory IDs, ranks, allowlisted score metadata, token cost, packed/not-packed decisions, and provenance lineage.</p>
             <div class="endpoint-list">
               <div><span>POST</span><code>/api/agent-runs</code><small>Create a run summary · agent-runs:write</small></div>
               <div><span>POST</span><code>/api/agent-runs/{run_id}/events</code><small>Append an event · agent-runs:write</small></div>
@@ -236,7 +236,7 @@ with SynapseRun(policy=policy) as run:
               <details><summary>HTTP 429</summary><p>The configured rate limit was reached. Back off and review <code>RATE_LIMIT_PER_MIN</code> and Redis configuration.</p></details>
               <details><summary>Readiness returns 503</summary><p>Inspect engine logs and verify database connectivity, schema availability, and the runtime database role.</p></details>
               <details><summary>Retrieval returns an empty context</summary><p>Confirm the memory write succeeded and inspect engine logs. The deterministic hash embedder is not semantic; use a real embedding provider to evaluate semantic retrieval.</p></details>
-              <details><summary>Which version should I install?</summary><p>Install <code>synapse-memory-engine==1.5.1</code> from PyPI. It is published under Apache 2.0 and includes the MCP server. The older 1.4.0 artifact retains its original proprietary terms.</p></details>
+              <details><summary>Which version should I install?</summary><p>Install <code>synapse-memory-engine==1.5.2</code> from PyPI. It is published under Apache 2.0 and includes the MCP server. The older 1.4.0 artifact retains its original proprietary terms.</p></details>
             </div>
           </section>
 
@@ -250,6 +250,7 @@ with SynapseRun(policy=policy) as run:
               <a href="https://github.com/721189/Synapse-Memory/blob/main/docs/design-partner-pilot-runbook.md" target="_blank" rel="noreferrer"><b>Pilot runbook</b><span>Scope, baseline, safe evaluation stages ↗</span></a>
               <a href="https://github.com/721189/Synapse-Memory/blob/main/docs/performance-baseline.md" target="_blank" rel="noreferrer"><b>Performance baseline</b><span>Benchmarks and evidence boundaries ↗</span></a>
               <a href="https://github.com/721189/Synapse-Memory/blob/main/docs/licensing.md" target="_blank" rel="noreferrer"><b>Licensing policy</b><span>Apache 2.0 core and open-core boundary ↗</span></a>
+              <a href="https://github.com/721189/Synapse-Memory/blob/main/examples/agent_reliability_demo.py" target="_blank" rel="noreferrer"><b>Run-guard demo</b><span>Deterministic local repeated-failure example ↗</span></a>
             </div>
           </section>
 

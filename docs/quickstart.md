@@ -18,11 +18,11 @@ source .venv/bin/activate
 .venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install synapse-memory-engine==1.5.1
+python -m pip install synapse-memory-engine==1.5.2
 ```
 
 The package is named `synapse-memory-engine`; the Python import is
-`synapse_memory`. Version `1.5.1` was published to PyPI on 2026-12-01 from the
+`synapse_memory`. Version `1.5.2` was published to PyPI on 2026-12-07 from the
 Apache-2.0-licensed source. The older `1.4.0` artifact retains its original
 proprietary distribution terms; the later license change does **not** apply
 retroactively. Third-party dependencies retain their own licenses. See
@@ -119,7 +119,7 @@ database roles.
 1. Install the PostgreSQL extra:
 
    ```bash
-   python -m pip install "synapse-memory-engine[pgvector]==1.3.1"
+   python -m pip install "synapse-memory-engine[pgvector]==1.5.2"
    ```
 
 2. Provision PostgreSQL, pgvector, the schema, and the separate roles before
