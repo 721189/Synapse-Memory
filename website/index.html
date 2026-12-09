@@ -39,6 +39,7 @@
       <nav class="primary-nav" id="primary-nav" aria-label="Main navigation">
         <a href="#why">Why Synapse</a>
         <a href="#capabilities">Capabilities</a>
+        <a href="#demo">Demo</a>
         <a href="docs/">Docs</a>
         <a href="#security">Security</a>
         <a href="feedback/">Feedback</a>
@@ -126,7 +127,7 @@
     <section class="release-strip">
       <div class="container release-inner">
         <span class="release-dot"></span>
-        <p><strong>Latest release:</strong> <b>Synapse Memory 1.5.1</b> is published on PyPI under Apache 2.0. The MCP server is published to the official registry as <code>io.github.721189/synapse-memory</code>. The older 1.4.0 artifact retains its original proprietary terms.</p>
+        <p><strong>Latest release:</strong> <b>Synapse Memory 1.5.2</b> is published on PyPI under Apache 2.0. The MCP server is published to the official registry as <code>io.github.721189/synapse-memory</code>. The older 1.4.0 artifact retains its original proprietary terms.</p>
         <a href="https://pypi.org/project/synapse-memory-engine/" target="_blank" rel="noreferrer">PyPI <span aria-hidden="true">↗</span></a>
         <a href="docs/#version-status">Release details <span aria-hidden="true">→</span></a>
       </div>
@@ -243,13 +244,13 @@
         <div class="start-copy">
           <span class="section-kicker">FIRST STEP</span>
           <h2>Try the memory layer<br><span class="gradient-text">on your machine.</span></h2>
-          <p>The published 1.5.1 package supports a local SQLite evaluation path and is released under Apache 2.0. Install the SDK from PyPI; use the MCP setup guide if you want to connect an MCP-compatible client.</p>
+          <p>The published 1.5.2 package supports a local SQLite evaluation path and is released under Apache 2.0. Install the SDK from PyPI; use the MCP setup guide if you want to connect an MCP-compatible client.</p>
           <a class="button button-primary" href="docs/">Read the developer quickstart <span aria-hidden="true">→</span></a>
           <p class="start-note">Python 3.10+ · local-only evaluation · no external database required</p>
         </div>
         <div class="code-card">
           <div class="code-card-head"><span><i class="terminal-dot"></i> TERMINAL</span><button class="copy-button" type="button" data-copy="#home-install">Copy</button></div>
-          <pre><code id="home-install">python -m pip install synapse-memory-engine==1.5.1</code></pre>
+          <pre><code id="home-install">python -m pip install synapse-memory-engine==1.5.2</code></pre>
           <div class="code-divider"></div>
           <div class="code-card-head"><span><i class="terminal-dot terminal-dot-blue"></i> PYTHON</span><button class="copy-button" type="button" data-copy="#home-python">Copy</button></div>
           <pre><code id="home-python">from synapse_memory import SynapseClient
@@ -266,6 +267,25 @@ with SynapseClient(
     print(saved.id)
     print(result.fused_context)</code></pre>
           <div class="code-card-foot"><span class="code-check">✓</span> Example follows the published SDK quickstart</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-dark" id="demo">
+      <div class="container start-grid">
+        <div class="start-copy">
+          <span class="section-kicker">REPRODUCIBLE LOCAL DEMO</span>
+          <h2>See a repeated<br><span class="gradient-text">tool failure get blocked.</span></h2>
+          <p>Run a deterministic example of SynapseRun: a synthetic read-only tool times out twice, then an equivalent third call is blocked before execution. No database, API key, model provider, or network connection is required.</p>
+          <a class="button button-primary" href="https://github.com/721189/Synapse-Memory/blob/main/examples/agent_reliability_demo.py" target="_blank" rel="noreferrer">View demo source <span aria-hidden="true">↗</span></a>
+          <p class="start-note">Synthetic local example · not a production reliability benchmark</p>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head"><span><i class="terminal-dot"></i> TERMINAL</span><button class="copy-button" type="button" data-copy="#home-demo">Copy</button></div>
+          <pre><code id="home-demo">python -m pip install "synapse-memory-engine==1.5.2"
+python examples/agent_reliability_demo.py</code></pre>
+          <div class="code-divider"></div>
+          <div class="code-card-foot"><span class="code-check">✓</span> Deterministic · local-only · no external services</div>
         </div>
       </div>
     </section>
@@ -295,12 +315,12 @@ with SynapseClient(
           <p>We want developers to see what exists, what is still being validated, and where their feedback can change the direction.</p>
         </div>
         <div class="status-card">
-          <div class="status-row"><span>Published Python package</span><strong>1.5.1</strong></div>
+          <div class="status-row"><span>Published Python package</span><strong>1.5.2</strong></div>
           <div class="status-row"><span>Official MCP Registry</span><strong>Published</strong></div>
           <div class="status-row"><span>Current repository source</span><strong>Apache 2.0</strong></div>
           <div class="status-row"><span>Independent security review</span><em>Pending</em></div>
           <div class="status-row"><span>Real-world pilot validation</span><em>Open</em></div>
-          <div class="status-foot">The 1.5.1 artifact is Apache 2.0. The older 1.4.0 artifact retains its original proprietary terms; see the <a href="docs/#version-status">version and licensing notes</a>.</div>
+          <div class="status-foot">The 1.5.2 artifact is Apache 2.0. The older 1.4.0 artifact retains its original proprietary terms; see the <a href="docs/#version-status">version and licensing notes</a>.</div>
         </div>
       </div>
     </section>
