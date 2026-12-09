@@ -87,6 +87,11 @@ jobs:
           SYNAPSE_API_KEY: "syn_live_ci_test_key"
         run: pytest sdk/python/tests -v
 
+      - name: Smoke-test reproducible run-guard demo
+        env:
+          PYTHONPATH: sdk/python
+        run: python examples/agent_reliability_demo.py
+
   frontend-build:
     name: Node.js Frontend & Gateway Build
     runs-on: ubuntu-latest
