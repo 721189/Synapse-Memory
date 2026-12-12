@@ -18,10 +18,6 @@ from synapse_memory.runtime import (
 )
 
 
-def event_types(run: SynapseRun) -> list[str]:
-    return [event.event_type.value for event in run.events]
-
-
 # Case 1: same synthetic transient failure, with and without a run guard.
 baseline_attempts = 0
 
@@ -41,7 +37,7 @@ for _ in range(3):
 guarded_attempts = 0
 
 
-def guarded_flaky_tool() -> None:
+def guarded_flaky_tool(**_kwargs: object) -> None:
     global guarded_attempts
     guarded_attempts += 1
     raise TimeoutError("synthetic upstream timeout")
@@ -72,7 +68,7 @@ assert any(
 write_effects: list[str] = []
 
 
-def ambiguous_write() -> None:
+def ambiguous_write(**_kwargs: object) -> None:
     write_effects.append("write-attempted")
     raise TimeoutError("synthetic response lost after request")
 
@@ -100,7 +96,7 @@ assert any(
 read_attempts = 0
 
 
-def transient_read() -> dict[str, str]:
+def transient_read(**_kwargs: object) -> dict[str, str]:
     global read_attempts
     read_attempts += 1
     if read_attempts == 1:
