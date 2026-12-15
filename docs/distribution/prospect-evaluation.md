@@ -50,23 +50,32 @@ python -m pip install -e "sdk/python[dev]"
 
 Generate the evaluation report:
 
-```bash
-PYTHONPATH=sdk/python python - <<'PY'
+```python
 import json
+import os
 from pathlib import Path
+
+# Isolate this process before importing the API module. The evaluation must
+# never connect to a database or Redis instance configured in the caller's shell.
+for key in ("DATABASE_URL", "POSTGRES_URL", "REDIS_URL"):
+    os.environ.pop(key, None)
+os.environ["SYNAPSE_STORAGE_BACKEND"] = "sqlite"
+os.environ["SYNAPSE_SQLITE_DB_PATH"] = ":memory:"
+
 from synapse_memory.fault_injection_report import build_fault_injection_report
 
 report = build_fault_injection_report()
 output = Path("artifacts/agent-reliability-evaluation.json")
 output.parent.mkdir(parents=True, exist_ok=True)
-output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
 
 print(json.dumps(report["summary"], indent=2))
 print(f"Report: {output}")
 if not report["summary"]["all_passed"]:
     raise SystemExit(1)
-PY
 ```
+
+Run the same snippet from macOS, Linux, or Windows PowerShell; it uses the editable SDK installation and does not rely on shell-specific environment-variable syntax. The API fixture uses in-memory SQLite, and the process removes inherited database/Redis connection settings before importing the API module. These changes affect only this Python process.
 
 A successful run exits with code 0 and reports ten passed scenarios. A non-zero exit means at least one scenario failed; inspect `diagnostics.failed_scenarios` in the JSON report.
 
