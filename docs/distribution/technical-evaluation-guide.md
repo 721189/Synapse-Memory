@@ -13,11 +13,13 @@ Write down:
 
 Do not begin with a broad “AI memory” benchmark. Select one measurable workflow.
 
-## 2. Run the local demo
+## 2. Run a local evaluation
 
-Follow the [2–3 minute demo walkthrough](demo-walkthrough.md). Confirm that the repeated equivalent call is blocked after the configured failure limit.
+For a short first pass, follow the [15–20 minute prospect evaluation runbook](prospect-evaluation.md). It runs the deterministic ten-scenario fault-injection report and writes a machine-readable JSON result.
 
-This verifies one local run-guard behavior. It is not a substitute for evaluating the SDK, storage, retrieval quality, or production topology.
+For a quick visual demonstration, follow the [2–3 minute demo walkthrough](demo-walkthrough.md). That shorter example covers only the repeated-equivalent-call guard.
+
+Both are synthetic local checks. Neither is a substitute for evaluating the SDK, storage, retrieval quality, or production topology.
 
 ## 3. Evaluate the SDK and memory path
 
