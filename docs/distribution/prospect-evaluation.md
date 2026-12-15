@@ -67,7 +67,7 @@ from synapse_memory.fault_injection_report import build_fault_injection_report
 report = build_fault_injection_report()
 output = Path("artifacts/agent-reliability-evaluation.json")
 output.parent.mkdir(parents=True, exist_ok=True)
-output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 print(json.dumps(report["summary"], indent=2))
 print(f"Report: {output}")
