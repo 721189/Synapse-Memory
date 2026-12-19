@@ -84,7 +84,7 @@ def _token_estimator_description() -> str:
     except Exception:
         return (
             "synapse_memory.core.memory_manager.estimate_token_cost: "
-            "max(15, int(len(text) / 4) + 10) UTF-8 character fallback"
+            "max(15, int(len(text) / 4) + 10) character-count fallback"
         )
     return (
         "synapse_memory.core.memory_manager.estimate_token_cost: "
