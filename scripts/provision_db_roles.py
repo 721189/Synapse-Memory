@@ -65,7 +65,8 @@ RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
 FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
 AUTH_TABLES = ("api_keys", "auth_audit_logs")
-TRACE_TABLES = ("agent_runs", "agent_run_events", "erasure_receipt_heads")
+TRACE_TABLES = ("agent_runs", "agent_run_events")
+MUTABLE_STATE_TABLES = ("erasure_receipt_heads",)
 APPEND_ONLY_TABLES = ("erasure_receipts",)
 
 VERIFY_ROLE_ATTRS_SQL = (
@@ -447,7 +448,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         # GRANT/REVOKE/has_table_privilege on a missing table is an error, and
         # the first provisioning run happens BEFORE the migration creates them.
         existing_auth_tables = tuple(
-            table for table in AUTH_TABLES
+            table for table in AUTH_TABLES + MUTABLE_STATE_TABLES
             if _fetchone(
                 cur,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
