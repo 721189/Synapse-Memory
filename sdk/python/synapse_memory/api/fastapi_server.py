@@ -820,7 +820,10 @@ def list_memories(
         if total is None:
             total = len(mems)
 
-    page = mems[offset : offset + limit]
+    page = [
+        {key: value for key, value in memory.items() if key != "subject_ref"}
+        for memory in mems[offset : offset + limit]
+    ]
 
     return envelope(
         {
@@ -1214,11 +1217,16 @@ def query_memory(
     ]
     fused_context_block = "\n\n---\n\n".join(context_sections)
 
+    public_packed_nodes = [
+        {key: value for key, value in node.items() if key != "subject_ref"}
+        for node in packed_nodes
+    ]
+
     return envelope(
         {
             "fused_context": fused_context_block,
             "injected_nodes_count": len(packed_nodes),
-            "injected_nodes": packed_nodes,
+            "injected_nodes": public_packed_nodes,
             "active_storage_backend": ACTIVE_BACKEND,
             "retrieval_as_of": retrieval_as_of,
             "retrieval_id": retrieval_id,
