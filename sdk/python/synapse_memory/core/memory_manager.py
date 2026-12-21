@@ -162,6 +162,13 @@ class MemoryManager:
         # 1. Generate dense vector representation
         new_vector = self.embedder.embed_query(content)
         existing_memories = self.store.get_memories_by_category(category, tenant_id=tenant_id)
+        # Deduplication must never merge memory across data subjects. Otherwise
+        # a new row could inherit content from another subject while carrying a
+        # different (or absent) subject_ref, defeating subject-scoped erasure.
+        existing_memories = [
+            memory for memory in existing_memories
+            if memory.get("subject_ref") == subject_ref
+        ]
 
         # 2. Check for duplicate nodes
         new_node_base = {
