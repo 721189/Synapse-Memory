@@ -65,17 +65,31 @@ class SubjectErasureService:
             }
 
     def _open(self, tenant_id: str) -> Tuple[Any, Any]:
-        if self.is_postgres:
-            if not getattr(self.store, "is_connected", False):
-                raise ErasureOperationError("storage_unavailable")
-            conn = self.store._get_connection()
-            cur = conn.cursor()
-            self.store._set_tenant_context(cur, tenant_id)
-            return conn, cur
+        if self.is_postgres and not getattr(self.store, "is_connected", False):
+            raise ErasureOperationError("storage_unavailable")
         conn = self.store._get_connection()
-        cur = conn.cursor()
-        conn.execute("BEGIN IMMEDIATE;")
-        return conn, cur
+        cur = None
+        try:
+            cur = conn.cursor()
+            if self.is_postgres:
+                self.store._set_tenant_context(cur, tenant_id)
+            else:
+                conn.execute("BEGIN IMMEDIATE;")
+            return conn, cur
+        except Exception:
+            try:
+                if cur is not None:
+                    cur.close()
+            except Exception:
+                pass
+            if self.is_postgres:
+                self.store._return_connection(conn)
+            elif getattr(self.store, "db_path", None) != ":memory:":
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            raise
 
     def _release(self, conn: Any, cur: Any) -> None:
         try:
