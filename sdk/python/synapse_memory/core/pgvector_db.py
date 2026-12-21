@@ -214,7 +214,7 @@ class PGVectorMemoryStore:
                 required_columns = {
                     "id", "tenant_id", "content", "content_plain", "category",
                     "confidence", "created_at", "last_accessed_at", "access_count",
-                    "token_cost", "embedding", "search_vector", "supersedes", "superseded_by",
+                    "token_cost", "embedding", "search_vector", "supersedes", "superseded_by", "subject_ref",
                 }
                 missing_columns = sorted(required_columns - columns)
                 if missing_columns:
