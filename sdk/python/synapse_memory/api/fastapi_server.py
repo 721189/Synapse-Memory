@@ -822,7 +822,7 @@ def list_memories(
             total = len(mems)
 
     page = [
-        {key: value for key, value in memory.items() if key != "subject_ref"}
+        {key: value for key, value in memory.items() if key not in {"subject_ref", "tombstone_ref"}}
         for memory in mems[offset : offset + limit]
     ]
 
