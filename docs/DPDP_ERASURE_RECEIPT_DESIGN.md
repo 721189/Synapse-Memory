@@ -71,11 +71,11 @@ Canonicalize the payload using RFC 8785 before hashing. Hash with SHA-256, chain
 1. Add subject-reference derivation and key-version handling with unit tests.
 2. Add forward-only schema migration v8 and storage support for `subject_ref` in SQLite and PostgreSQL.
 3. Add stable tombstone derivation, migration v10, and tenant-isolated append-only tombstone storage.
-3. Thread the derived reference through every ingestion outcome (CREATE, MERGE, REJECT).
-4. Implement tenant-scoped subject deletion and real post-checks for both stores.
-5. Inspect and implement related trace-reference cleanup.
-6. Implement strict receipt schema, RFC 8785 canonicalization, Ed25519 signing, and tenant-serialized hash chaining.
-7. Implement an offline verifier and end-to-end tests.
+4. Thread both derived references through every ingestion outcome (CREATE, MERGE, REJECT).
+5. Implement tenant-scoped subject deletion and real post-checks for both stores.
+6. Inspect and implement related trace-reference cleanup.
+7. Implement strict receipt schema, RFC 8785 canonicalization, Ed25519 signing, and tenant-serialized hash chaining.
+8. Implement an offline verifier and end-to-end tests.
 
 ## 8. Explicit non-goals for v0
 
