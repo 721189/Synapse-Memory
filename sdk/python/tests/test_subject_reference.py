@@ -73,6 +73,15 @@ def test_tombstone_reference_requires_dedicated_stable_key():
         keyring.derive_tombstone_ref("tenant-a", "subject-1")
 
 
+def test_environment_keyring_requires_stable_tombstone_key():
+    secret = base64.b64encode(b"k" * 32).decode("ascii")
+    with pytest.raises(SubjectReferenceConfigurationError, match="TOMBSTONE_KEY"):
+        SubjectReferenceKeyring.from_env({
+            "SYNAPSE_SUBJECT_REF_KEYS": json.dumps({"v1": secret}),
+            "SYNAPSE_SUBJECT_REF_CURRENT_VERSION": "v1",
+        })
+
+
 def test_environment_keyring_has_no_implicit_fallback():
     with pytest.raises(SubjectReferenceConfigurationError):
         SubjectReferenceKeyring.from_env({})
