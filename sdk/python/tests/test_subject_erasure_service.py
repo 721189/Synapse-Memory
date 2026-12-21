@@ -1,0 +1,154 @@
+import json
+from datetime import datetime, timezone
+
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from synapse_memory.compliance.erasure_receipt import (
+    ErasureReceiptSigner,
+    verify_signed_receipt,
+)
+from synapse_memory.compliance.erasure_service import SubjectErasureService
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.run_trace_store import RunTraceStore
+from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+from synapse_memory.runtime import RunEventType, RunStatus
+
+
+def _memory(memory_id, tenant_id, subject_ref):
+    return {
+        "id": memory_id,
+        "tenant_id": tenant_id,
+        "subject_ref": subject_ref,
+        "content": "synthetic memory for erasure testing",
+        "category": "fact",
+        "confidence": 0.9,
+        "created_at": 100.0,
+        "last_accessed_at": 100.0,
+        "access_count": 0,
+        "token_cost": 10,
+        "embedding": [0.1, 0.2],
+        "feedback_multiplier": 1.0,
+    }
+
+
+def _retrieval_trace(traces, tenant_id, run_id, memory_id):
+    traces.create_run(tenant_id, run_id)
+    traces.append_event(tenant_id, run_id, {
+        "schema_version": 1,
+        "event_id": "evt_started",
+        "run_id": run_id,
+        "event_type": RunEventType.RUN_STARTED.value,
+        "timestamp": datetime.now(timezone.utc),
+        "run_status": RunStatus.RUNNING.value,
+    })
+    traces.append_event(tenant_id, run_id, {
+        "schema_version": 1,
+        "event_id": "evt_retrieval",
+        "run_id": run_id,
+        "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+        "timestamp": datetime.now(timezone.utc),
+        "run_status": RunStatus.RUNNING.value,
+        "retrieval_id": "ret_erasure_test",
+        "memory_evidence": [
+            {"memory_id": memory_id, "rank": 1, "token_cost": 10, "packed": True}
+        ],
+    })
+
+
+def _service(store):
+    keyring = SubjectReferenceKeyring({"v1": b"subject-ref-key-material-32bytes"}, "v1")
+    signer = ErasureReceiptSigner("test-signing-key", Ed25519PrivateKey.generate())
+    return keyring, signer, SubjectErasureService(store, keyring, signer)
+
+
+def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomically():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store)
+    try:
+        subject_ref = keyring.derive("tenant-a", "external-subject-1")
+        store.insert_memory(_memory("mem_to_erase", "tenant-a", subject_ref))
+        _retrieval_trace(traces, "tenant-a", "run-erasure", "mem_to_erase")
+
+        result = service.erase_subject("tenant-a", "external-subject-1")
+        assert result["status"] == "COMPLETED"
+        assert verify_signed_receipt(result["receipt"], signer._private_key.public_key())
+        payload = result["receipt"]["payload"]
+        assert payload["targets"][0]["deleted_count"] == 1
+        assert payload["targets"][0]["remaining_count"] == 0
+        assert payload["targets"][1]["evidence_removed"] == 1
+        assert payload["targets"][1]["remaining_hits"] == 0
+        assert store.count_memories("tenant-a") == 0
+
+        with store._get_connection() as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM agent_run_events "
+                "WHERE tenant_id = ? AND run_id = ? AND event_id = ?",
+                ("tenant-a", "run-erasure", "evt_retrieval"),
+            ).fetchone()
+            receipt_count = conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                ("tenant-a",),
+            ).fetchone()[0]
+        assert json.loads(row[0])["memory_evidence"] == []
+        assert receipt_count == 1
+    finally:
+        store.close()
+
+
+def test_receipts_form_a_per_tenant_hash_chain():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    try:
+        ref_a = keyring.derive("tenant-a", "subject-a")
+        ref_b = keyring.derive("tenant-a", "subject-b")
+        store.insert_memory(_memory("mem-a", "tenant-a", ref_a))
+        store.insert_memory(_memory("mem-b", "tenant-a", ref_b))
+
+        first = service.erase_subject("tenant-a", "subject-a")["receipt"]
+        second = service.erase_subject("tenant-a", "subject-b")["receipt"]
+        assert first["payload"]["previous_receipt_hash"] is None
+        assert second["payload"]["previous_receipt_hash"] == first["payload_sha256"]
+        verify_signed_receipt(first, signer._private_key.public_key())
+        verify_signed_receipt(
+            second, signer._private_key.public_key(),
+            expected_previous_hash=first["payload_sha256"],
+        )
+    finally:
+        store.close()
+
+
+def test_trace_metadata_failure_rolls_back_deletion_and_records_partial_receipt():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store)
+    try:
+        subject_ref = keyring.derive("tenant-a", "external-subject-2")
+        store.insert_memory(_memory("mem_keep_on_rollback", "tenant-a", subject_ref))
+        _retrieval_trace(traces, "tenant-a", "run-corrupt", "mem_keep_on_rollback")
+        with store._get_connection() as conn:
+            conn.execute(
+                "UPDATE agent_run_events SET metadata_json = ? "
+                "WHERE tenant_id = ? AND run_id = ? AND event_id = ?",
+                ("not-json", "tenant-a", "run-corrupt", "evt_retrieval"),
+            )
+            conn.commit()
+
+        result = service.erase_subject("tenant-a", "external-subject-2")
+        assert result["status"] == "PARTIAL"
+        verify_signed_receipt(result["receipt"], signer._private_key.public_key())
+        assert result["receipt"]["payload"]["error_codes"] == ["trace_metadata_invalid"]
+        assert store.count_memories("tenant-a") == 1
+    finally:
+        store.close()
