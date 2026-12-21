@@ -174,7 +174,7 @@ class SubjectErasureService:
         if not memory_ids:
             return {
                 "attempted_events": 0, "updated_events": 0,
-                "evidence_removed": 0, "remaining_hits": 0,
+                "evidence_removed": 0, "lineage_references_removed": 0, "remaining_hits": 0,
             }
         p = self._placeholder()
         query = (
@@ -188,6 +188,7 @@ class SubjectErasureService:
         deleted_ids = set(memory_ids)
         updated_events = 0
         evidence_removed = 0
+        lineage_references_removed = 0
         for row in rows:
             run_id = self._row_value(row, 0, "run_id")
             sequence = self._row_value(row, 1, "sequence_number")
@@ -201,12 +202,23 @@ class SubjectErasureService:
             evidence = metadata.get("memory_evidence", [])
             if not isinstance(evidence, list):
                 raise ErasureOperationError("trace_metadata_invalid")
-            retained = [
-                item for item in evidence
-                if not isinstance(item, dict) or item.get("memory_id") not in deleted_ids
-            ]
-            removed = len(evidence) - len(retained)
-            if not removed:
+            retained = []
+            removed = 0
+            lineage_removed = 0
+            for item in evidence:
+                if not isinstance(item, dict):
+                    retained.append(item)
+                    continue
+                if item.get("memory_id") in deleted_ids:
+                    removed += 1
+                    continue
+                cleaned = dict(item)
+                for lineage_key in ("supersedes", "superseded_by"):
+                    if cleaned.get(lineage_key) in deleted_ids:
+                        cleaned.pop(lineage_key, None)
+                        lineage_removed += 1
+                retained.append(cleaned)
+            if not removed and not lineage_removed:
                 continue
             metadata["memory_evidence"] = retained
             serialized = json.dumps(
@@ -222,6 +234,7 @@ class SubjectErasureService:
                 raise ErasureOperationError("verification_failed")
             updated_events += 1
             evidence_removed += removed
+            lineage_references_removed += lineage_removed
 
         # Independent post-check: scan the persisted metadata again in the same
         # transaction and count every remaining reference to the deleted IDs.
@@ -238,7 +251,11 @@ class SubjectErasureService:
                 raise ErasureOperationError("trace_metadata_invalid")
             remaining_hits += sum(
                 1 for item in evidence
-                if isinstance(item, dict) and item.get("memory_id") in deleted_ids
+                if isinstance(item, dict) and (
+                    item.get("memory_id") in deleted_ids
+                    or item.get("supersedes") in deleted_ids
+                    or item.get("superseded_by") in deleted_ids
+                )
             )
         if remaining_hits:
             raise ErasureOperationError("verification_failed")
@@ -246,6 +263,7 @@ class SubjectErasureService:
             "attempted_events": len(rows),
             "updated_events": updated_events,
             "evidence_removed": evidence_removed,
+            "lineage_references_removed": lineage_references_removed,
             "remaining_hits": remaining_hits,
         }
 
