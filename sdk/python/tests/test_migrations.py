@@ -64,6 +64,7 @@ class TestMigrations(unittest.TestCase):
         self.assertTrue({
             "source_type", "source_id", "observed_at", "valid_from", "valid_until",
             "trust_level", "supersession_reason", "retracted_at", "retraction_reason",
+            "subject_ref",
         } <= cols)
         conn = self._get_conn()
         try:
@@ -91,6 +92,7 @@ class TestMigrations(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(versions, {m.version for m in MIGRATIONS})
+        indexes = {row[1] for row in conn.execute("PRAGMA index_list(memories)").fetchall()}
 
     def test_migrations_are_idempotent(self):
         first = run_migrations(self._get_conn, is_postgres=False)
@@ -100,7 +102,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 7)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 8)
 
 
 if __name__ == "__main__":
