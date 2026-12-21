@@ -52,7 +52,15 @@ When ingesting a memory through the API, include the same stable, opaque externa
 
 The API derives both a versioned tenant-scoped `subject_ref` and a stable tenant-scoped `tombstone_ref` at the trusted boundary. The raw identifier and both derivation inputs are not stored in the memory row or receipt. Subject-attributed writes require both references; a subject reference without its tombstone reference is rejected. Do not use an email address or phone number unless the integrating application deliberately chooses it as its opaque stable identifier and protects it in transit; prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
 
-Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request. Subject-attributed writes fail closed when PostgreSQL is unavailable because an in-process fallback cache cannot verify the durable tombstone ledger.
+Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request. For a deployment that processes only data covered by its subject-erasure workflow, enable strict attribution:
+
+```text
+SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true
+```
+
+Strict mode fails startup unless the subject-reference keyring, stable tombstone key, and Ed25519 receipt-signing key are configured. It rejects API ingestion without `subject_id` and also rejects unclassified calls made directly through `MemoryManager`. Generic deployments leave the setting unset/false and retain backward-compatible unclassified ingestion. This setting governs the Synapse API and manager boundary; applications with separate/custom storage writers must enforce the same attribution policy in those writers.
+
+Subject-attributed writes fail closed when PostgreSQL is unavailable because an in-process fallback cache cannot verify the durable tombstone ledger.
 
 Python SDK callers can use the same association consistently:
 
