@@ -32,6 +32,7 @@ from synapse_memory.core.observability import log_exception_summary
 from synapse_memory.core.run_trace_store import (
     RunTraceStore, RunTraceError, RunNotFoundError, RunConflictError,
 )
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
@@ -43,6 +44,20 @@ from synapse_memory.core.auth import (
 
 logger = logging.getLogger("SynapseGateway")
 logging.basicConfig(level=logging.INFO)
+
+# Subject-level association is opt-in and requires durable, explicitly managed
+# HMAC key material. A partial/invalid configuration aborts startup rather than
+# silently disabling subject tracking.
+_subject_ref_configured = bool(
+    os.environ.get("SYNAPSE_SUBJECT_REF_KEYS")
+    or os.environ.get("SYNAPSE_SUBJECT_REF_CURRENT_VERSION")
+)
+subject_ref_keyring: Optional[SubjectReferenceKeyring] = None
+if _subject_ref_configured:
+    try:
+        subject_ref_keyring = SubjectReferenceKeyring.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid subject-reference key configuration.") from exc
 
 # Detect Canonical Database Storage Backend
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
@@ -452,6 +467,7 @@ class IngestRequest(SynapseAPIModel):
     valid_from: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     valid_until: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     trust_level: Literal["unverified", "low", "medium", "high", "authoritative"] = "unverified"
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier; never persisted")
 
     @model_validator(mode="after")
     def validate_provenance_window(self):
@@ -810,6 +826,15 @@ def ingest_memory(
             detail="Elevated memory trust requires the explicit memories:trust scope.",
         )
 
+    subject_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level association is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+
     global _ingest_success, _ingest_errors
     try:
         memory_id, action, cost = manager.ingest_with_deduplication(
@@ -823,6 +848,7 @@ def ingest_memory(
             valid_from=payload.valid_from,
             valid_until=payload.valid_until,
             trust_level=payload.trust_level,
+            subject_ref=subject_ref,
         )
     except Exception:
         with _metrics_lock:
