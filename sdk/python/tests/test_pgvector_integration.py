@@ -752,3 +752,175 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.rollback()
         finally:
             conn.close()
+
+
+
+class TestSubjectErasurePostgresIntegration(unittest.TestCase):
+    """Exercise erasure guarantees through the least-privilege runtime role."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PSYCOPG2:
+            raise unittest.SkipTest("psycopg2 not installed; skipping subject-erasure PostgreSQL tests.")
+        cls.app_url = os.environ.get("SYNAPSE_APP_DATABASE_URL")
+        if not cls.app_url or not cls.app_url.startswith("postgres"):
+            raise unittest.SkipTest(
+                "SYNAPSE_APP_DATABASE_URL is required for runtime-role erasure integration tests."
+            )
+
+    def setUp(self):
+        from cryptography.fernet import Fernet
+        from synapse_memory.core.encryption import FernetEncryptionProvider
+
+        self.store = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+        from synapse_memory.compliance.erasure_service import SubjectErasureService
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        self.keyring = SubjectReferenceKeyring(
+            {"v1": b"postgres-subject-reference-key-32"},
+            "v1",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        self.signer = ErasureReceiptSigner("pg-test-key", Ed25519PrivateKey.generate())
+        self.service = SubjectErasureService(self.store, self.keyring, self.signer)
+        self.tenant_id = "erasure_ci_" + uuid.uuid4().hex
+        self.subject_id = "synthetic_subject_" + uuid.uuid4().hex
+
+    def tearDown(self):
+        pool = getattr(self.store, "_pool", None)
+        if pool is not None:
+            pool.closeall()
+
+    def _memory(self, memory_id, tenant_id, subject_ref, tombstone_ref):
+        return {
+            "id": memory_id,
+            "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+            "content": "synthetic PostgreSQL erasure integration fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "last_accessed_at": time.time(),
+            "access_count": 0,
+            "token_cost": 10,
+            "embedding": [0.1] * 384,
+            "feedback_multiplier": 1.0,
+        }
+
+    def test_runtime_role_erasure_blocks_reingestion_and_is_tenant_scoped(self):
+        from synapse_memory.compliance.erasure_receipt import verify_signed_receipt
+
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        other_tenant = self.tenant_id + "_other"
+        other_ref = self.keyring.derive(other_tenant, self.subject_id)
+        other_tombstone = self.keyring.derive_tombstone_ref(other_tenant, self.subject_id)
+
+        self.store.insert_memory(
+            self._memory("erase_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        self.store.insert_memory(
+            self._memory("keep_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
+        )
+
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(result["status"], "COMPLETED")
+        verify_signed_receipt(result["receipt"], self.signer._private_key.public_key())
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
+
+        with self.assertRaisesRegex(RuntimeError, "subject_erased"):
+            self.store.insert_memory(
+                self._memory("replay_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+            )
+
+        # The same external subject identifier in a different tenant has a
+        # different tombstone namespace and remains writable.
+        self.store.insert_memory(
+            self._memory("other_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
+        )
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 2)
+
+    def test_runtime_role_concurrent_insert_cannot_race_past_erasure(self):
+        import threading
+
+        from unittest.mock import patch
+
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.store.insert_memory(
+            self._memory("race_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        writer = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=self.store.encryption_provider,
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+
+        transaction_paused = threading.Event()
+        release_transaction = threading.Event()
+        outcomes = {}
+        original_scrub = self.service._scrub_trace_evidence
+
+        def pause_inside_erasure(cur, tenant_id, memory_ids):
+            transaction_paused.set()
+            if not release_transaction.wait(timeout=15):
+                raise RuntimeError("test_transaction_release_timeout")
+            return original_scrub(cur, tenant_id, memory_ids)
+
+        def erase():
+            try:
+                with patch.object(self.service, "_scrub_trace_evidence", pause_inside_erasure):
+                    outcomes["erase"] = self.service.erase_subject(self.tenant_id, self.subject_id)
+            except Exception as exc:
+                outcomes["erase_error"] = exc
+
+        def insert():
+            try:
+                writer.insert_memory(
+                    self._memory("race_replay_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+                )
+                outcomes["insert"] = "accepted"
+            except Exception as exc:
+                outcomes["insert_error"] = exc
+
+        erasure_thread = threading.Thread(target=erase)
+        insert_thread = None
+        try:
+            erasure_thread.start()
+            self.assertTrue(transaction_paused.wait(timeout=10), "erasure did not acquire its transaction locks")
+            insert_thread = threading.Thread(target=insert)
+            insert_thread.start()
+            time.sleep(0.2)
+            release_transaction.set()
+            erasure_thread.join(timeout=20)
+            insert_thread.join(timeout=20)
+
+            self.assertFalse(erasure_thread.is_alive())
+            self.assertFalse(insert_thread.is_alive())
+            self.assertNotIn("erase_error", outcomes)
+            self.assertEqual(outcomes["erase"]["status"], "COMPLETED")
+            self.assertIsInstance(outcomes.get("insert_error"), RuntimeError)
+            self.assertEqual(str(outcomes["insert_error"]), "subject_erased")
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        finally:
+            release_transaction.set()
+            erasure_thread.join(timeout=2)
+            if insert_thread is not None:
+                insert_thread.join(timeout=2)
+            pool = getattr(writer, "_pool", None)
+            if pool is not None:
+                pool.closeall()
