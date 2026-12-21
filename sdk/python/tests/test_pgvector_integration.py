@@ -826,11 +826,13 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         other_ref = self.keyring.derive(other_tenant, self.subject_id)
         other_tombstone = self.keyring.derive_tombstone_ref(other_tenant, self.subject_id)
 
+        erased_memory_id = "erase_" + uuid.uuid4().hex
+        other_memory_id = "keep_" + uuid.uuid4().hex
         self.store.insert_memory(
-            self._memory("erase_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+            self._memory(erased_memory_id, self.tenant_id, subject_ref, tombstone_ref)
         )
         self.store.insert_memory(
-            self._memory("keep_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
+            self._memory(other_memory_id, other_tenant, other_ref, other_tombstone)
         )
 
         result = self.service.erase_subject(self.tenant_id, self.subject_id)
@@ -850,6 +852,8 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             self._memory("other_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
         )
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 2)
+        self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
 
     def test_runtime_role_concurrent_insert_cannot_race_past_erasure(self):
         import threading
