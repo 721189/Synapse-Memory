@@ -4,6 +4,7 @@ import pytest
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.memory_manager import MemoryManager
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
@@ -86,6 +87,23 @@ def test_deduplication_does_not_cross_subject_boundaries():
         assert {item["subject_ref"] for item in stored} == {first_ref, second_ref}
     finally:
         store.close()
+
+
+def test_postgres_offline_fallback_rejects_subject_attributed_write():
+    store = PGVectorMemoryStore(auto_init=False)
+    with pytest.raises(RuntimeError, match="subject_erasure_check_unavailable"):
+        store.insert_memory({
+            "id": "mem-offline-subject",
+            "tenant_id": "tenant-a",
+            "subject_ref": "v1:" + ("a" * 64),
+            "tombstone_ref": "t1:" + ("b" * 64),
+            "content": "must not be cached without a tombstone check",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 100.0,
+            "token_cost": 10,
+            "embedding": [0.1, 0.2],
+        })
 
 
 def test_sqlite_retrieval_isolates_subject_associated_memories():
