@@ -522,6 +522,8 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[str] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Dense retrieval over the SQLite corpus using cosine similarity.
@@ -538,7 +540,11 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
-        memories = [m for m in memories if is_retrieval_eligible(m, as_of)]
+        memories = [
+            m for m in memories
+            if is_retrieval_eligible(m, as_of)
+            and (not subject_scoped or m.get("subject_ref") == subject_ref)
+        ]
 
         mag_q = sum(a * a for a in query_vec) ** 0.5
         results: List[Dict[str, Any]] = []
@@ -565,6 +571,8 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[str] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Sparse (lexical) retrieval over the SQLite corpus using token-overlap
@@ -578,7 +586,11 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
-        memories = [m for m in memories if is_retrieval_eligible(m, as_of)]
+        memories = [
+            m for m in memories
+            if is_retrieval_eligible(m, as_of)
+            and (not subject_scoped or m.get("subject_ref") == subject_ref)
+        ]
 
         query_terms = set(query.lower().split())
         if not query_terms:
