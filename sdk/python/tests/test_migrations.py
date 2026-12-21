@@ -93,6 +93,7 @@ class TestMigrations(unittest.TestCase):
             conn.close()
         self.assertEqual(versions, {m.version for m in MIGRATIONS})
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(memories)").fetchall()}
+        self.assertIn("idx_memories_tenant_subject_ref", indexes)
 
     def test_migrations_are_idempotent(self):
         first = run_migrations(self._get_conn, is_postgres=False)
