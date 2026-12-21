@@ -48,3 +48,24 @@ def test_strict_mode_rejects_api_ingestion_without_subject_id(monkeypatch):
 
     assert raised.value.status_code == 422
     assert "subject_id is required" in raised.value.detail
+
+
+
+def test_strict_mode_rejects_unattributed_direct_manager_ingestion():
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    manager = MemoryManager(
+        store=None,
+        embedder=None,
+        require_subject_attribution=True,
+    )
+    with pytest.raises(ValueError, match="subject_ref and tombstone_ref are required"):
+        manager.ingest_with_deduplication("synthetic unclassified data")
+
+
+def test_manager_inherits_strict_policy_from_environment(monkeypatch):
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "true")
+    manager = MemoryManager(store=None, embedder=None)
+    assert manager.require_subject_attribution is True
