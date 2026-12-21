@@ -6,11 +6,12 @@ from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
-def _memory(memory_id, tenant_id, subject_ref):
+def _memory(memory_id, tenant_id, subject_ref, tombstone_ref):
     return {
         "id": memory_id,
         "tenant_id": tenant_id,
         "subject_ref": subject_ref,
+        "tombstone_ref": tombstone_ref,
         "content": "synthetic test memory",
         "category": "fact",
         "confidence": 0.9,
@@ -24,19 +25,22 @@ def _memory(memory_id, tenant_id, subject_ref):
 
 
 def test_sqlite_subject_delete_is_tenant_scoped_and_post_checked():
-    keyring = SubjectReferenceKeyring({"v1": b"r" * 32}, "v1")
+    keyring = SubjectReferenceKeyring({"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32)
     subject_a = keyring.derive("tenant-a", "subject-a")
     subject_b = keyring.derive("tenant-a", "subject-b")
     same_subject_other_tenant = keyring.derive("tenant-b", "subject-a")
+    tombstone_a = keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    tombstone_b = keyring.derive_tombstone_ref("tenant-a", "subject-b")
+    tombstone_other_tenant = keyring.derive_tombstone_ref("tenant-b", "subject-a")
     store = SQLiteMemoryStore(
         ":memory:",
         encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
     )
     try:
-        store.insert_memory(_memory("mem-a1", "tenant-a", subject_a))
-        store.insert_memory(_memory("mem-a2", "tenant-a", subject_a))
-        store.insert_memory(_memory("mem-b1", "tenant-a", subject_b))
-        store.insert_memory(_memory("mem-a3", "tenant-b", same_subject_other_tenant))
+        store.insert_memory(_memory("mem-a1", "tenant-a", subject_a, tombstone_a))
+        store.insert_memory(_memory("mem-a2", "tenant-a", subject_a, tombstone_a))
+        store.insert_memory(_memory("mem-b1", "tenant-a", subject_b, tombstone_b))
+        store.insert_memory(_memory("mem-a3", "tenant-b", same_subject_other_tenant, tombstone_other_tenant))
 
         result = store.delete_subject_memories("tenant-a", [subject_a])
         assert result["deleted_count"] == 2
