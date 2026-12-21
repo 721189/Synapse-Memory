@@ -347,6 +347,35 @@ class PGVectorMemoryStore:
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
 
+                for receipt_table, required_privileges, forbidden_privileges in (
+                    ("erasure_receipt_heads", ("SELECT", "INSERT", "UPDATE"),
+                     ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                    ("erasure_receipts", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                ):
+                    for privilege in required_privileges:
+                        cur.execute(
+                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            (f"public.{receipt_table}", privilege),
+                        )
+                        privilege_row = cur.fetchone()
+                        if not privilege_row or not bool(privilege_row[0]):
+                            raise RuntimeError(
+                                f"Security configuration incomplete: runtime role lacks {privilege} "
+                                f"on public.{receipt_table}; rerun database role provisioning."
+                            )
+                    for privilege in forbidden_privileges:
+                        cur.execute(
+                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            (f"public.{receipt_table}", privilege),
+                        )
+                        privilege_row = cur.fetchone()
+                        if privilege_row and bool(privilege_row[0]):
+                            raise RuntimeError(
+                                f"Security violation: runtime role must not hold {privilege} "
+                                f"on public.{receipt_table}."
+                            )
+
                 cur.execute(
                     """
                     SELECT r.rolsuper, r.rolbypassrls, t.tableowner, current_user
