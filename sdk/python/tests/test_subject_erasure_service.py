@@ -116,14 +116,15 @@ def test_erasure_tombstone_blocks_reingestion_after_subject_key_rotation():
         tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
         store.insert_memory(_memory("mem-before-erase", "tenant-a", old_ref, tombstone_ref))
 
-        result = service.erase_subject("tenant-a", subject_id)
-        assert result["status"] == "COMPLETED"
-
         rotated = SubjectReferenceKeyring(
             {"v1": b"subject-ref-key-material-32bytes", "v2": b"rotated-subject-ref-key-material-32bytes"},
             "v2",
             tombstone_key=b"stable-tombstone-key-material-32bytes",
         )
+        rotated_service = SubjectErasureService(store, rotated, signer)
+        result = rotated_service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "COMPLETED"
+
         new_ref = rotated.derive("tenant-a", subject_id)
         assert new_ref != old_ref
         assert rotated.derive_tombstone_ref("tenant-a", subject_id) == tombstone_ref
