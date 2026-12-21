@@ -1,0 +1,361 @@
+"""Atomic subject erasure, trace-evidence scrubbing, and signed receipt ledger."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from synapse_memory.compliance.erasure_receipt import (
+    ErasureReceiptSigner,
+    build_receipt_payload,
+    canonicalize_receipt_payload,
+)
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+
+class ErasureOperationError(RuntimeError):
+    """Controlled erasure failure; messages never include subject identifiers."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class SubjectErasureService:
+    """Execute subject deletion and append its receipt in one DB transaction.
+
+    SQLite uses BEGIN IMMEDIATE; PostgreSQL locks the tenant's receipt-chain head
+    row. Memory deletion, retrieval-evidence scrubbing, post-checks, receipt
+    insertion, and chain-head advancement commit or roll back together.
+    """
+
+    def __init__(self, store: Any, keyring: SubjectReferenceKeyring, signer: ErasureReceiptSigner):
+        if not isinstance(keyring, SubjectReferenceKeyring):
+            raise TypeError("keyring must be a SubjectReferenceKeyring")
+        if not isinstance(signer, ErasureReceiptSigner):
+            raise TypeError("signer must be an ErasureReceiptSigner")
+        self.store = store
+        self.keyring = keyring
+        self.signer = signer
+        self.is_postgres = callable(getattr(store, "_set_tenant_context", None))
+
+    def erase_subject(self, tenant_id: str, subject_id: str) -> Dict[str, Any]:
+        """Erase one subject and return a signed COMPLETED or PARTIAL receipt."""
+        if not isinstance(tenant_id, str) or not tenant_id:
+            raise ValueError("tenant_id must be a non-empty string")
+        refs = self.keyring.derive_candidates(tenant_id, subject_id)
+        requested_at = datetime.now(timezone.utc)
+        try:
+            receipt = self._execute_transaction(tenant_id, refs, requested_at)
+            return {
+                "status": receipt["payload"]["status"],
+                "receipt": receipt,
+                "receipt_hash": receipt["payload_sha256"],
+            }
+        except Exception as exc:
+            code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
+            try:
+                receipt = self._record_partial_receipt(tenant_id, refs[0], requested_at, code)
+            except Exception as receipt_exc:
+                raise ErasureOperationError("receipt_persistence_failed") from receipt_exc
+            return {
+                "status": "PARTIAL",
+                "receipt": receipt,
+                "receipt_hash": receipt["payload_sha256"],
+            }
+
+    def _open(self, tenant_id: str) -> Tuple[Any, Any]:
+        if self.is_postgres:
+            if not getattr(self.store, "is_connected", False):
+                raise ErasureOperationError("storage_unavailable")
+            conn = self.store._get_connection()
+            cur = conn.cursor()
+            self.store._set_tenant_context(cur, tenant_id)
+            return conn, cur
+        conn = self.store._get_connection()
+        cur = conn.cursor()
+        conn.execute("BEGIN IMMEDIATE;")
+        return conn, cur
+
+    def _release(self, conn: Any, cur: Any) -> None:
+        try:
+            if cur is not None:
+                cur.close()
+        except Exception:
+            pass
+        if self.is_postgres:
+            self.store._return_connection(conn)
+        elif getattr(self.store, "db_path", None) != ":memory:":
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _placeholder(self) -> str:
+        return "%s" if self.is_postgres else "?"
+
+    def _lock_chain_head(self, cur: Any, tenant_id: str) -> Optional[str]:
+        p = self._placeholder()
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        if self.is_postgres:
+            cur.execute(
+                "INSERT INTO erasure_receipt_heads (tenant_id, last_receipt_hash, updated_at) "
+                "VALUES (%s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
+                (tenant_id, "0" * 64, now),
+            )
+            cur.execute(
+                "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = %s FOR UPDATE",
+                (tenant_id,),
+            )
+        else:
+            cur.execute(
+                "INSERT OR IGNORE INTO erasure_receipt_heads "
+                "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                (tenant_id, "0" * 64, now),
+            )
+            cur.execute(
+                "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+        row = cur.fetchone()
+        if row is None:
+            raise ErasureOperationError("storage_unavailable")
+        previous = row[0] if not hasattr(row, "keys") else row["last_receipt_hash"]
+        return None if previous == "0" * 64 else str(previous)
+
+    def _append_receipt(self, cur: Any, tenant_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        p = self._placeholder()
+        receipt = self.signer.sign(payload)
+        canonical = canonicalize_receipt_payload(payload).decode("utf-8")
+        cur.execute(
+            f"INSERT INTO erasure_receipts "
+            f"(tenant_id, receipt_id, payload_json, payload_sha256, signing_key_id, signature, created_at) "
+            f"VALUES ({p}, {p}, {p}, {p}, {p}, {p}, {p})",
+            (
+                tenant_id,
+                payload["receipt_id"],
+                canonical,
+                receipt["payload_sha256"],
+                receipt["signing_key_id"],
+                receipt["signature"],
+                payload["completed_at"],
+            ),
+        )
+        cur.execute(
+            f"UPDATE erasure_receipt_heads SET last_receipt_hash = {p}, updated_at = {p} "
+            f"WHERE tenant_id = {p}",
+            (receipt["payload_sha256"], payload["completed_at"], tenant_id),
+        )
+        if cur.rowcount != 1:
+            raise ErasureOperationError("receipt_persistence_failed")
+        return receipt
+
+    @staticmethod
+    def _row_value(row: Any, index: int, name: str) -> Any:
+        return row[name] if hasattr(row, "keys") else row[index]
+
+    def _scrub_trace_evidence(
+        self, cur: Any, tenant_id: str, memory_ids: List[str]
+    ) -> Dict[str, int]:
+        if not memory_ids:
+            return {
+                "attempted_events": 0, "updated_events": 0,
+                "evidence_removed": 0, "remaining_hits": 0,
+            }
+        p = self._placeholder()
+        query = (
+            f"SELECT run_id, sequence_number, metadata_json FROM agent_run_events "
+            f"WHERE tenant_id = {p} ORDER BY run_id, sequence_number"
+        )
+        if self.is_postgres:
+            query += " FOR UPDATE"
+        cur.execute(query, (tenant_id,))
+        rows = cur.fetchall()
+        deleted_ids = set(memory_ids)
+        updated_events = 0
+        evidence_removed = 0
+        for row in rows:
+            run_id = self._row_value(row, 0, "run_id")
+            sequence = self._row_value(row, 1, "sequence_number")
+            raw = self._row_value(row, 2, "metadata_json") or "{}"
+            try:
+                metadata = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ErasureOperationError("trace_metadata_invalid") from exc
+            if not isinstance(metadata, dict):
+                raise ErasureOperationError("trace_metadata_invalid")
+            evidence = metadata.get("memory_evidence", [])
+            if not isinstance(evidence, list):
+                raise ErasureOperationError("trace_metadata_invalid")
+            retained = [
+                item for item in evidence
+                if not isinstance(item, dict) or item.get("memory_id") not in deleted_ids
+            ]
+            removed = len(evidence) - len(retained)
+            if not removed:
+                continue
+            metadata["memory_evidence"] = retained
+            serialized = json.dumps(
+                metadata, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+            cur.execute(
+                f"UPDATE agent_run_events SET metadata_json = {p} "
+                f"WHERE tenant_id = {p} AND run_id = {p} AND sequence_number = {p}",
+                (serialized, tenant_id, run_id, sequence),
+            )
+            if cur.rowcount != 1:
+                raise ErasureOperationError("verification_failed")
+            updated_events += 1
+            evidence_removed += removed
+
+        # Independent post-check: scan the persisted metadata again in the same
+        # transaction and count every remaining reference to the deleted IDs.
+        cur.execute(query, (tenant_id,))
+        remaining_hits = 0
+        for row in cur.fetchall():
+            raw = self._row_value(row, 2, "metadata_json") or "{}"
+            try:
+                metadata = json.loads(raw)
+                evidence = metadata.get("memory_evidence", []) if isinstance(metadata, dict) else None
+            except (TypeError, ValueError):
+                raise ErasureOperationError("trace_metadata_invalid")
+            if not isinstance(evidence, list):
+                raise ErasureOperationError("trace_metadata_invalid")
+            remaining_hits += sum(
+                1 for item in evidence
+                if isinstance(item, dict) and item.get("memory_id") in deleted_ids
+            )
+        if remaining_hits:
+            raise ErasureOperationError("verification_failed")
+        return {
+            "attempted_events": len(rows),
+            "updated_events": updated_events,
+            "evidence_removed": evidence_removed,
+            "remaining_hits": remaining_hits,
+        }
+
+    def _execute_transaction(
+        self, tenant_id: str, subject_refs: Tuple[str, ...], requested_at: datetime
+    ) -> Dict[str, Any]:
+        conn = cur = None
+        try:
+            conn, cur = self._open(tenant_id)
+            previous_hash = self._lock_chain_head(cur, tenant_id)
+            p = self._placeholder()
+            if self.is_postgres:
+                cur.execute(
+                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id FOR UPDATE",
+                    (tenant_id, list(subject_refs)),
+                )
+            else:
+                marks = ", ".join("?" for _ in subject_refs)
+                cur.execute(
+                    f"SELECT id FROM memories WHERE tenant_id = ? AND subject_ref IN ({marks}) ORDER BY id",
+                    (tenant_id, *subject_refs),
+                )
+            memory_ids = [str(self._row_value(row, 0, "id")) for row in cur.fetchall()]
+
+            if self.is_postgres:
+                cur.execute(
+                    "DELETE FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(subject_refs)),
+                )
+            else:
+                marks = ", ".join("?" for _ in subject_refs)
+                cur.execute(
+                    f"DELETE FROM memories WHERE tenant_id = ? AND subject_ref IN ({marks})",
+                    (tenant_id, *subject_refs),
+                )
+            deleted_count = max(0, int(cur.rowcount))
+            if self.is_postgres:
+                cur.execute(
+                    "SELECT COUNT(*) FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(subject_refs)),
+                )
+            else:
+                marks = ", ".join("?" for _ in subject_refs)
+                cur.execute(
+                    f"SELECT COUNT(*) FROM memories WHERE tenant_id = ? AND subject_ref IN ({marks})",
+                    (tenant_id, *subject_refs),
+                )
+            remaining_count = int(cur.fetchone()[0])
+            if remaining_count or deleted_count != len(memory_ids):
+                raise ErasureOperationError("verification_failed")
+
+            trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids)
+            completed_at = datetime.now(timezone.utc)
+            payload = build_receipt_payload(
+                subject_ref=subject_refs[0],
+                status="COMPLETED",
+                memory_target={
+                    "target": "memory_store", "status": "VERIFIED",
+                    "attempted_count": len(memory_ids),
+                    "deleted_count": deleted_count,
+                    "remaining_count": remaining_count,
+                },
+                trace_target={
+                    "target": "agent_run_evidence", "status": "VERIFIED",
+                    **trace,
+                },
+                previous_receipt_hash=previous_hash,
+                requested_at=requested_at,
+                completed_at=completed_at,
+            )
+            receipt = self._append_receipt(cur, tenant_id, payload)
+            conn.commit()
+            return receipt
+        except Exception as exc:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            if isinstance(exc, ErasureOperationError):
+                raise
+            raise ErasureOperationError("operation_failed") from exc
+        finally:
+            if conn is not None:
+                self._release(conn, cur)
+
+    def _record_partial_receipt(
+        self, tenant_id: str, subject_ref: str, requested_at: datetime, error_code: str
+    ) -> Dict[str, Any]:
+        conn = cur = None
+        try:
+            conn, cur = self._open(tenant_id)
+            previous_hash = self._lock_chain_head(cur, tenant_id)
+            payload = build_receipt_payload(
+                subject_ref=subject_ref,
+                status="PARTIAL",
+                memory_target={
+                    "target": "memory_store", "status": "FAILED",
+                    "attempted_count": None, "deleted_count": None, "remaining_count": None,
+                },
+                trace_target={
+                    "target": "agent_run_evidence", "status": "FAILED",
+                    "attempted_events": None, "updated_events": None,
+                    "evidence_removed": None, "remaining_hits": None,
+                },
+                previous_receipt_hash=previous_hash,
+                requested_at=requested_at,
+                completed_at=datetime.now(timezone.utc),
+                error_codes=(error_code if error_code in {
+                    "storage_unavailable", "trace_metadata_invalid",
+                    "verification_failed", "receipt_persistence_failed",
+                    "operation_failed",
+                } else "operation_failed",),
+            )
+            receipt = self._append_receipt(cur, tenant_id, payload)
+            conn.commit()
+            return receipt
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn is not None:
+                self._release(conn, cur)
