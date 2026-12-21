@@ -235,6 +235,10 @@ class SQLiteMemoryStore:
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
 
         with self._get_connection() as conn:
+            # Acquire SQLite's write reservation before the insert. Erasure uses
+            # the same BEGIN IMMEDIATE boundary, so an insert cannot slip between
+            # its subject lookup, delete, and post-check.
+            conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT OR REPLACE INTO memories (
