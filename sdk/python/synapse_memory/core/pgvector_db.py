@@ -1573,7 +1573,6 @@ class PGVectorMemoryStore:
         finally:
             self._return_connection(conn)
 
-
     def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
         """Delete and verify subject-linked rows in one PostgreSQL transaction.
 
