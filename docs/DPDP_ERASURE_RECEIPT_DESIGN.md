@@ -19,7 +19,7 @@ A valid receipt proves the integrity and origin of the recorded operation. It do
 - Derive a second, stable tenant-scoped `tombstone_ref` using a dedicated HMAC-SHA256 key that is independent of the rotating subject-reference keyring. Its key must be backed up and retained for the lifetime of erasure blocks.
 - Subject-attributed writes must carry both references. The database storage layer checks the tombstone ledger inside the same transaction/lock boundary as the insert. A subject reference without a tombstone reference is rejected.
 - Subject-reference key rotation must not change the tombstone reference. Rotating the dedicated tombstone key is not supported without a separate, controlled tombstone migration.
-- Use a versioned key ring, not an unkeyed hash. A deletion request must derive candidate references for every retained key version so it can find rows written before key rotation. Operators must retain old derivation keys until references have been migrated or the associated data has been erased.
+- Use a versioned key ring, not an unkeyed hash. Subject-scoped retrieval and deletion requests must derive candidate references for every retained key version so they can find rows written before key rotation. Operators must retain old derivation keys until references have been migrated or the associated data has been erased.
 - Do not infer a subject from `source_id`, content, email-like strings, or other memory fields.
 - Existing rows remain unclassified (`subject_ref IS NULL`). They cannot be reported as erased by a subject-scoped operation.
 - Deployments that require every newly ingested memory to be attributable enable `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`. Startup then requires the subject-reference/tombstone keyring and receipt-signing key; the HTTP ingestion route, `MemoryManager`, and SQLite/PostgreSQL store insertion methods reject writes without both derived references. Generic deployments remain backward-compatible when the setting is false. Custom writers outside these boundaries must enforce the same policy themselves.
@@ -39,6 +39,8 @@ The core storage and manager layers receive only the derived `subject_ref` and `
 - Verify with a real count query for all candidate references. A zero count is required for a successful memory-store result.
 - Storage unavailability, partial adapter coverage, or failed verification must never be reported as successful completion.
 - SQLite WAL files, filesystem snapshots, backups, replicas, and external processors are outside the guarantees of a row-level SQL delete unless separately configured and verified.
+- In PostgreSQL, `DELETE` removes matching rows logically but does not sanitize dead tuples or guarantee removal from WAL, PITR archives, replication slots, replicas, backups, or infrastructure snapshots. Those copies remain outside the v0 erasure guarantee and must be covered by separate retention and infrastructure controls.
+- Legacy rows without a subject reference remain unclassified; the system must not infer their subject or claim they were erased by a subject-scoped request.
 
 ## 4. Related agent-run evidence
 
@@ -58,7 +60,7 @@ The receipt is a strict, versioned, PII-minimized data structure. It may contain
 
 It must not contain raw subject identifiers, names, email addresses, phone numbers, prompts, transcripts, memory content, IP addresses, or arbitrary caller-supplied payloads.
 
-Canonicalize the payload using RFC 8785 before hashing. Hash with SHA-256, chain receipts per tenant, and sign with Ed25519. Chain-head updates require tenant-scoped serialization/locking to prevent concurrent forks. Signing keys must be separate from subject-reference HMAC keys.
+Canonicalize the fixed receipt payload using the implementation's constrained canonical-JSON profile before hashing. Do not treat this as a general-purpose RFC 8785 implementation for arbitrary JSON values unless full RFC 8785 conformance is separately established. Hash with SHA-256, chain receipts per tenant, and sign with Ed25519. Chain-head updates require tenant-scoped serialization/locking to prevent concurrent forks. Signing keys must be separate from subject-reference HMAC keys.
 
 ## 6. Status semantics
 

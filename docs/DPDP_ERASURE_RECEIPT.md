@@ -10,7 +10,7 @@ Generate at least 32 random bytes and base64-encode them:
 python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
 ```
 
-Configure the keyring as JSON. The first version is used for new records; all configured versions are used when locating records for deletion.
+Configure the keyring as JSON. The first version is used for new records. All configured versions are used when locating records for both subject-scoped retrieval and deletion.
 
 ```text
 SYNAPSE_SUBJECT_REF_KEYS={"v1":"<base64-encoded-32-byte-or-longer-secret>"}
