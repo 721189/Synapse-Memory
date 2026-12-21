@@ -83,10 +83,17 @@ class MemoryManager:
         store: Union[SQLiteMemoryStore, PGVectorMemoryStore, Any],
         embedder: SynapseEmbedder,
         category_thresholds: Optional[Dict[str, float]] = None,
-        max_record_limit: int = DEFAULT_MAX_RECORD_LIMIT
+        max_record_limit: int = DEFAULT_MAX_RECORD_LIMIT,
+        require_subject_attribution: Optional[bool] = None,
     ):
         self.store = store
         self.embedder = embedder
+        self.require_subject_attribution = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+            if require_subject_attribution is None
+            else bool(require_subject_attribution)
+        )
         self.deduplicator = Deduplicator(category_thresholds or {})
         self.max_record_limit = int(max_record_limit)
         self.decay_engine = DecayEngine({})
@@ -124,6 +131,16 @@ class MemoryManager:
         still recorded as a separate row so no information is lost; the caller can
         decide how to resolve the conflict.
         """
+        # Enforce subject attribution at the manager boundary as well as the
+        # HTTP route. Direct Python SDK / embedded deployments inherit the same
+        # deployment policy from the environment unless explicitly configured.
+        if self.require_subject_attribution and (
+            subject_ref is None or tombstone_ref is None
+        ):
+            raise ValueError(
+                "subject_ref and tombstone_ref are required because subject attribution is enforced"
+            )
+
         # Validate provenance metadata before embedding or writing anything.
         allowed_sources = {"unspecified", "user", "tool", "document", "system", "import"}
         allowed_trust = {"unverified", "low", "medium", "high", "authoritative"}
