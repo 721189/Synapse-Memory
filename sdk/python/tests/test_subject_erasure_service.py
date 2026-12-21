@@ -1,4 +1,5 @@
 import json
+import pytest
 from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
@@ -99,6 +100,46 @@ def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomica
             ).fetchone()[0]
         assert json.loads(row[0])["memory_evidence"] == []
         assert receipt_count == 1
+    finally:
+        store.close()
+
+
+def test_erasure_tombstone_blocks_reingestion_after_subject_key_rotation():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    try:
+        subject_id = "subject-after-rotation"
+        old_ref = keyring.derive("tenant-a", subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
+        store.insert_memory(_memory("mem-before-erase", "tenant-a", old_ref, tombstone_ref))
+
+        result = service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "COMPLETED"
+
+        rotated = SubjectReferenceKeyring(
+            {"v1": b"subject-ref-key-material-32bytes", "v2": b"rotated-subject-ref-key-material-32bytes"},
+            "v2",
+            tombstone_key=b"stable-tombstone-key-material-32bytes",
+        )
+        new_ref = rotated.derive("tenant-a", subject_id)
+        assert new_ref != old_ref
+        assert rotated.derive_tombstone_ref("tenant-a", subject_id) == tombstone_ref
+
+        with pytest.raises(RuntimeError, match="subject_erased"):
+            store.insert_memory(
+                _memory("mem-after-erase", "tenant-a", new_ref, tombstone_ref)
+            )
+        assert store.count_memories("tenant-a") == 0
+        with store._get_connection() as conn:
+            tombstones = conn.execute(
+                "SELECT COUNT(*) FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("tenant-a", tombstone_ref),
+            ).fetchone()[0]
+        assert tombstones == 1
     finally:
         store.close()
 
