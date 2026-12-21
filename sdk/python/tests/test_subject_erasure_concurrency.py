@@ -1,8 +1,6 @@
 """Concurrency and transaction-boundary tests for durable subject erasure."""
 import threading
 import time
-from datetime import datetime, timezone
-
 import pytest
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
