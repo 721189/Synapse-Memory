@@ -80,6 +80,7 @@ if _signing_configured:
     except Exception as exc:
         raise RuntimeError("Invalid erasure receipt signing-key configuration.") from exc
 
+
 def _validate_subject_attribution_configuration(
     required: bool,
     keyring: Optional[SubjectReferenceKeyring],
