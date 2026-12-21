@@ -28,7 +28,7 @@ _SIGNING_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _PAYLOAD_KEYS = {
     "schema_version", "receipt_id", "subject_ref", "requested_at",
-    "completed_at", "status", "targets", "exclusions",
+    "completed_at", "status", "targets", "exclusions", "error_codes",
     "previous_receipt_hash",
 }
 _MEMORY_TARGET_KEYS = {
@@ -37,6 +37,10 @@ _MEMORY_TARGET_KEYS = {
 _TRACE_TARGET_KEYS = {
     "target", "status", "attempted_events", "updated_events",
     "evidence_removed", "remaining_hits",
+}
+_ALLOWED_ERROR_CODES = {
+    "storage_unavailable", "trace_metadata_invalid", "verification_failed",
+    "receipt_persistence_failed", "operation_failed",
 }
 _ALLOWED_EXCLUSIONS = {
     "backups", "external_processors", "replicas", "model_weights",
@@ -159,10 +163,26 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
             raise ValueError("target status is invalid")
         for key in count_keys:
             value = target[key]
+            if value is None and target["status"] != "VERIFIED":
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 9007199254740991:
                 raise ValueError(f"{key} must be a non-negative safe integer")
+        if target["status"] == "VERIFIED" and any(target[key] is None for key in count_keys):
+            raise ValueError("verified targets must include every count and post-check value")
     if seen != {"memory_store", "agent_run_evidence"}:
         raise ValueError("receipt must include both required targets")
+
+    if payload["status"] == "COMPLETED" and any(t["status"] != "VERIFIED" for t in targets):
+        raise ValueError("COMPLETED receipts require every target to be VERIFIED")
+    error_codes = payload["error_codes"]
+    if (
+        not isinstance(error_codes, list)
+        or any(not isinstance(item, str) or item not in _ALLOWED_ERROR_CODES for item in error_codes)
+        or len(set(error_codes)) != len(error_codes)
+    ):
+        raise ValueError("error_codes must be unique controlled error labels")
+    if payload["status"] == "COMPLETED" and error_codes:
+        raise ValueError("COMPLETED receipts cannot contain error codes")
 
     exclusions = payload["exclusions"]
     if (
@@ -202,6 +222,7 @@ def build_receipt_payload(
         "backups", "external_processors", "replicas", "model_weights",
         "application_logs", "infrastructure_snapshots",
     ),
+    error_codes: Tuple[str, ...] = (),
 ) -> dict:
     """Build a strict receipt payload from verified operation results."""
     now = datetime.now(timezone.utc)
@@ -222,6 +243,7 @@ def build_receipt_payload(
         "status": status,
         "targets": [dict(memory_target), dict(trace_target)],
         "exclusions": list(exclusions),
+        "error_codes": list(error_codes),
         "previous_receipt_hash": previous_receipt_hash,
     }
     validate_receipt_payload(payload)
