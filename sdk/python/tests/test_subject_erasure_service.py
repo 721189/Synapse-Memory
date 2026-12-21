@@ -194,5 +194,12 @@ def test_trace_metadata_failure_rolls_back_deletion_and_records_partial_receipt(
         verify_signed_receipt(result["receipt"], signer._private_key.public_key())
         assert result["receipt"]["payload"]["error_codes"] == ["trace_metadata_invalid"]
         assert store.count_memories("tenant-a") == 1
+        with store._get_connection() as conn:
+            tombstones = conn.execute(
+                "SELECT COUNT(*) FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("tenant-a", tombstone_ref),
+            ).fetchone()[0]
+        assert tombstones == 0
     finally:
         store.close()
