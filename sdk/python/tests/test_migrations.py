@@ -92,10 +92,13 @@ class TestMigrations(unittest.TestCase):
         try:
             versions = {r[0] for r in conn.execute("SELECT version FROM schema_migrations;").fetchall()}
             indexes = {row[1] for row in conn.execute("PRAGMA index_list(memories)").fetchall()}
+            triggers = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = ?", ("trigger",)).fetchall()}
         finally:
             conn.close()
         self.assertEqual(versions, {m.version for m in MIGRATIONS})
         self.assertIn("idx_memories_tenant_subject_ref", indexes)
+        self.assertIn("trg_erasure_receipts_no_update", triggers)
+        self.assertIn("trg_erasure_receipts_no_delete", triggers)
 
     def test_migrations_are_idempotent(self):
         first = run_migrations(self._get_conn, is_postgres=False)
