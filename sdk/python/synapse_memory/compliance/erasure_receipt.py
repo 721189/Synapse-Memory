@@ -164,7 +164,10 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
             count_keys = ("attempted_count", "deleted_count", "remaining_count")
         elif name == "agent_run_evidence":
             _require_exact_keys(target, _TRACE_TARGET_KEYS, "agent_run_evidence target")
-            count_keys = ("attempted_events", "updated_events", "evidence_removed", "remaining_hits")
+            count_keys = (
+                "attempted_events", "updated_events", "evidence_removed",
+                "lineage_references_removed", "remaining_hits",
+            )
         else:
             raise ValueError("receipt contains an unsupported target")
         if name in seen:

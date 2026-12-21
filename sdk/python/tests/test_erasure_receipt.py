@@ -80,6 +80,14 @@ def test_receipt_schema_rejects_raw_subject_and_float_counts():
         canonicalize_receipt_payload(payload)
 
 
+@pytest.mark.parametrize("invalid_value", [1.5, -1, True])
+def test_trace_lineage_reference_count_must_be_non_negative_safe_integer(invalid_value):
+    payload = _payload()
+    payload["targets"][1]["lineage_references_removed"] = invalid_value
+    with pytest.raises(ValueError, match="lineage_references_removed"):
+        canonicalize_receipt_payload(payload)
+
+
 def test_signing_key_environment_requires_explicit_32_byte_seed():
     seed = base64.b64encode(b"x" * 32).decode("ascii")
     signer = ErasureReceiptSigner.from_env({
