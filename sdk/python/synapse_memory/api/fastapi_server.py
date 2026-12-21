@@ -503,7 +503,7 @@ class SubjectErasureRequest(SynapseAPIModel):
     )
     tenant_id: Optional[str] = Field(
         None, alias="tenantId", min_length=1, max_length=128,
-        pattern=r"^[A-Za-z0-9_\\-\\.]+$",
+        pattern=r"^[A-Za-z0-9_\-\.]+$",
     )
 
 
