@@ -33,6 +33,7 @@ def test_memory_manager_persists_derived_subject_reference():
         assert status == "CREATED"
         stored = next(item for item in store.get_all_memories(tenant_id="tenant-a") if item["id"] == memory_id)
         assert stored["subject_ref"] == expected
+        assert stored["tombstone_ref"] == keyring.derive_tombstone_ref("tenant-a", "external-subject-9")
     finally:
         store.close()
 
