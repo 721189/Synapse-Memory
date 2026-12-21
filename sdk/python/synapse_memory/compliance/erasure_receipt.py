@@ -148,6 +148,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         if not isinstance(target, Mapping):
             raise ValueError("each target must be an object")
         name = target.get("target")
+        count_keys: tuple[str, ...]
         if name == "memory_store":
             _require_exact_keys(target, _MEMORY_TARGET_KEYS, "memory_store target")
             count_keys = ("attempted_count", "deleted_count", "remaining_count")
