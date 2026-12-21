@@ -388,8 +388,7 @@ class RunTraceStore:
                 lineage_removed = 0
                 for item in evidence:
                     if not isinstance(item, dict):
-                        retained.append(item)
-                        continue
+                        raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
                     if item.get("memory_id") in ids:
                         removed += 1
                         continue
