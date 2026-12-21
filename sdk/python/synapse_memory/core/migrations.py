@@ -22,7 +22,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 
 @dataclass
@@ -280,6 +280,15 @@ def _m7_memory_provenance(cur: Any) -> None:
         _add_column_if_missing(cur, "memories", column, coltype)
 
 
+def _m8_subject_reference(cur: Any) -> None:
+    """v8: Optional tenant-scoped pseudonymous data-subject reference."""
+    _add_column_if_missing(cur, "memories", "subject_ref", "VARCHAR(97)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_subject_ref "
+        "ON memories(tenant_id, subject_ref);"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -288,6 +297,7 @@ MIGRATIONS: List[Migration] = [
     Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
     Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
     Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
 ]
 
 
