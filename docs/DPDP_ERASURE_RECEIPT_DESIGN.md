@@ -1,0 +1,75 @@
+# DPDP Erasure Receipt v0 — Architecture Decision Record
+
+**Status:** Proposed for implementation on `feat/dpdp-erasure-receipt`  
+**Target package release:** `synapse-memory-engine 1.5.3`  
+**Decision scope:** Subject association, deletion boundary, verification, and receipt evidence.
+
+## 1. Product boundary
+
+Synapse Memory will provide technical deletion operations and verifiable evidence about the operations it actually performed. It is not a Consent Manager, legal-compliance certification, or substitute for an organization's legal assessment.
+
+A valid receipt proves the integrity and origin of the recorded operation. It does not independently prove that every copy in backups, external processors, logs, model weights, or infrastructure outside the configured adapters has been erased.
+
+## 2. Subject association
+
+- Keep `tenant_id` as the isolation boundary.
+- Add a nullable `subject_ref` to memory rows and an index on `(tenant_id, subject_ref)`.
+- The raw subject identifier is an opaque identifier supplied by the integrating application. It is accepted transiently at a trusted API boundary and is never stored in a memory row, receipt, or application log.
+- Derive a deterministic, tenant-scoped reference using HMAC-SHA256 with domain separation. Store a versioned representation such as `v1:<hex-digest>`.
+- Use a versioned key ring, not an unkeyed hash. A deletion request must derive candidate references for every retained key version so it can find rows written before key rotation. Operators must retain old derivation keys until references have been migrated or the associated data has been erased.
+- Do not infer a subject from `source_id`, content, email-like strings, or other memory fields.
+- Existing rows remain unclassified (`subject_ref IS NULL`). They cannot be reported as erased by a subject-scoped operation.
+
+The core storage and manager layers receive only the derived `subject_ref`; only the trusted API boundary handles the raw subject identifier. Direct SDK integrations must use the same derivation helper and protect the key ring as a secret.
+
+## 3. Deletion contract
+
+- Provide a dedicated subject-scoped deletion operation. Never reuse tenant-wide `clear_memories`.
+- Require an authenticated administrative scope and resolve the tenant from the authenticated principal. A caller-supplied tenant value must not widen access.
+- Delete only rows matching both the effective tenant and one of the derived subject references.
+- Include superseded memory rows; they are still retained personal data.
+- Execute deletion and its post-delete verification in one database transaction where the backend supports it.
+- Verify with a real count query for all candidate references. A zero count is required for a successful memory-store result.
+- Storage unavailability, partial adapter coverage, or failed verification must never be reported as successful completion.
+- SQLite WAL files, filesystem snapshots, backups, replicas, and external processors are outside the guarantees of a row-level SQL delete unless separately configured and verified.
+
+## 4. Related agent-run evidence
+
+Agent-run retrieval events can retain memory IDs in their `memory_evidence` metadata. The implementation must inspect the trace schema and define a deterministic cleanup/redaction operation for references to deleted memory IDs. It must not delete unrelated run history or claim that arbitrary historical metadata has been erased. Trace cleanup must be included in the operation result and receipt as a separate target.
+
+## 5. Receipt contract
+
+The receipt is a strict, versioned, PII-minimized data structure. It may contain:
+- receipt schema version and opaque receipt ID;
+- tenant-scoped pseudonymous subject reference and key version;
+- request and completion timestamps;
+- operation status (`COMPLETED` or `PARTIAL`);
+- per-target attempted/deleted/remaining counts and verification result;
+- controlled error codes (never raw exception strings);
+- explicit exclusions and their configured retention/processing status;
+- previous receipt hash, canonical payload digest, signing-key ID, and signature.
+
+It must not contain raw subject identifiers, names, email addresses, phone numbers, prompts, transcripts, memory content, IP addresses, or arbitrary caller-supplied payloads.
+
+Canonicalize the payload using RFC 8785 before hashing. Hash with SHA-256, chain receipts per tenant, and sign with Ed25519. Chain-head updates require tenant-scoped serialization/locking to prevent concurrent forks. Signing keys must be separate from subject-reference HMAC keys.
+
+## 6. Status semantics
+
+- `COMPLETED`: every configured in-scope target was attempted, its deletion operation succeeded, and its post-check verified zero remaining matches.
+- `PARTIAL`: any configured target failed, was unavailable, was skipped, or could not be verified; any declared exclusions remain explicit.
+- Unconfigured targets are not silently counted as successful. The receipt must identify coverage limitations.
+- A cryptographic signature authenticates the receipt; it does not establish legal sufficiency or independently attest to physical erasure.
+
+## 7. Implementation sequence
+
+1. Add subject-reference derivation and key-version handling with unit tests.
+2. Add forward-only schema migration v8 and storage support for `subject_ref` in SQLite and PostgreSQL.
+3. Thread the derived reference through every ingestion outcome (CREATE, MERGE, REJECT).
+4. Implement tenant-scoped subject deletion and real post-checks for both stores.
+5. Inspect and implement related trace-reference cleanup.
+6. Implement strict receipt schema, RFC 8785 canonicalization, Ed25519 signing, and tenant-serialized hash chaining.
+7. Implement an offline verifier and end-to-end tests.
+
+## 8. Explicit non-goals for v0
+
+No backup purging, external processor orchestration, model-weight unlearning, KMS/HSM integration, scheduled PDF evidence packs, or legal certification. These are explicit coverage exclusions unless a separately verified adapter is added.
