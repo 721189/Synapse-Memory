@@ -25,7 +25,7 @@ def _record_retrieval(traces, tenant, run_id, memory_ids):
         "run_status": RunStatus.RUNNING.value,
         "retrieval_id": "ret_test",
         "memory_evidence": [
-            {"memory_id": memory_id, "rank": index, "token_cost": 10, "packed": True}
+            {"memory_id": memory_id, "rank": index, "token_cost": 10, "packed": True, "supersedes": "mem_delete" if memory_id == "mem_keep" else None}
             for index, memory_id in enumerate(memory_ids, start=1)
         ],
     })
@@ -39,7 +39,7 @@ def test_remove_memory_evidence_preserves_other_evidence_and_run_history():
         _record_retrieval(traces, "tenant-b", "run-b", ["mem_delete"])
 
         result = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
-        assert result == {"events_updated": 1, "evidence_removed": 1}
+        assert result == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 1}
 
         with store._get_connection() as conn:
             row_a = conn.execute(
@@ -56,6 +56,7 @@ def test_remove_memory_evidence_preserves_other_evidence_and_run_history():
         metadata_a = json.loads(row_a[0])
         metadata_b = json.loads(row_b[0])
         assert [item["memory_id"] for item in metadata_a["memory_evidence"]] == ["mem_keep"]
+        assert "supersedes" not in metadata_a["memory_evidence"][0]
         assert [item["memory_id"] for item in metadata_b["memory_evidence"]] == ["mem_delete"]
         assert traces.list_runs("tenant-a")[0]["event_count"] == 2
     finally:
@@ -69,7 +70,7 @@ def test_remove_memory_evidence_is_idempotent():
         _record_retrieval(traces, "tenant-a", "run-a", ["mem_delete"])
         first = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
         second = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
-        assert first == {"events_updated": 1, "evidence_removed": 1}
-        assert second == {"events_updated": 0, "evidence_removed": 0}
+        assert first == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 0}
+        assert second == {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0}
     finally:
         store.close()
