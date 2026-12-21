@@ -10,7 +10,6 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from synapse_memory.compliance.erasure_receipt import (
-    ReceiptVerificationError,
     verify_signed_receipt,
 )
 
