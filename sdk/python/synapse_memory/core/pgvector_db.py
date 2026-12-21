@@ -917,6 +917,12 @@ class PGVectorMemoryStore:
                 conn.commit()
         except Exception as e:
             conn.rollback()
+            if tombstone_ref is not None:
+                if isinstance(e, RuntimeError) and str(e) == "subject_erased":
+                    raise
+                # Tombstone lookup/locking failures must never degrade into a
+                # successful-looking write when fail_closed is otherwise false.
+                raise RuntimeError("subject_erasure_check_unavailable") from e
             self._handle_db_error("insert_memory", e)
         finally:
             self._return_connection(conn)
