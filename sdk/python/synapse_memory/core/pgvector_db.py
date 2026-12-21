@@ -806,6 +806,15 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                subject_ref = memory.get("subject_ref")
+                if subject_ref is not None:
+                    # Transaction-scoped lock shared with SubjectErasureService.
+                    # The lock key is a canonical tuple to avoid delimiter ambiguity.
+                    lock_scope = json.dumps([tenant_id, subject_ref], separators=(",", ":"))
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject:{lock_scope}",),
+                    )
                 emb = memory.get("embedding", [])
                 if len(emb) != self.dimension:
                     raise RuntimeError(
