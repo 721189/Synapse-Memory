@@ -61,6 +61,20 @@ if _subject_ref_configured:
     except Exception as exc:
         raise RuntimeError("Invalid subject-reference key configuration.") from exc
 
+# Strict attribution is an explicit deployment boundary. Generic Synapse
+# deployments remain backward-compatible; DPDP-covered deployments reject
+# unclassified API ingestion and must have durable subject/tombstone keys.
+REQUIRE_SUBJECT_ATTRIBUTION = (
+    os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+if REQUIRE_SUBJECT_ATTRIBUTION and subject_ref_keyring is None:
+    raise RuntimeError(
+        "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+        "SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_REF_CURRENT_VERSION, "
+        "and SYNAPSE_SUBJECT_TOMBSTONE_KEY."
+    )
+
 # Receipt signing is separately configured and uses a distinct Ed25519 key.
 _signing_configured = bool(
     os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY_ID")
@@ -72,6 +86,12 @@ if _signing_configured:
         erasure_receipt_signer = ErasureReceiptSigner.from_env()
     except Exception as exc:
         raise RuntimeError("Invalid erasure receipt signing-key configuration.") from exc
+
+if REQUIRE_SUBJECT_ATTRIBUTION and erasure_receipt_signer is None:
+    raise RuntimeError(
+        "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+        "SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY."
+    )
 
 # Detect Canonical Database Storage Backend
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
@@ -855,6 +875,14 @@ def ingest_memory(
         raise HTTPException(status_code=400, detail="Content string cannot be empty.")
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if REQUIRE_SUBJECT_ATTRIBUTION and payload.subject_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "subject_id is required because subject attribution is enforced "
+                "for this deployment."
+            ),
+        )
     if not can_assign_memory_trust(principal, payload.trust_level):
         raise HTTPException(
             status_code=403,
