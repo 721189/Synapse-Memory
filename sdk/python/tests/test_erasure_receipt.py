@@ -1,0 +1,80 @@
+import base64
+import hashlib
+from datetime import datetime, timezone
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from synapse_memory.compliance.erasure_receipt import (
+    ErasureReceiptSigner,
+    ReceiptVerificationError,
+    build_receipt_payload,
+    canonicalize_receipt_payload,
+    verify_signed_receipt,
+)
+
+
+def _payload(previous=None):
+    return build_receipt_payload(
+        subject_ref="v1:" + "a" * 64,
+        status="COMPLETED",
+        memory_target={
+            "target": "memory_store", "status": "VERIFIED",
+            "attempted_count": 3, "deleted_count": 3, "remaining_count": 0,
+        },
+        trace_target={
+            "target": "agent_run_evidence", "status": "VERIFIED",
+            "attempted_events": 2, "updated_events": 1,
+            "evidence_removed": 3, "remaining_hits": 0,
+        },
+        previous_receipt_hash=previous,
+        requested_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+        completed_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+    )
+
+
+def test_sign_and_verify_receipt_with_ed25519():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload())
+    digest = verify_signed_receipt(receipt, signer._private_key.public_key())
+    assert digest == hashlib.sha256(canonicalize_receipt_payload(receipt["payload"])).hexdigest()
+    assert receipt["signature_algorithm"] == "Ed25519"
+
+
+def test_signature_verification_detects_payload_tampering():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload())
+    receipt["payload"]["status"] = "PARTIAL"
+    with pytest.raises(ReceiptVerificationError):
+        verify_signed_receipt(receipt, signer._private_key.public_key())
+
+
+def test_verifier_checks_expected_chain_link():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload(previous="b" * 64))
+    with pytest.raises(ReceiptVerificationError, match="chain link"):
+        verify_signed_receipt(
+            receipt, signer._private_key.public_key(),
+            expected_previous_hash="c" * 64,
+        )
+
+
+def test_receipt_schema_rejects_raw_subject_and_float_counts():
+    payload = _payload()
+    payload["subject_ref"] = "person@example.com"
+    with pytest.raises(ValueError, match="subject_ref"):
+        canonicalize_receipt_payload(payload)
+
+    payload = _payload()
+    payload["targets"][0]["deleted_count"] = 1.5
+    with pytest.raises(ValueError, match="safe integer"):
+        canonicalize_receipt_payload(payload)
+
+
+def test_signing_key_environment_requires_explicit_32_byte_seed():
+    seed = base64.b64encode(b"x" * 32).decode("ascii")
+    signer = ErasureReceiptSigner.from_env({
+        "SYNAPSE_ERASURE_SIGNING_KEY_ID": "key-v1",
+        "SYNAPSE_ERASURE_SIGNING_KEY": seed,
+    })
+    assert len(signer.public_key_bytes()) == 32
