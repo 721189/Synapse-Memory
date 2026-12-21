@@ -60,6 +60,14 @@ def test_verifier_checks_expected_chain_link():
         )
 
 
+def test_signature_verification_detects_signing_key_id_tampering():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload())
+    receipt["signing_key_id"] = "different-key"
+    with pytest.raises(ReceiptVerificationError):
+        verify_signed_receipt(receipt, signer._private_key.public_key())
+
+
 def test_receipt_schema_rejects_raw_subject_and_float_counts():
     payload = _payload()
     payload["subject_ref"] = "person@example.com"

@@ -52,6 +52,16 @@ class ReceiptVerificationError(ValueError):
     """Raised when a receipt is malformed or its signature is invalid."""
 
 
+def _signature_message(canonical_payload: bytes, key_id: str) -> bytes:
+    """Bind the signing-key identifier to the signed receipt envelope."""
+    return (
+        b"synapse-memory:erasure-receipt:v1\\x00"
+        + key_id.encode("ascii")
+        + b"\\x00"
+        + canonical_payload
+    )
+
+
 class ErasureReceiptSigner:
     """Hold one Ed25519 signing key; signing keys are separate from HMAC keys."""
 
@@ -94,7 +104,7 @@ class ErasureReceiptSigner:
         """Validate and sign one receipt payload."""
         canonical = canonicalize_receipt_payload(payload)
         digest = hashlib.sha256(canonical).hexdigest()
-        signature = self._private_key.sign(canonical)
+        signature = self._private_key.sign(_signature_message(canonical, self.key_id))
         return {
             "payload": dict(payload),
             "payload_sha256": digest,
@@ -297,7 +307,7 @@ def verify_signed_receipt(
         ):
             raise ReceiptVerificationError("receipt payload digest does not match")
         signature = base64.b64decode(receipt["signature"], validate=True)
-        public_key.verify(signature, canonical)
+        public_key.verify(signature, _signature_message(canonical, key_id))
     except InvalidSignature as exc:
         raise ReceiptVerificationError("receipt signature is invalid") from exc
     except (ValueError, TypeError, KeyError) as exc:

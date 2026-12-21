@@ -104,7 +104,7 @@ To verify that a receipt links to a known prior receipt, supply its payload hash
 synapse-memory-verify-erasure-receipt .\receipt-2.json --public-key .\erasure-public-key.txt --expected-previous-hash <prior-payload-sha256>
 ```
 
-The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature, and optional previous-hash link. A signature authenticates the receipt; it does not independently prove physical deletion.
+The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature (including the signing-key ID), and optional previous-hash link. A signature authenticates the receipt; it does not independently prove physical deletion.
 
 ## 6. Storage and deployment notes
 
