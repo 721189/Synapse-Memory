@@ -15,7 +15,10 @@ Configure the keyring as JSON. The first version is used for new records; all co
 ```text
 SYNAPSE_SUBJECT_REF_KEYS={"v1":"<base64-encoded-32-byte-or-longer-secret>"}
 SYNAPSE_SUBJECT_REF_CURRENT_VERSION=v1
+SYNAPSE_SUBJECT_TOMBSTONE_KEY=<base64-encoded-stable-32-byte-or-longer-secret>
 ```
+
+Generate the tombstone key independently using the same `secrets.token_bytes(32)` command. It must not be reused from the rotating subject-reference keyring. Back it up as a long-lived secret: losing or rotating it without a controlled tombstone migration would make existing erasure blocks undiscoverable. Do not rotate this key as part of ordinary subject-reference key rotation.
 
 Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable.
 
@@ -47,9 +50,9 @@ When ingesting a memory through the API, include the same stable, opaque externa
 }
 ```
 
-The API derives the tenant-scoped HMAC reference at the trusted boundary. The raw identifier is not stored in the memory row or receipt. Do not use an email address or phone number unless the integrating application deliberately chooses it as its opaque stable identifier and protects it in transit; prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
+The API derives both a versioned tenant-scoped `subject_ref` and a stable tenant-scoped `tombstone_ref` at the trusted boundary. The raw identifier and both derivation inputs are not stored in the memory row or receipt. Subject-attributed writes require both references; a subject reference without its tombstone reference is rejected. Do not use an email address or phone number unless the integrating application deliberately chooses it as its opaque stable identifier and protects it in transit; prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
 
-Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request.
+Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request. Subject-attributed writes fail closed when PostgreSQL is unavailable because an in-process fallback cache cannot verify the durable tombstone ledger.
 
 Python SDK callers can use the same association consistently:
 
@@ -99,6 +102,9 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 
 - Schema migration v8 adds nullable `subject_ref` and its tenant index.
 - Schema migration v9 adds the per-tenant receipt-chain head and append-only receipt ledger.
+- Schema migration v10 adds the stable tombstone reference to memories and a tenant-isolated, append-only `subject_erasure_tombstones` ledger.
+- A successful erasure atomically commits memory deletion, trace-evidence scrubbing, the signed receipt, and the tombstone. Later writes for the same stable tombstone reference are rejected, including after ordinary subject-reference key rotation.
+- The tombstone ledger is append-only. There is no normal restore/unblock API in v0; do not delete tombstones manually to permit re-ingestion.
 - PostgreSQL runtime roles need the updated table grants. In migrate-then-run deployments, rerun `scripts/provision_db_roles.py` after migrations so the runtime role receives the explicit receipt-head and append-only receipt privileges.
 - Memory deletion, removal of deleted memory IDs from agent-run retrieval evidence, post-checks, receipt insertion, and chain-head advancement share one database transaction.
 - v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
