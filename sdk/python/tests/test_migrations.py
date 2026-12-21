@@ -89,10 +89,10 @@ class TestMigrations(unittest.TestCase):
         conn = self._get_conn()
         try:
             versions = {r[0] for r in conn.execute("SELECT version FROM schema_migrations;").fetchall()}
+            indexes = {row[1] for row in conn.execute("PRAGMA index_list(memories)").fetchall()}
         finally:
             conn.close()
         self.assertEqual(versions, {m.version for m in MIGRATIONS})
-        indexes = {row[1] for row in conn.execute("PRAGMA index_list(memories)").fetchall()}
         self.assertIn("idx_memories_tenant_subject_ref", indexes)
 
     def test_migrations_are_idempotent(self):
