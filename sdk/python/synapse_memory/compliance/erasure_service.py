@@ -44,9 +44,10 @@ class SubjectErasureService:
         if not isinstance(tenant_id, str) or not tenant_id:
             raise ValueError("tenant_id must be a non-empty string")
         refs = self.keyring.derive_candidates(tenant_id, subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(tenant_id, subject_id)
         requested_at = datetime.now(timezone.utc)
         try:
-            receipt = self._execute_transaction(tenant_id, refs, requested_at)
+            receipt = self._execute_transaction(tenant_id, refs, tombstone_ref, requested_at)
             return {
                 "status": receipt["payload"]["status"],
                 "receipt": receipt,
@@ -266,13 +267,20 @@ class SubjectErasureService:
         }
 
     def _execute_transaction(
-        self, tenant_id: str, subject_refs: Tuple[str, ...], requested_at: datetime
+        self, tenant_id: str, subject_refs: Tuple[str, ...],
+        tombstone_ref: str, requested_at: datetime
     ) -> Dict[str, Any]:
         conn = cur = None
         try:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
             if self.is_postgres:
+                # Stable tombstone lock shared with every subject-attributed insert.
+                lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"synapse-memory:tombstone:{lock_scope}",),
+                )
                 # Use the same transaction-scoped advisory locks as insert_memory.
                 # Sorted acquisition prevents deadlocks when multiple key versions
                 # are active during HMAC key rotation.
@@ -347,6 +355,20 @@ class SubjectErasureService:
                 completed_at=completed_at,
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
+            p = self._placeholder()
+            if self.is_postgres:
+                cur.execute(
+                    "INSERT INTO subject_erasure_tombstones "
+                    "(tenant_id, tombstone_ref, erased_at, receipt_hash) "
+                    "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, tombstone_ref) DO NOTHING",
+                    (tenant_id, tombstone_ref, completed_at.isoformat(), receipt["payload_sha256"]),
+                )
+            else:
+                cur.execute(
+                    "INSERT OR IGNORE INTO subject_erasure_tombstones "
+                    "(tenant_id, tombstone_ref, erased_at, receipt_hash) VALUES (?, ?, ?, ?)",
+                    (tenant_id, tombstone_ref, completed_at.isoformat(), receipt["payload_sha256"]),
+                )
             conn.commit()
             return receipt
         except Exception as exc:
