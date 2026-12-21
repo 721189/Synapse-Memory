@@ -1254,7 +1254,7 @@ def query_memory(
     fused_context_block = "\n\n---\n\n".join(context_sections)
 
     public_packed_nodes = [
-        {key: value for key, value in node.items() if key != "subject_ref"}
+        {key: value for key, value in node.items() if key not in {"subject_ref", "tombstone_ref"}}
         for node in packed_nodes
     ]
 
