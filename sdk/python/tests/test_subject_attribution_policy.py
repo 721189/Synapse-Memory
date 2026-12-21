@@ -105,3 +105,29 @@ def test_strict_mode_rejects_unattributed_postgres_store_write_before_fallback(m
     store = object.__new__(PGVectorMemoryStore)
     with pytest.raises(ValueError, match="subject_ref and tombstone_ref are required"):
         store.insert_memory(_unattributed_memory())
+
+
+def test_sqlite_store_rejects_unversioned_subject_reference_with_valid_tombstone():
+    from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+
+    store = SQLiteMemoryStore(":memory:")
+    memory = _unattributed_memory()
+    memory["subject_ref"] = "raw-user-id"
+    memory["tombstone_ref"] = "t1:" + ("b" * 64)
+    try:
+        with pytest.raises(ValueError, match="subject_ref must be a versioned HMAC reference"):
+            store.insert_memory(memory)
+        assert store.count_memories("tenant-test") == 0
+    finally:
+        store.close()
+
+
+def test_postgres_store_rejects_unversioned_subject_reference_before_fallback():
+    from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+
+    store = object.__new__(PGVectorMemoryStore)
+    memory = _unattributed_memory()
+    memory["subject_ref"] = "raw-user-id"
+    memory["tombstone_ref"] = "t1:" + ("b" * 64)
+    with pytest.raises(ValueError, match="subject_ref must be a versioned HMAC reference"):
+        store.insert_memory(memory)
