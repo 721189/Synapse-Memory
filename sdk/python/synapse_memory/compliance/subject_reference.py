@@ -32,7 +32,12 @@ class SubjectReferenceKeyring:
     reference for every retained version.
     """
 
-    def __init__(self, keys: Mapping[str, bytes], current_version: str) -> None:
+    def __init__(
+        self,
+        keys: Mapping[str, bytes],
+        current_version: str,
+        tombstone_key: Optional[bytes] = None,
+    ) -> None:
         if not isinstance(keys, Mapping) or not keys:
             raise ValueError("at least one subject-reference key is required")
         if not isinstance(current_version, str) or not _VERSION_RE.fullmatch(current_version):
@@ -46,8 +51,15 @@ class SubjectReferenceKeyring:
             normalized[version] = bytes(key)
         if current_version not in normalized:
             raise ValueError("current_version is not present in the configured keyring")
+        if tombstone_key is not None and (
+            not isinstance(tombstone_key, bytes) or len(tombstone_key) < 32
+        ):
+            raise ValueError("tombstone_key must contain at least 32 bytes")
         self._keys = normalized
         self.current_version = current_version
+        # This key is deliberately independent of the rotating subject-ref
+        # keyring. It must remain stable for the lifetime of erasure blocks.
+        self._tombstone_key = bytes(tombstone_key) if tombstone_key is not None else None
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "SubjectReferenceKeyring":
@@ -56,6 +68,10 @@ class SubjectReferenceKeyring:
         Required variables:
           SYNAPSE_SUBJECT_REF_KEYS='{"v1":"<base64-encoded-secret>"}'
           SYNAPSE_SUBJECT_REF_CURRENT_VERSION='v1'
+          SYNAPSE_SUBJECT_TOMBSTONE_KEY='<base64-encoded-stable-secret>'
+
+        The tombstone key is independent of the rotating subject-ref keys and
+        must be backed up and retained for as long as erasure blocks are active.
 
         There is deliberately no generated or development fallback: using an
         ephemeral key would make later deletion lookups impossible.
@@ -67,7 +83,13 @@ class SubjectReferenceKeyring:
             raise SubjectReferenceConfigurationError(
                 "SYNAPSE_SUBJECT_REF_KEYS and SYNAPSE_SUBJECT_REF_CURRENT_VERSION are required"
             )
+        raw_tombstone_key = env.get("SYNAPSE_SUBJECT_TOMBSTONE_KEY", "")
+        if not raw_tombstone_key:
+            raise SubjectReferenceConfigurationError(
+                "SYNAPSE_SUBJECT_TOMBSTONE_KEY is required for durable erasure protection"
+            )
         try:
+            tombstone_key = base64.b64decode(raw_tombstone_key, validate=True)
             encoded = json.loads(raw_keys)
             if not isinstance(encoded, dict) or not encoded:
                 raise ValueError("key map must be a non-empty JSON object")
@@ -78,7 +100,7 @@ class SubjectReferenceKeyring:
             }
             if len(decoded) != len(encoded):
                 raise ValueError("every key value must be a base64 string")
-            return cls(decoded, current)
+            return cls(decoded, current, tombstone_key=tombstone_key)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             raise SubjectReferenceConfigurationError(
                 "SYNAPSE_SUBJECT_REF_KEYS must be a JSON object of base64-encoded secrets; "
@@ -126,6 +148,34 @@ class SubjectReferenceKeyring:
         return tuple(
             self._derive(tenant_id, subject_id, version)
             for version in self.key_versions
+        )
+
+    def derive_tombstone_ref(self, tenant_id: str, subject_id: str) -> str:
+        """Derive a stable tenant-bound erasure-block reference.
+
+        Unlike ``subject_ref``, this reference never changes during ordinary
+        subject-reference key rotation. Its dedicated key must be retained.
+        """
+        if self._tombstone_key is None:
+            raise SubjectReferenceConfigurationError(
+                "a stable tombstone key is required for durable erasure protection"
+            )
+        tenant = self._encode_component(tenant_id, "tenant_id", 128)
+        subject = self._encode_component(subject_id, "subject_id", 1024)
+        message = (
+            b"synapse-memory:subject-erasure-tombstone\\x00"
+            + struct.pack("!I", len(tenant)) + tenant
+            + struct.pack("!I", len(subject)) + subject
+        )
+        return "t1:" + hmac.new(
+            self._tombstone_key, message, hashlib.sha256
+        ).hexdigest()
+
+    @staticmethod
+    def is_tombstone_reference(value: object) -> bool:
+        return bool(
+            isinstance(value, str)
+            and re.fullmatch(r"t1:[a-f0-9]{64}", value)
         )
 
     @staticmethod
