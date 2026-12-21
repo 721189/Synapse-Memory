@@ -64,7 +64,7 @@ class TestMigrations(unittest.TestCase):
         self.assertTrue({
             "source_type", "source_id", "observed_at", "valid_from", "valid_until",
             "trust_level", "supersession_reason", "retracted_at", "retraction_reason",
-            "subject_ref",
+            "subject_ref", "tombstone_ref",
         } <= cols)
         conn = self._get_conn()
         try:
@@ -77,6 +77,7 @@ class TestMigrations(unittest.TestCase):
             self.assertIn("agent_run_events", tables)
             self.assertIn("erasure_receipt_heads", tables)
             self.assertIn("erasure_receipts", tables)
+            self.assertIn("subject_erasure_tombstones", tables)
             run_columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_runs)").fetchall()}
             event_columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_run_events)").fetchall()}
             self.assertTrue({"tenant_id", "run_id", "schema_version", "status", "event_count"} <= run_columns)
@@ -97,8 +98,11 @@ class TestMigrations(unittest.TestCase):
             conn.close()
         self.assertEqual(versions, {m.version for m in MIGRATIONS})
         self.assertIn("idx_memories_tenant_subject_ref", indexes)
+        self.assertIn("idx_memories_tenant_tombstone_ref", indexes)
         self.assertIn("trg_erasure_receipts_no_update", triggers)
         self.assertIn("trg_erasure_receipts_no_delete", triggers)
+        self.assertIn("trg_subject_erasure_tombstones_no_update", triggers)
+        self.assertIn("trg_subject_erasure_tombstones_no_delete", triggers)
 
     def test_migrations_are_idempotent(self):
         first = run_migrations(self._get_conn, is_postgres=False)
@@ -108,7 +112,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 9)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 10)
 
 
 if __name__ == "__main__":
