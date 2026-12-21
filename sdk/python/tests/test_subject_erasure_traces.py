@@ -39,7 +39,7 @@ def test_remove_memory_evidence_preserves_other_evidence_and_run_history():
         _record_retrieval(traces, "tenant-b", "run-b", ["mem_delete"])
 
         result = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
-        assert result == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 1}
+        assert result == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 1, "remaining_hits": 0}
 
         with store._get_connection() as conn:
             row_a = conn.execute(
@@ -70,7 +70,7 @@ def test_remove_memory_evidence_is_idempotent():
         _record_retrieval(traces, "tenant-a", "run-a", ["mem_delete"])
         first = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
         second = traces.remove_memory_evidence("tenant-a", ["mem_delete"])
-        assert first == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 0}
-        assert second == {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0}
+        assert first == {"events_updated": 1, "evidence_removed": 1, "lineage_references_removed": 0, "remaining_hits": 0}
+        assert second == {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0, "remaining_hits": 0}
     finally:
         store.close()
