@@ -186,6 +186,7 @@ class SynapseClient:
         valid_from: Optional[float] = None,
         valid_until: Optional[float] = None,
         trust_level: str = "unverified",
+        subject_id: Optional[str] = None,
     ) -> CreateResult:
         """Create a memory with optional source and temporal provenance metadata."""
         payload: Dict[str, Any] = {
@@ -195,6 +196,16 @@ class SynapseClient:
             "source_type": source_type,
             "trust_level": trust_level,
         }
+        if subject_id is not None:
+            if not isinstance(subject_id, str) or not subject_id:
+                raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+            try:
+                subject_bytes = subject_id.encode("utf-8", errors="strict")
+            except UnicodeEncodeError as exc:
+                raise ValueError("subject_id must be valid UTF-8 text") from exc
+            if len(subject_bytes) > 1024:
+                raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+            payload["subject_id"] = subject_id
         for key, value in (
             ("source_id", source_id),
             ("observed_at", observed_at),
@@ -250,6 +261,25 @@ class SynapseClient:
 
     def list_memories(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
         return self._request("GET", f"/api/memories/list?limit={limit}&offset={offset}")
+
+    def erase_subject(self, subject_id: str) -> Dict[str, Any]:
+        """Request subject-scoped deletion and return its signed receipt.
+
+        The server must have subject-reference and Ed25519 signing keys
+        configured. This operation is not automatically retried because each
+        request appends a distinct receipt to the tenant hash chain.
+        """
+        if not isinstance(subject_id, str) or not subject_id:
+            raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+        try:
+            subject_bytes = subject_id.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as exc:
+            raise ValueError("subject_id must be valid UTF-8 text") from exc
+        if len(subject_bytes) > 1024:
+            raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+        return self._request(
+            "POST", "/api/memories/erase-subject", {"subject_id": subject_id},
+        )
 
     def delete_memory(self, memory_id: str) -> Dict[str, Any]:
         return self._request("DELETE", f"/api/memories/{memory_id}")
