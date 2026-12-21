@@ -888,6 +888,20 @@ def ingest_memory(
             subject_ref=subject_ref,
             tombstone_ref=tombstone_ref,
         )
+    except RuntimeError as exc:
+        with _metrics_lock:
+            _ingest_errors += 1
+        if str(exc) == "subject_erased":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This subject has an active erasure block; ingestion is not permitted.",
+            ) from exc
+        if str(exc) == "subject_erasure_check_unavailable":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The durable subject-erasure check is unavailable; ingestion was rejected.",
+            ) from exc
+        raise
     except Exception:
         with _metrics_lock:
             _ingest_errors += 1
