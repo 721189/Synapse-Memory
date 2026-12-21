@@ -281,15 +281,6 @@ class SubjectErasureService:
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                     (f"synapse-memory:tombstone:{lock_scope}",),
                 )
-                # Use the same transaction-scoped advisory locks as insert_memory.
-                # Sorted acquisition prevents deadlocks when multiple key versions
-                # are active during HMAC key rotation.
-                for subject_ref in sorted(subject_refs):
-                    lock_scope = json.dumps([tenant_id, subject_ref], separators=(",", ":"))
-                    cur.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                        (f"synapse-memory:subject:{lock_scope}",),
-                    )
                 # TraceStore write sessions acquire this same tenant-scoped
                 # lock before inserting events. Hold it through scrub + post-check.
                 cur.execute(
