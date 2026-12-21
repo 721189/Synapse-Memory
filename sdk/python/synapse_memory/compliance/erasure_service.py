@@ -101,7 +101,7 @@ class SubjectErasureService:
             cur.execute(
                 "INSERT INTO erasure_receipt_heads (tenant_id, last_receipt_hash, updated_at) "
                 "VALUES (%s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
-                (tenant_id, "0" * 64, now),
+                (tenant_id, None, now),
             )
             cur.execute(
                 "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = %s FOR UPDATE",
@@ -121,7 +121,7 @@ class SubjectErasureService:
         if row is None:
             raise ErasureOperationError("storage_unavailable")
         previous = row[0] if not hasattr(row, "keys") else row["last_receipt_hash"]
-        return None if previous == "0" * 64 else str(previous)
+        return str(previous) if previous is not None else None
 
     def _append_receipt(self, cur: Any, tenant_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         p = self._placeholder()
