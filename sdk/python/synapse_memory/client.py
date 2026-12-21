@@ -214,11 +214,16 @@ class SynapseClient:
         as_of: Optional[float] = None,
         run_id: Optional[str] = None,
         protected_constraints: Optional[List[Dict[str, str]]] = None,
+        subject_id: Optional[str] = None,
     ) -> QueryResult:
         """Retrieve context, reserving budget for mandatory caller-supplied constraints."""
         payload: Dict[str, Any] = {"prompt": query, "maxTokens": max_tokens}
         if protected_constraints is not None:
             payload["protected_constraints"] = protected_constraints
+        if subject_id is not None:
+            if not isinstance(subject_id, str) or not subject_id or len(subject_id.encode("utf-8")) > 1024:
+                raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+            payload["subject_id"] = subject_id
         if as_of is not None:
             payload["asOf"] = as_of
         if run_id is not None:
