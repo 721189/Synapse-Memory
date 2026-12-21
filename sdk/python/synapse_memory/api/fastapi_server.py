@@ -537,6 +537,7 @@ class QueryRequest(SynapseAPIModel):
     max_token_budget: int = Field(1500, ge=50, le=8000, description="Max token window allowed for context packing", alias="maxTokens")
     category: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$", description="Optional category filter")
     tenant_id: Optional[str] = Field(None, alias="tenantId", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$", description="Target tenant ID")
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier for retrieval isolation")
     as_of: Optional[float] = Field(None, ge=0, allow_inf_nan=False, alias="asOf", description="Evaluate temporal validity at this Unix timestamp")
     run_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$", description="Optionally attach this retrieval to an active tenant-scoped agent run")
     protected_constraints: List[ProtectedConstraint] = Field(
@@ -964,6 +965,17 @@ def query_memory(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    subject_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level retrieval is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+    # API retrieval never mixes subject-associated rows. Without a subject_id,
+    # only unclassified legacy/shared rows are eligible.
+    subject_scoped = True
     retrieval_id: Optional[str] = None
     if payload.run_id and "agent-runs:write" not in principal.scopes:
         raise HTTPException(
@@ -1029,6 +1041,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
     if not candidates:
@@ -1039,6 +1053,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
         lexical_candidates = store.lexical_search(
             query=query_text,
@@ -1046,6 +1062,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
         candidate_map = {m["id"]: m for m in dense_candidates}
@@ -1059,6 +1077,7 @@ def query_memory(
         candidate_docs = [
             memory for memory in candidate_docs
             if is_retrieval_eligible(memory, retrieval_as_of)
+            and memory.get("subject_ref") == subject_ref
         ]
 
         # Empty candidate sets still pass through packing and trace correlation.
