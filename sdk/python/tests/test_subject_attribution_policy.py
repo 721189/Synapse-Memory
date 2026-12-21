@@ -69,3 +69,39 @@ def test_manager_inherits_strict_policy_from_environment(monkeypatch):
     monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "true")
     manager = MemoryManager(store=None, embedder=None)
     assert manager.require_subject_attribution is True
+
+
+
+def _unattributed_memory():
+    return {
+        "id": "mem_unattributed",
+        "tenant_id": "tenant-test",
+        "content": "synthetic test memory",
+        "category": "fact",
+        "confidence": 0.9,
+        "created_at": 1.0,
+        "token_cost": 4,
+        "embedding": [0.1, 0.2],
+    }
+
+
+def test_strict_mode_rejects_unattributed_direct_sqlite_store_write(monkeypatch):
+    from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "true")
+    store = SQLiteMemoryStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="subject_ref and tombstone_ref are required"):
+            store.insert_memory(_unattributed_memory())
+        assert store.count_memories("tenant-test") == 0
+    finally:
+        store.close()
+
+
+def test_strict_mode_rejects_unattributed_postgres_store_write_before_fallback(monkeypatch):
+    from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "true")
+    store = object.__new__(PGVectorMemoryStore)
+    with pytest.raises(ValueError, match="subject_ref and tombstone_ref are required"):
+        store.insert_memory(_unattributed_memory())
