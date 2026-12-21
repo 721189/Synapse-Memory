@@ -421,6 +421,47 @@ class SQLiteMemoryStore:
             conn.commit()
             return changed
 
+
+    def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
+        """Delete all rows for one subject within one tenant and verify the result.
+
+        Returns internal memory IDs for dependent trace-evidence cleanup. The
+        caller must not expose those IDs in a receipt or public response.
+        """
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        if not isinstance(tenant_id, str) or not tenant_id:
+            raise ValueError("tenant_id must be a non-empty string")
+        refs = tuple(dict.fromkeys(subject_refs or []))
+        if not refs or any(not SubjectReferenceKeyring.is_reference(ref) for ref in refs):
+            raise ValueError("subject_refs must contain valid versioned HMAC references")
+        placeholders = ", ".join("?" for _ in refs)
+        with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT id FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            memory_ids = [str(row[0]) for row in cursor.fetchall()]
+            cursor.execute(
+                f"DELETE FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            deleted_count = max(0, int(cursor.rowcount))
+            cursor.execute(
+                f"SELECT COUNT(*) FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            post_check_hits = int(cursor.fetchone()[0])
+            if post_check_hits != 0 or deleted_count != len(memory_ids):
+                raise RuntimeError("Subject deletion post-check failed.")
+            return {
+                "deleted_count": deleted_count,
+                "post_check_hits": post_check_hits,
+                "memory_ids": memory_ids,
+            }
+
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
         with self._get_connection() as conn:
             cursor = conn.cursor()
