@@ -147,7 +147,7 @@ class TestProvisioningContract(unittest.TestCase):
             runtime_exists=True, admin_exists=True,
             has_memories_table=True, current_owner=ADMIN,
             auth_tables=("erasure_receipt_heads",),
-            append_only_tables=("erasure_receipts",),
+            append_only_tables=("erasure_receipts", "subject_erasure_tombstones"),
         )
         statements = [sql for _label, sql, _params in plan]
         self.assertIn(
@@ -160,6 +160,10 @@ class TestProvisioningContract(unittest.TestCase):
         )
         self.assertIn(
             'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.erasure_receipts FROM "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.subject_erasure_tombstones TO "synapse_app"',
             statements,
         )
 
@@ -273,6 +277,9 @@ class TestVerificationLogic(unittest.TestCase):
     def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
         receipt_privs = {
             "erasure_receipts": {
+                "SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": False,
+            },
+            "subject_erasure_tombstones": {
                 "SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": False,
                 "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
             }
