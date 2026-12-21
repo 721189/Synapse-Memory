@@ -22,7 +22,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 
 @dataclass
@@ -414,6 +414,106 @@ def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
     )
 
 
+
+def _m10_subject_erasure_tombstones_sqlite(cur: Any) -> None:
+    """v10: Stable subject erasure blocks, independent of rotating subject refs."""
+    _add_column_if_missing(cur, "memories", "tombstone_ref", "VARCHAR(67)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_tombstone_ref "
+        "ON memories(tenant_id, tombstone_ref);"
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subject_erasure_tombstones (
+            tenant_id TEXT NOT NULL,
+            tombstone_ref VARCHAR(67) NOT NULL,
+            erased_at TEXT NOT NULL,
+            receipt_hash VARCHAR(64) NOT NULL,
+            PRIMARY KEY (tenant_id, tombstone_ref)
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_subject_erasure_tombstones_no_update
+        BEFORE UPDATE ON subject_erasure_tombstones
+        BEGIN
+            SELECT RAISE(ABORT, 'subject erasure tombstones are append-only');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_subject_erasure_tombstones_no_delete
+        BEFORE DELETE ON subject_erasure_tombstones
+        BEGIN
+            SELECT RAISE(ABORT, 'subject erasure tombstones are append-only');
+        END;
+        """
+    )
+
+
+def _m10_subject_erasure_tombstones_postgres(cur: Any) -> None:
+    """v10: Tenant-isolated, append-only subject erasure blocks."""
+    _add_column_if_missing(cur, "memories", "tombstone_ref", "VARCHAR(67)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_tombstone_ref "
+        "ON memories(tenant_id, tombstone_ref);"
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subject_erasure_tombstones (
+            tenant_id VARCHAR(128) NOT NULL,
+            tombstone_ref VARCHAR(67) NOT NULL,
+            erased_at TEXT NOT NULL,
+            receipt_hash VARCHAR(64) NOT NULL,
+            PRIMARY KEY (tenant_id, tombstone_ref)
+        );
+        """
+    )
+    cur.execute("ALTER TABLE subject_erasure_tombstones ENABLE ROW LEVEL SECURITY;")
+    cur.execute("ALTER TABLE subject_erasure_tombstones FORCE ROW LEVEL SECURITY;")
+    cur.execute("DROP POLICY IF EXISTS subject_erasure_tombstones_tenant_policy ON subject_erasure_tombstones;")
+    cur.execute(
+        """
+        CREATE POLICY subject_erasure_tombstones_tenant_policy
+        ON subject_erasure_tombstones FOR ALL
+        USING (
+            tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+            AND tenant_id IS NOT NULL
+        )
+        WITH CHECK (
+            tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+            AND tenant_id IS NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION prevent_subject_erasure_tombstone_mutation()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $
+        BEGIN
+            RAISE EXCEPTION 'subject erasure tombstones are append-only';
+        END;
+        $;
+        """
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_subject_erasure_tombstones_no_update ON subject_erasure_tombstones;")
+    cur.execute(
+        "CREATE TRIGGER trg_subject_erasure_tombstones_no_update "
+        "BEFORE UPDATE ON subject_erasure_tombstones FOR EACH ROW "
+        "EXECUTE FUNCTION prevent_subject_erasure_tombstone_mutation();"
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_subject_erasure_tombstones_no_delete ON subject_erasure_tombstones;")
+    cur.execute(
+        "CREATE TRIGGER trg_subject_erasure_tombstones_no_delete "
+        "BEFORE DELETE ON subject_erasure_tombstones FOR EACH ROW "
+        "EXECUTE FUNCTION prevent_subject_erasure_tombstone_mutation();"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -424,6 +524,7 @@ MIGRATIONS: List[Migration] = [
     Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
     Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
     Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
 ]
 
 
