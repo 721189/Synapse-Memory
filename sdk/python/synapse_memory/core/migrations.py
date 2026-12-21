@@ -414,7 +414,6 @@ def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
     )
 
 
-
 def _m10_subject_erasure_tombstones_sqlite(cur: Any) -> None:
     """v10: Stable subject erasure blocks, independent of rotating subject refs."""
     _add_column_if_missing(cur, "memories", "tombstone_ref", "VARCHAR(67)")
