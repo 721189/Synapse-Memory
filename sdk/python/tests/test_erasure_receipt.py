@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -78,3 +79,17 @@ def test_signing_key_environment_requires_explicit_32_byte_seed():
         "SYNAPSE_ERASURE_SIGNING_KEY": seed,
     })
     assert len(signer.public_key_bytes()) == 32
+
+
+def test_offline_cli_verifies_saved_receipt_and_public_key(tmp_path):
+    from synapse_memory.compliance.cli import main
+
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt_path = tmp_path / "receipt.json"
+    public_key_path = tmp_path / "public-key.txt"
+    receipt_path.write_text(json.dumps(signer.sign(_payload())), encoding="utf-8")
+    public_key_path.write_text(
+        base64.b64encode(signer.public_key_bytes()).decode("ascii"),
+        encoding="ascii",
+    )
+    assert main([str(receipt_path), "--public-key", str(public_key_path)]) == 0
