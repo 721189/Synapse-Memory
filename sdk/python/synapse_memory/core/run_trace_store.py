@@ -349,15 +349,15 @@ class RunTraceStore:
         """Remove deleted memory IDs from retrieval evidence without deleting run history.
 
         Every event row for the tenant is locked/read in one write transaction.
-        Only evidence entries matching the supplied IDs are removed; run/event
-        lifecycle metadata and evidence for other memories remain unchanged.
+        Matching memory evidence entries and lineage references are scrubbed;
+        run/event lifecycle metadata and unrelated evidence remain unchanged.
         """
         tenant = self._validate_tenant(tenant_id)
         ids = set()
         for memory_id in memory_ids:
             ids.add(self._validate_id(memory_id, "memory_id"))
         if not ids:
-            return {"events_updated": 0, "evidence_removed": 0}
+            return {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0}
 
         p = self._placeholder()
         events_updated = 0
