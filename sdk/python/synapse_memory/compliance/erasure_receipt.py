@@ -1,0 +1,277 @@
+"""Strict, PII-minimized Ed25519 erasure receipt signing and verification.
+
+The receipt schema intentionally uses only fixed ASCII object keys, strings,
+booleans/null, arrays, and safe-range integers. Its canonical JSON encoding is
+therefore the RFC 8785 profile for this constrained schema; floating-point
+values and arbitrary extension fields are rejected.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Mapping, Optional, Tuple
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+_SIGNING_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_PAYLOAD_KEYS = {
+    "schema_version", "receipt_id", "subject_ref", "requested_at",
+    "completed_at", "status", "targets", "exclusions",
+    "previous_receipt_hash",
+}
+_MEMORY_TARGET_KEYS = {
+    "target", "status", "attempted_count", "deleted_count", "remaining_count",
+}
+_TRACE_TARGET_KEYS = {
+    "target", "status", "attempted_events", "updated_events",
+    "evidence_removed", "remaining_hits",
+}
+_ALLOWED_EXCLUSIONS = {
+    "backups", "external_processors", "replicas", "model_weights",
+    "application_logs", "infrastructure_snapshots",
+}
+
+
+class ReceiptVerificationError(ValueError):
+    """Raised when a receipt is malformed or its signature is invalid."""
+
+
+class ErasureReceiptSigner:
+    """Hold one Ed25519 signing key; signing keys are separate from HMAC keys."""
+
+    def __init__(self, key_id: str, private_key: Ed25519PrivateKey) -> None:
+        if not isinstance(key_id, str) or not _SIGNING_KEY_ID_RE.fullmatch(key_id):
+            raise ValueError("signing key ID must be a safe 1-128 character identifier")
+        if not isinstance(private_key, Ed25519PrivateKey):
+            raise TypeError("private_key must be an Ed25519PrivateKey")
+        self.key_id = key_id
+        self._private_key = private_key
+
+    @classmethod
+    def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "ErasureReceiptSigner":
+        """Load a base64-encoded 32-byte Ed25519 private seed from explicit config."""
+        env = os.environ if environ is None else environ
+        key_id = env.get("SYNAPSE_ERASURE_SIGNING_KEY_ID", "")
+        encoded = env.get("SYNAPSE_ERASURE_SIGNING_KEY", "")
+        if not key_id or not encoded:
+            raise RuntimeError(
+                "SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY are required"
+            )
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            private_key = Ed25519PrivateKey.from_private_bytes(raw)
+            return cls(key_id, private_key)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError(
+                "SYNAPSE_ERASURE_SIGNING_KEY must be base64 for a 32-byte Ed25519 private seed"
+            ) from exc
+
+    def public_key_bytes(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+
+        return self._private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+    def sign(self, payload: Mapping[str, Any]) -> dict:
+        """Validate and sign one receipt payload."""
+        canonical = canonicalize_receipt_payload(payload)
+        digest = hashlib.sha256(canonical).hexdigest()
+        signature = self._private_key.sign(canonical)
+        return {
+            "payload": dict(payload),
+            "payload_sha256": digest,
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": self.key_id,
+            "signature": base64.b64encode(signature).decode("ascii"),
+        }
+
+
+def _require_exact_keys(value: Mapping[str, Any], expected: set, name: str) -> None:
+    if not isinstance(value, Mapping) or set(value.keys()) != expected:
+        raise ValueError(f"{name} has missing or unsupported fields")
+
+
+def _validate_timestamp(value: Any, field: str) -> None:
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError(f"{field} must be an ISO-8601 UTC timestamp ending in Z")
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid ISO-8601 UTC timestamp") from exc
+    if parsed.utcoffset() is None:
+        raise ValueError(f"{field} must include a UTC offset")
+
+
+def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
+    """Validate the complete fixed receipt schema before canonicalization."""
+    _require_exact_keys(payload, _PAYLOAD_KEYS, "receipt payload")
+    if payload["schema_version"] != 1 or isinstance(payload["schema_version"], bool):
+        raise ValueError("unsupported receipt schema_version")
+    receipt_id = payload["receipt_id"]
+    if not isinstance(receipt_id, str) or not re.fullmatch(r"ers_[a-f0-9]{32}", receipt_id):
+        raise ValueError("receipt_id must be a generated erasure receipt identifier")
+    if not SubjectReferenceKeyring.is_reference(payload["subject_ref"]):
+        raise ValueError("subject_ref must be a versioned HMAC reference")
+    _validate_timestamp(payload["requested_at"], "requested_at")
+    _validate_timestamp(payload["completed_at"], "completed_at")
+    if payload["status"] not in {"COMPLETED", "PARTIAL"}:
+        raise ValueError("status must be COMPLETED or PARTIAL")
+    previous = payload["previous_receipt_hash"]
+    if previous is not None and (
+        not isinstance(previous, str) or not _SHA256_RE.fullmatch(previous)
+    ):
+        raise ValueError("previous_receipt_hash must be null or a SHA-256 digest")
+
+    targets = payload["targets"]
+    if not isinstance(targets, list) or len(targets) != 2:
+        raise ValueError("targets must contain memory_store and agent_run_evidence")
+    seen = set()
+    for target in targets:
+        if not isinstance(target, Mapping):
+            raise ValueError("each target must be an object")
+        name = target.get("target")
+        if name == "memory_store":
+            _require_exact_keys(target, _MEMORY_TARGET_KEYS, "memory_store target")
+            count_keys = ("attempted_count", "deleted_count", "remaining_count")
+        elif name == "agent_run_evidence":
+            _require_exact_keys(target, _TRACE_TARGET_KEYS, "agent_run_evidence target")
+            count_keys = ("attempted_events", "updated_events", "evidence_removed", "remaining_hits")
+        else:
+            raise ValueError("receipt contains an unsupported target")
+        if name in seen:
+            raise ValueError("receipt target names must be unique")
+        seen.add(name)
+        if target["status"] not in {"VERIFIED", "FAILED", "UNAVAILABLE"}:
+            raise ValueError("target status is invalid")
+        for key in count_keys:
+            value = target[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 9007199254740991:
+                raise ValueError(f"{key} must be a non-negative safe integer")
+    if seen != {"memory_store", "agent_run_evidence"}:
+        raise ValueError("receipt must include both required targets")
+
+    exclusions = payload["exclusions"]
+    if (
+        not isinstance(exclusions, list)
+        or any(not isinstance(item, str) or item not in _ALLOWED_EXCLUSIONS for item in exclusions)
+        or len(set(exclusions)) != len(exclusions)
+    ):
+        raise ValueError("exclusions must be unique controlled coverage labels")
+
+
+def canonicalize_receipt_payload(payload: Mapping[str, Any]) -> bytes:
+    """Return canonical UTF-8 JSON bytes for the constrained receipt schema."""
+    validate_receipt_payload(payload)
+    try:
+        encoded = json.dumps(
+            dict(payload),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return encoded.encode("utf-8", errors="strict")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError("receipt payload is not in the supported canonical JSON profile") from exc
+
+
+def build_receipt_payload(
+    *,
+    subject_ref: str,
+    status: str,
+    memory_target: Mapping[str, Any],
+    trace_target: Mapping[str, Any],
+    previous_receipt_hash: Optional[str],
+    requested_at: Optional[datetime] = None,
+    completed_at: Optional[datetime] = None,
+    exclusions: Tuple[str, ...] = (
+        "backups", "external_processors", "replicas", "model_weights",
+        "application_logs", "infrastructure_snapshots",
+    ),
+) -> dict:
+    """Build a strict receipt payload from verified operation results."""
+    now = datetime.now(timezone.utc)
+    requested = requested_at or now
+    completed = completed_at or now
+
+    def timestamp(value: datetime) -> str:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("receipt timestamps must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+    payload = {
+        "schema_version": 1,
+        "receipt_id": "ers_" + uuid.uuid4().hex,
+        "subject_ref": subject_ref,
+        "requested_at": timestamp(requested),
+        "completed_at": timestamp(completed),
+        "status": status,
+        "targets": [dict(memory_target), dict(trace_target)],
+        "exclusions": list(exclusions),
+        "previous_receipt_hash": previous_receipt_hash,
+    }
+    validate_receipt_payload(payload)
+    return payload
+
+
+def verify_signed_receipt(
+    receipt: Mapping[str, Any],
+    public_key: Ed25519PublicKey,
+    *,
+    expected_previous_hash: Optional[str] = None,
+) -> str:
+    """Verify schema, payload digest, Ed25519 signature, and optional chain link.
+
+    Returns the verified payload SHA-256 digest (the receipt's chain hash).
+    """
+    envelope_keys = {
+        "payload", "payload_sha256", "signature_algorithm",
+        "signing_key_id", "signature",
+    }
+    _require_exact_keys(receipt, envelope_keys, "receipt envelope")
+    if receipt["signature_algorithm"] != "Ed25519":
+        raise ReceiptVerificationError("unsupported receipt signature algorithm")
+    key_id = receipt["signing_key_id"]
+    if not isinstance(key_id, str) or not _SIGNING_KEY_ID_RE.fullmatch(key_id):
+        raise ReceiptVerificationError("invalid signing key ID")
+    try:
+        canonical = canonicalize_receipt_payload(receipt["payload"])
+        digest = hashlib.sha256(canonical).hexdigest()
+        if not isinstance(receipt["payload_sha256"], str) or not hmac_compare(
+            digest, receipt["payload_sha256"]
+        ):
+            raise ReceiptVerificationError("receipt payload digest does not match")
+        signature = base64.b64decode(receipt["signature"], validate=True)
+        public_key.verify(signature, canonical)
+    except InvalidSignature as exc:
+        raise ReceiptVerificationError("receipt signature is invalid") from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        if isinstance(exc, ReceiptVerificationError):
+            raise
+        raise ReceiptVerificationError("receipt is malformed") from exc
+
+    previous = receipt["payload"]["previous_receipt_hash"]
+    if expected_previous_hash is not None and previous != expected_previous_hash:
+        raise ReceiptVerificationError("receipt chain link does not match the expected previous hash")
+    return digest
+
+
+def hmac_compare(left: str, right: str) -> bool:
+    """Constant-time compare for fixed-length hexadecimal digests."""
+    import hmac
+
+    return hmac.compare_digest(left, right)
