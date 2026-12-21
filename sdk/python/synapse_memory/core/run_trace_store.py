@@ -344,6 +344,68 @@ class RunTraceStore:
             raise ValueError("retrieval metadata exceeds the 64 KiB limit")
         return metadata
 
+
+    def remove_memory_evidence(self, tenant_id: str, memory_ids: List[str]) -> Dict[str, int]:
+        """Remove deleted memory IDs from retrieval evidence without deleting run history.
+
+        Every event row for the tenant is locked/read in one write transaction.
+        Only evidence entries matching the supplied IDs are removed; run/event
+        lifecycle metadata and evidence for other memories remain unchanged.
+        """
+        tenant = self._validate_tenant(tenant_id)
+        ids = set()
+        for memory_id in memory_ids:
+            ids.add(self._validate_id(memory_id, "memory_id"))
+        if not ids:
+            return {"events_updated": 0, "evidence_removed": 0}
+
+        p = self._placeholder()
+        events_updated = 0
+        evidence_removed = 0
+        with self._session(tenant, write=True) as (_conn, cur):
+            cur.execute(
+                f"SELECT run_id, sequence_number, metadata_json "
+                f"FROM agent_run_events WHERE tenant_id = {p} "
+                f"ORDER BY run_id, sequence_number" + (" FOR UPDATE" if self.is_postgres else ""),
+                (tenant,),
+            )
+            rows = cur.fetchall()
+            for row in rows:
+                record = _as_dict(cur, row)
+                raw_metadata = record.get("metadata_json") or "{}"
+                try:
+                    metadata = json.loads(raw_metadata)
+                except (TypeError, ValueError) as exc:
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from exc
+                if not isinstance(metadata, dict):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.")
+                evidence = metadata.get("memory_evidence", [])
+                if not isinstance(evidence, list):
+                    raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                retained = [
+                    item for item in evidence
+                    if not isinstance(item, dict) or item.get("memory_id") not in ids
+                ]
+                removed = len(evidence) - len(retained)
+                if not removed:
+                    continue
+                metadata["memory_evidence"] = retained
+                serialized = json.dumps(
+                    metadata, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
+                cur.execute(
+                    f"UPDATE agent_run_events SET metadata_json = {p} "
+                    f"WHERE tenant_id = {p} AND run_id = {p} AND sequence_number = {p}",
+                    (serialized, tenant, record["run_id"], record["sequence_number"]),
+                )
+                events_updated += 1
+                evidence_removed += removed
+        return {
+            "events_updated": events_updated,
+            "evidence_removed": evidence_removed,
+        }
+
     def append_event(self, tenant_id: str, run_id: str, event: Mapping[str, Any]) -> Dict[str, Any]:
         tenant = self._validate_tenant(tenant_id)
         run = self._validate_id(run_id, "run_id")
