@@ -1,6 +1,6 @@
 # DPDP Erasure Receipt v0 — Architecture Decision Record
 
-**Status:** Proposed for implementation on `feat/dpdp-erasure-receipt`  
+**Status:** In implementation on `feat/dpdp-erasure-receipt`  
 **Target package release:** `synapse-memory-engine 1.5.3`  
 **Decision scope:** Subject association, deletion boundary, verification, and receipt evidence.
 
@@ -16,11 +16,14 @@ A valid receipt proves the integrity and origin of the recorded operation. It do
 - Add a nullable `subject_ref` to memory rows and an index on `(tenant_id, subject_ref)`.
 - The raw subject identifier is an opaque identifier supplied by the integrating application. It is accepted transiently at a trusted API boundary and is never stored in a memory row, receipt, or application log.
 - Derive a deterministic, tenant-scoped reference using HMAC-SHA256 with domain separation. Store a versioned representation such as `v1:<hex-digest>`.
+- Derive a second, stable tenant-scoped `tombstone_ref` using a dedicated HMAC-SHA256 key that is independent of the rotating subject-reference keyring. Its key must be backed up and retained for the lifetime of erasure blocks.
+- Subject-attributed writes must carry both references. The database storage layer checks the tombstone ledger inside the same transaction/lock boundary as the insert. A subject reference without a tombstone reference is rejected.
+- Subject-reference key rotation must not change the tombstone reference. Rotating the dedicated tombstone key is not supported without a separate, controlled tombstone migration.
 - Use a versioned key ring, not an unkeyed hash. A deletion request must derive candidate references for every retained key version so it can find rows written before key rotation. Operators must retain old derivation keys until references have been migrated or the associated data has been erased.
 - Do not infer a subject from `source_id`, content, email-like strings, or other memory fields.
 - Existing rows remain unclassified (`subject_ref IS NULL`). They cannot be reported as erased by a subject-scoped operation.
 
-The core storage and manager layers receive only the derived `subject_ref`; only the trusted API boundary handles the raw subject identifier. Direct SDK integrations must use the same derivation helper and protect the key ring as a secret.
+The core storage and manager layers receive only the derived `subject_ref` and `tombstone_ref`; only the trusted API boundary handles the raw subject identifier. Direct SDK integrations must use the same derivation helper and protect both key materials as secrets.
 
 ## 3. Deletion contract
 
@@ -29,6 +32,9 @@ The core storage and manager layers receive only the derived `subject_ref`; only
 - Delete only rows matching both the effective tenant and one of the derived subject references.
 - Include superseded memory rows; they are still retained personal data.
 - Execute deletion and its post-delete verification in one database transaction where the backend supports it.
+- Acquire the same stable tombstone lock used by ingestion, then atomically commit the tombstone, deletion, trace scrub, post-check, signed receipt, and chain-head update. A failed operation rolls back the tombstone as well as the deletion.
+- Reject later subject-attributed writes for an existing tombstone. PostgreSQL disconnected fallback must reject subject-attributed writes because it cannot verify the authoritative ledger.
+- Tombstones are append-only and remain active indefinitely in v0. No ordinary restore/unblock operation is provided.
 - Verify with a real count query for all candidate references. A zero count is required for a successful memory-store result.
 - Storage unavailability, partial adapter coverage, or failed verification must never be reported as successful completion.
 - SQLite WAL files, filesystem snapshots, backups, replicas, and external processors are outside the guarantees of a row-level SQL delete unless separately configured and verified.
@@ -64,6 +70,7 @@ Canonicalize the payload using RFC 8785 before hashing. Hash with SHA-256, chain
 
 1. Add subject-reference derivation and key-version handling with unit tests.
 2. Add forward-only schema migration v8 and storage support for `subject_ref` in SQLite and PostgreSQL.
+3. Add stable tombstone derivation, migration v10, and tenant-isolated append-only tombstone storage.
 3. Thread the derived reference through every ingestion outcome (CREATE, MERGE, REJECT).
 4. Implement tenant-scoped subject deletion and real post-checks for both stores.
 5. Inspect and implement related trace-reference cleanup.
