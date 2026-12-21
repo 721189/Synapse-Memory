@@ -282,6 +282,12 @@ class SubjectErasureService:
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                         (f"synapse-memory:subject:{lock_scope}",),
                     )
+                # TraceStore write sessions acquire this same tenant-scoped
+                # lock before inserting events. Hold it through scrub + post-check.
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"synapse-memory:trace-tenant:{tenant_id}",),
+                )
                 cur.execute(
                     "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id FOR UPDATE",
                     (tenant_id, list(subject_refs)),
