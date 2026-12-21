@@ -127,6 +127,14 @@ class RunTraceStore:
             if self.is_postgres:
                 cursor = conn.cursor()
                 self.backend._set_tenant_context(cursor, tenant)
+                if write:
+                    # Serialize tenant trace writes with subject-erasure scans.
+                    # The matching lock is acquired by SubjectErasureService
+                    # before it scrubs and verifies agent_run_events.
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:trace-tenant:{tenant}",),
+                    )
             else:
                 if write:
                     conn.execute("BEGIN IMMEDIATE;")
