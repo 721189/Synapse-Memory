@@ -75,6 +75,8 @@ class TestMigrations(unittest.TestCase):
             }
             self.assertIn("agent_runs", tables)
             self.assertIn("agent_run_events", tables)
+            self.assertIn("erasure_receipt_heads", tables)
+            self.assertIn("erasure_receipts", tables)
             run_columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_runs)").fetchall()}
             event_columns = {row[1] for row in conn.execute("PRAGMA table_info(agent_run_events)").fetchall()}
             self.assertTrue({"tenant_id", "run_id", "schema_version", "status", "event_count"} <= run_columns)
@@ -103,7 +105,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 8)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 9)
 
 
 if __name__ == "__main__":
