@@ -98,8 +98,14 @@ def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomica
                 "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
                 ("tenant-a",),
             ).fetchone()[0]
+            tombstone_row = conn.execute(
+                "SELECT receipt_hash FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("tenant-a", tombstone_ref),
+            ).fetchone()
         assert json.loads(row[0])["memory_evidence"] == []
         assert receipt_count == 1
+        assert tombstone_row[0] == result["receipt_hash"]
     finally:
         store.close()
 
