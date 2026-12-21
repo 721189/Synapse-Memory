@@ -357,7 +357,7 @@ class RunTraceStore:
         for memory_id in memory_ids:
             ids.add(self._validate_id(memory_id, "memory_id"))
         if not ids:
-            return {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0}
+            return {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0, "remaining_hits": 0}
 
         p = self._placeholder()
         events_updated = 0
@@ -413,10 +413,36 @@ class RunTraceStore:
                 events_updated += 1
                 evidence_removed += removed
                 lineage_references_removed += lineage_removed
+
+            cur.execute(
+                f"SELECT metadata_json FROM agent_run_events WHERE tenant_id = {p}",
+                (tenant,),
+            )
+            remaining_hits = 0
+            for row in cur.fetchall():
+                record = _as_dict(cur, row)
+                try:
+                    metadata = json.loads(record.get("metadata_json") or "{}")
+                except (TypeError, ValueError) as exc:
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from exc
+                if not isinstance(metadata, dict) or not isinstance(metadata.get("memory_evidence", []), list):
+                    raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                for item in metadata.get("memory_evidence", []):
+                    if not isinstance(item, dict):
+                        raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                    if (
+                        item.get("memory_id") in ids
+                        or item.get("supersedes") in ids
+                        or item.get("superseded_by") in ids
+                    ):
+                        remaining_hits += 1
+            if remaining_hits:
+                raise RunTraceError("Memory evidence cleanup post-check failed.")
         return {
             "events_updated": events_updated,
             "evidence_removed": evidence_removed,
             "lineage_references_removed": lineage_references_removed,
+            "remaining_hits": remaining_hits,
         }
 
     def append_event(self, tenant_id: str, run_id: str, event: Mapping[str, Any]) -> Dict[str, Any]:
