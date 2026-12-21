@@ -862,6 +862,7 @@ def ingest_memory(
         )
 
     subject_ref = None
+    tombstone_ref = None
     if payload.subject_id is not None:
         if subject_ref_keyring is None:
             raise HTTPException(
@@ -869,6 +870,7 @@ def ingest_memory(
                 detail="Subject-level association is not configured.",
             )
         subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+        tombstone_ref = subject_ref_keyring.derive_tombstone_ref(effective_tenant, payload.subject_id)
 
     global _ingest_success, _ingest_errors
     try:
@@ -884,6 +886,7 @@ def ingest_memory(
             valid_until=payload.valid_until,
             trust_level=payload.trust_level,
             subject_ref=subject_ref,
+            tombstone_ref=tombstone_ref,
         )
     except Exception:
         with _metrics_lock:
