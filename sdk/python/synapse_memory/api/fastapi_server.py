@@ -178,7 +178,12 @@ else:
     store = SQLiteMemoryStore(SQLITE_DB_PATH)
     ACTIVE_BACKEND = "sqlite"
 
-manager = MemoryManager(store=store, embedder=embedder, max_record_limit=DEFAULT_MAX_RECORD_LIMIT)
+manager = MemoryManager(
+    store=store,
+    embedder=embedder,
+    max_record_limit=DEFAULT_MAX_RECORD_LIMIT,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+)
 run_trace_store = RunTraceStore(store)
 erasure_service = (
     SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
