@@ -345,7 +345,7 @@ def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
         """
         CREATE TABLE IF NOT EXISTS erasure_receipt_heads (
             tenant_id VARCHAR(128) PRIMARY KEY,
-            last_receipt_hash VARCHAR(64) NOT NULL,
+            last_receipt_hash VARCHAR(64),
             updated_at TEXT NOT NULL
         );
         """
