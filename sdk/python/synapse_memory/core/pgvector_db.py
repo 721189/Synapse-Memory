@@ -791,15 +791,16 @@ class PGVectorMemoryStore:
                 projection = searchable_projection(plaintext)
                 cur.execute("""
                     INSERT INTO memories (
-                        id, tenant_id, content, content_plain, category, confidence, created_at,
+                        id, tenant_id, subject_ref, content, content_plain, category, confidence, created_at,
                         last_accessed_at, access_count, token_cost,
                         feedback_multiplier, embedding, embedding_dimension, model_version,
                         supersedes, superseded_by, source_type, source_id, observed_at,
                         valid_from, valid_until, trust_level, supersession_reason,
                         retracted_at, retraction_reason
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE SET
                         tenant_id = EXCLUDED.tenant_id,
+                        subject_ref = EXCLUDED.subject_ref,
                         content = EXCLUDED.content,
                         content_plain = EXCLUDED.content_plain,
                         category = EXCLUDED.category,
@@ -825,6 +826,7 @@ class PGVectorMemoryStore:
                 """, (
                     memory["id"],
                     tenant_id,
+                    memory.get("subject_ref"),
                     ciphertext,
                     projection,
                     memory["category"],
