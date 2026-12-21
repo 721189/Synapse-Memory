@@ -73,3 +73,8 @@ Canonicalize the payload using RFC 8785 before hashing. Hash with SHA-256, chain
 ## 8. Explicit non-goals for v0
 
 No backup purging, external processor orchestration, model-weight unlearning, KMS/HSM integration, scheduled PDF evidence packs, or legal certification. These are explicit coverage exclusions unless a separately verified adapter is added.
+
+
+## 9. Operational retention caveat
+
+The v0 receipt ledger is append-only and stores the pseudonymous subject_ref so the signed deletion event can be associated with the subject reference that was processed. That reference remains linkable within the tenant and should be treated as pseudonymous personal data, not anonymous data. The v0 implementation does not define or enforce a receipt-retention period or a retention purge workflow. Operators must define an approved retention policy before production use; do not assume receipts may be retained indefinitely or that the ledger itself is exempt from applicable deletion/retention obligations.
