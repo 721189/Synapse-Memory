@@ -1,0 +1,97 @@
+# DPDP Erasure Receipt v0 — Operator Guide
+
+This feature adds subject-scoped deletion and a signed evidence receipt to Synapse Memory. It is technical infrastructure, not a legal certification or a guarantee about systems outside the configured database.
+
+## 1. Configure subject-reference keys
+
+Generate at least 32 random bytes and base64-encode them:
+
+```powershell
+python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
+```
+
+Configure the keyring as JSON. The first version is used for new records; all configured versions are used when locating records for deletion.
+
+```text
+SYNAPSE_SUBJECT_REF_KEYS={"v1":"<base64-encoded-32-byte-or-longer-secret>"}
+SYNAPSE_SUBJECT_REF_CURRENT_VERSION=v1
+```
+
+Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable.
+
+## 2. Configure the Ed25519 receipt-signing key
+
+Generate an Ed25519 key pair and print the raw private seed and public key as base64:
+
+```powershell
+python -c "import base64; from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption; k=Ed25519PrivateKey.generate(); print('PRIVATE='+base64.b64encode(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())).decode()); print('PUBLIC='+base64.b64encode(k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())"
+```
+
+Set the private seed only as a protected server secret:
+
+```text
+SYNAPSE_ERASURE_SIGNING_KEY_ID=signing-v1
+SYNAPSE_ERASURE_SIGNING_KEY=<base64-encoded-32-byte-private-seed>
+```
+
+Keep the public key separately and distribute it to receipt verifiers. Do not reuse the subject-reference HMAC key as the signing key.
+
+## 3. Associate memories with a subject
+
+When ingesting a memory through the API, include the same stable, opaque external subject identifier:
+
+```json
+{
+  "content": "A memory to associate with an external subject",
+  "subject_id": "customer-record-opaque-id"
+}
+```
+
+The API derives the tenant-scoped HMAC reference at the trusted boundary. The raw identifier is not stored in the memory row or receipt. Do not use an email address or phone number unless the integrating application deliberately chooses it as its opaque stable identifier and protects it in transit; prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
+
+Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request.
+
+## 4. Request deletion
+
+The endpoint is:
+
+```http
+POST /api/memories/erase-subject
+```
+
+It requires the `memories:delete` API scope. Example body:
+
+```json
+{
+  "subject_id": "customer-record-opaque-id"
+}
+```
+
+Tenant identity is resolved from the authenticated API key. A caller cannot widen the deletion scope by supplying another tenant. The identifier is in the request body rather than the URL to avoid putting it in ordinary access-log paths.
+
+A successful response contains a signed receipt with status `COMPLETED`. A recoverable operation failure may return a signed `PARTIAL` receipt. If the database is unavailable and no receipt can be durably written, the API returns an error instead of claiming success.
+
+## 5. Verify a receipt offline
+
+Save the returned `receipt` object as a JSON file and save the base64 public key in a separate text file. Then run:
+
+```powershell
+synapse-memory-verify-erasure-receipt .\receipt.json --public-key .\erasure-public-key.txt
+```
+
+To verify that a receipt links to a known prior receipt, supply its payload hash:
+
+```powershell
+synapse-memory-verify-erasure-receipt .\receipt-2.json --public-key .\erasure-public-key.txt --expected-previous-hash <prior-payload-sha256>
+```
+
+The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature, and optional previous-hash link. A signature authenticates the receipt; it does not independently prove physical deletion.
+
+## 6. Storage and deployment notes
+
+- Schema migration v8 adds nullable `subject_ref` and its tenant index.
+- Schema migration v9 adds the per-tenant receipt-chain head and append-only receipt ledger.
+- PostgreSQL runtime roles need the updated table grants. In migrate-then-run deployments, rerun `scripts/provision_db_roles.py` after migrations so the runtime role receives the explicit receipt-head and append-only receipt privileges.
+- Memory deletion, removal of deleted memory IDs from agent-run retrieval evidence, post-checks, receipt insertion, and chain-head advancement share one database transaction.
+- v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
+- SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. Use the receipt's exclusions and your own retention/backup procedures when assessing coverage.
