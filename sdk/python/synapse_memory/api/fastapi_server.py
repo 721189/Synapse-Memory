@@ -33,6 +33,8 @@ from synapse_memory.core.run_trace_store import (
     RunTraceStore, RunTraceError, RunNotFoundError, RunConflictError,
 )
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+from synapse_memory.compliance.erasure_service import SubjectErasureService, ErasureOperationError
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
@@ -58,6 +60,18 @@ if _subject_ref_configured:
         subject_ref_keyring = SubjectReferenceKeyring.from_env()
     except Exception as exc:
         raise RuntimeError("Invalid subject-reference key configuration.") from exc
+
+# Receipt signing is separately configured and uses a distinct Ed25519 key.
+_signing_configured = bool(
+    os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY_ID")
+    or os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY")
+)
+erasure_receipt_signer: Optional[ErasureReceiptSigner] = None
+if _signing_configured:
+    try:
+        erasure_receipt_signer = ErasureReceiptSigner.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid erasure receipt signing-key configuration.") from exc
 
 # Detect Canonical Database Storage Backend
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
@@ -134,6 +148,11 @@ else:
 
 manager = MemoryManager(store=store, embedder=embedder, max_record_limit=DEFAULT_MAX_RECORD_LIMIT)
 run_trace_store = RunTraceStore(store)
+erasure_service = (
+    SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
+    if subject_ref_keyring is not None and erasure_receipt_signer is not None
+    else None
+)
 logger.info(
     f"MemoryManager capacity limit: {manager.max_record_limit} records "
     f"(override with SYNAPSE_MAX_RECORD_LIMIT; historical default is 50)"
@@ -474,6 +493,18 @@ class IngestRequest(SynapseAPIModel):
         if self.valid_from is not None and self.valid_until is not None and self.valid_until <= self.valid_from:
             raise ValueError("valid_until must be later than valid_from")
         return self
+
+
+class SubjectErasureRequest(SynapseAPIModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    subject_id: str = Field(
+        ..., min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; processed transiently and never persisted",
+    )
+    tenant_id: Optional[str] = Field(
+        None, alias="tenantId", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_\\-\\.]+$",
+    )
 
 
 class IngestResponse(SynapseAPIModel):
@@ -866,6 +897,36 @@ def ingest_memory(
         },
         request,
     )
+
+
+@app.post("/api/memories/erase-subject", tags=["Compliance"])
+def erase_subject_memories(
+    request: Request,
+    payload: SubjectErasureRequest,
+    principal: APIKeyRecord = Depends(require_scope("memories:delete")),
+):
+    """Delete one authenticated-tenant subject and return its signed evidence receipt."""
+    effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if erasure_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure is not configured with durable HMAC and signing keys.",
+        )
+    try:
+        result = erasure_service.erase_subject(effective_tenant, payload.subject_id)
+    except ErasureOperationError as exc:
+        if exc.code == "receipt_persistence_failed":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Erasure outcome could not be durably recorded.",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure could not be completed or verified.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return envelope(result, request)
 
 
 @app.post("/query", tags=["Retrieval"])
