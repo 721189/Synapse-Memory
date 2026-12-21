@@ -30,7 +30,7 @@ def _validated_subject_id(value: str) -> str:
         encoded = value.encode("utf-8", errors="strict")
     except UnicodeEncodeError as exc:
         raise ValueError("subject_id must be valid UTF-8 text") from exc
-    if len(encoded) > 1024 or b"\\x00" in encoded:
+    if len(encoded) > 1024 or b"\x00" in encoded:
         raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
     return value
 

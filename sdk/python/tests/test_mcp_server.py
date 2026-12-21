@@ -221,6 +221,6 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
 def test_mcp_subject_id_validation_rejects_invalid_identifiers():
     from synapse_memory.integrations.mcp import _validated_subject_id
 
-    for value in ("", "x" * 1025, "contains\\x00nul"):
+    for value in ("", "x" * 1025, "contains\x00nul"):
         with pytest.raises(ValueError, match="subject_id"):
             _validated_subject_id(value)
