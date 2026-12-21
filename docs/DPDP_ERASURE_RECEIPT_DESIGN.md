@@ -22,6 +22,7 @@ A valid receipt proves the integrity and origin of the recorded operation. It do
 - Use a versioned key ring, not an unkeyed hash. A deletion request must derive candidate references for every retained key version so it can find rows written before key rotation. Operators must retain old derivation keys until references have been migrated or the associated data has been erased.
 - Do not infer a subject from `source_id`, content, email-like strings, or other memory fields.
 - Existing rows remain unclassified (`subject_ref IS NULL`). They cannot be reported as erased by a subject-scoped operation.
+- Deployments that require every newly ingested memory to be attributable enable `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`. Startup then requires the subject-reference/tombstone keyring and receipt-signing key; both the HTTP ingestion route and `MemoryManager` reject writes without both derived references. Generic deployments remain backward-compatible when the setting is false. Custom writers outside these boundaries must enforce the same policy themselves.
 
 The core storage and manager layers receive only the derived `subject_ref` and `tombstone_ref`; only the trusted API boundary handles the raw subject identifier. Direct SDK integrations must use the same derivation helper and protect both key materials as secrets.
 
