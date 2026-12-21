@@ -346,7 +346,6 @@ class SubjectErasureService:
                 completed_at=completed_at,
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
-            p = self._placeholder()
             if self.is_postgres:
                 cur.execute(
                     "INSERT INTO subject_erasure_tombstones "
