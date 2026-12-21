@@ -807,6 +807,11 @@ class PGVectorMemoryStore:
             )
         if (subject_ref is None) != (tombstone_ref is None):
             raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if subject_ref is not None and (
+            not isinstance(subject_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", subject_ref) is None
+        ):
+            raise ValueError("subject_ref must be a versioned HMAC reference")
         if tombstone_ref is not None and (
             not isinstance(tombstone_ref, str)
             or re.fullmatch(r"t1:[a-f0-9]{64}", tombstone_ref) is None
