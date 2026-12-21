@@ -47,6 +47,7 @@ from synapse_memory.core.auth import (
 logger = logging.getLogger("SynapseGateway")
 logging.basicConfig(level=logging.INFO)
 
+
 def _validate_subject_identifier(value: str) -> str:
     """Reject identifiers that cannot be safely and consistently HMAC-derived."""
     if not isinstance(value, str) or not value:
