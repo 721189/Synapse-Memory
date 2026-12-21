@@ -109,6 +109,7 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 - Memory deletion, removal of deleted memory IDs from agent-run retrieval evidence, post-checks, receipt insertion, and chain-head advancement share one database transaction.
 - v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
 - SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. Use the receipt's exclusions and your own retention/backup procedures when assessing coverage.
+- Tombstones contain stable pseudonymous references and receipt hashes. They are not anonymous data. Their long-lived blocking purpose must be assessed in the controller's retention policy and with qualified counsel; v0 does not establish a legal retention basis or implement expiry.
 
 ## 7. Receipt retention
 
