@@ -25,7 +25,7 @@ def _payload(previous=None):
         trace_target={
             "target": "agent_run_evidence", "status": "VERIFIED",
             "attempted_events": 2, "updated_events": 1,
-            "evidence_removed": 3, "remaining_hits": 0,
+            "evidence_removed": 3, "lineage_references_removed": 0, "remaining_hits": 0,
         },
         previous_receipt_hash=previous,
         requested_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
