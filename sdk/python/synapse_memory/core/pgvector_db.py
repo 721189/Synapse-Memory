@@ -1075,7 +1075,7 @@ class PGVectorMemoryStore:
 
                 distance_sql = self._vector_distance_sql("%s")
                 query = f"""
-                    SELECT id, tenant_id, content, category, confidence, created_at,
+                    SELECT id, tenant_id, subject_ref, content, category, confidence, created_at,
                            last_accessed_at, access_count, token_cost, feedback_multiplier,
                            supersedes, superseded_by, source_type, source_id, observed_at,
                            valid_from, valid_until, trust_level, supersession_reason,
@@ -1169,7 +1169,7 @@ class PGVectorMemoryStore:
                 where_clause = "WHERE " + " AND ".join(conditions)
 
                 sql = f"""
-                    SELECT id, tenant_id, content, category, confidence, created_at,
+                    SELECT id, tenant_id, subject_ref, content, category, confidence, created_at,
                            last_accessed_at, access_count, token_cost, feedback_multiplier,
                            supersedes, superseded_by, source_type, source_id, observed_at,
                            valid_from, valid_until, trust_level, supersession_reason,
