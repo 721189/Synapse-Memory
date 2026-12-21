@@ -44,7 +44,7 @@ _ALLOWED_ERROR_CODES = {
 }
 _ALLOWED_EXCLUSIONS = {
     "backups", "external_processors", "replicas", "model_weights",
-    "application_logs", "infrastructure_snapshots",
+    "application_logs", "infrastructure_snapshots", "unclassified_legacy_records",
 }
 
 
@@ -220,7 +220,7 @@ def build_receipt_payload(
     completed_at: Optional[datetime] = None,
     exclusions: Tuple[str, ...] = (
         "backups", "external_processors", "replicas", "model_weights",
-        "application_logs", "infrastructure_snapshots",
+        "application_logs", "infrastructure_snapshots", "unclassified_legacy_records",
     ),
     error_codes: Tuple[str, ...] = (),
 ) -> dict:
