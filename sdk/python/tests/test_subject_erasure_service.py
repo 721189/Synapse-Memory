@@ -16,11 +16,12 @@ from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.runtime import RunEventType, RunStatus
 
 
-def _memory(memory_id, tenant_id, subject_ref):
+def _memory(memory_id, tenant_id, subject_ref, tombstone_ref):
     return {
         "id": memory_id,
         "tenant_id": tenant_id,
         "subject_ref": subject_ref,
+        "tombstone_ref": tombstone_ref,
         "content": "synthetic memory for erasure testing",
         "category": "fact",
         "confidence": 0.9,
@@ -58,7 +59,7 @@ def _retrieval_trace(traces, tenant_id, run_id, memory_id):
 
 
 def _service(store):
-    keyring = SubjectReferenceKeyring({"v1": b"subject-ref-key-material-32bytes"}, "v1")
+    keyring = SubjectReferenceKeyring({"v1": b"subject-ref-key-material-32bytes"}, "v1", tombstone_key=b"stable-tombstone-key-material-32bytes")
     signer = ErasureReceiptSigner("test-signing-key", Ed25519PrivateKey.generate())
     return keyring, signer, SubjectErasureService(store, keyring, signer)
 
@@ -72,7 +73,8 @@ def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomica
     traces = RunTraceStore(store)
     try:
         subject_ref = keyring.derive("tenant-a", "external-subject-1")
-        store.insert_memory(_memory("mem_to_erase", "tenant-a", subject_ref))
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", "external-subject-1")
+        store.insert_memory(_memory("mem_to_erase", "tenant-a", subject_ref, tombstone_ref))
         _retrieval_trace(traces, "tenant-a", "run-erasure", "mem_to_erase")
 
         result = service.erase_subject("tenant-a", "external-subject-1")
@@ -110,8 +112,8 @@ def test_receipts_form_a_per_tenant_hash_chain():
     try:
         ref_a = keyring.derive("tenant-a", "subject-a")
         ref_b = keyring.derive("tenant-a", "subject-b")
-        store.insert_memory(_memory("mem-a", "tenant-a", ref_a))
-        store.insert_memory(_memory("mem-b", "tenant-a", ref_b))
+        store.insert_memory(_memory("mem-a", "tenant-a", ref_a, keyring.derive_tombstone_ref("tenant-a", "subject-a")))
+        store.insert_memory(_memory("mem-b", "tenant-a", ref_b, keyring.derive_tombstone_ref("tenant-a", "subject-b")))
 
         first = service.erase_subject("tenant-a", "subject-a")["receipt"]
         second = service.erase_subject("tenant-a", "subject-b")["receipt"]
@@ -135,7 +137,8 @@ def test_trace_metadata_failure_rolls_back_deletion_and_records_partial_receipt(
     traces = RunTraceStore(store)
     try:
         subject_ref = keyring.derive("tenant-a", "external-subject-2")
-        store.insert_memory(_memory("mem_keep_on_rollback", "tenant-a", subject_ref))
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", "external-subject-2")
+        store.insert_memory(_memory("mem_keep_on_rollback", "tenant-a", subject_ref, tombstone_ref))
         _retrieval_trace(traces, "tenant-a", "run-corrupt", "mem_keep_on_rollback")
         with store._get_connection() as conn:
             conn.execute(
