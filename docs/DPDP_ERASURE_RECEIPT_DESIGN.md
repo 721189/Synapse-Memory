@@ -77,7 +77,7 @@ Canonicalize the fixed receipt payload using the implementation's constrained ca
 4. Thread both derived references through every ingestion outcome (CREATE, MERGE, REJECT).
 5. Implement tenant-scoped subject deletion and real post-checks for both stores.
 6. Inspect and implement related trace-reference cleanup.
-7. Implement strict receipt schema, RFC 8785 canonicalization, Ed25519 signing, and tenant-serialized hash chaining.
+7. Implement the strict receipt schema, the constrained canonical-JSON profile used by the verifier, Ed25519 signing, and tenant-serialized hash chaining.
 8. Implement an offline verifier and end-to-end tests.
 
 ## 8. Explicit non-goals for v0
