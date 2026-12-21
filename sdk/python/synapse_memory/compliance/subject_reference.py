@@ -29,7 +29,8 @@ class SubjectReferenceKeyring:
     The keys mapping uses stable key-version labels. Every key must be at
     least 32 bytes. Keep retired keys available until rows derived with them
     have been migrated or erased; derive_candidates computes a lookup
-    reference for every retained version.
+    reference for every retained version. Durable erasure protection also
+    requires a separate, non-rotating tombstone_key of at least 32 bytes.
     """
 
     def __init__(
@@ -103,8 +104,8 @@ class SubjectReferenceKeyring:
             return cls(decoded, current, tombstone_key=tombstone_key)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             raise SubjectReferenceConfigurationError(
-                "SYNAPSE_SUBJECT_REF_KEYS must be a JSON object of base64-encoded secrets; "
-                "each decoded secret must be at least 32 bytes"
+                "Subject-reference and tombstone environment keys must be valid base64; "
+                "each decoded secret must contain at least 32 bytes"
             ) from exc
 
     @property
