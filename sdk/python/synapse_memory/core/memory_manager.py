@@ -106,6 +106,7 @@ class MemoryManager:
         valid_until: Optional[float] = None,
         trust_level: str = "unverified",
         subject_ref: Optional[str] = None,
+        tombstone_ref: Optional[str] = None,
     ) -> Tuple[str, str, int]:
         """
         Ingests a new memory node.
@@ -132,6 +133,10 @@ class MemoryManager:
             raise ValueError("trust_level must be one of: " + ", ".join(sorted(allowed_trust)))
         if subject_ref is not None and not SubjectReferenceKeyring.is_reference(subject_ref):
             raise ValueError("subject_ref must be a versioned HMAC subject reference")
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if tombstone_ref is not None and not SubjectReferenceKeyring.is_tombstone_reference(tombstone_ref):
+            raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
         if source_id is not None and (
             not isinstance(source_id, str)
             or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", source_id)
@@ -196,6 +201,7 @@ class MemoryManager:
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
                 "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
                 "content": content,
                 "category": category,
                 "confidence": merged_confidence,
@@ -244,6 +250,7 @@ class MemoryManager:
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
                 "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
                 "content": content,
                 "category": category,
                 "confidence": confidence,
@@ -269,6 +276,7 @@ class MemoryManager:
             "id": memory_id,
             "tenant_id": tenant_id,
             "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
             "content": content,
             "category": category,
             "confidence": confidence,
