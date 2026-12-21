@@ -163,7 +163,7 @@ class SubjectReferenceKeyring:
         tenant = self._encode_component(tenant_id, "tenant_id", 128)
         subject = self._encode_component(subject_id, "subject_id", 1024)
         message = (
-            b"synapse-memory:subject-erasure-tombstone\\x00"
+            b"synapse-memory:subject-erasure-tombstone\x00"
             + struct.pack("!I", len(tenant)) + tenant
             + struct.pack("!I", len(subject)) + subject
         )
