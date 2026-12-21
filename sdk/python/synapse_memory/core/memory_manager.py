@@ -13,6 +13,7 @@ from synapse_memory.core.deduplicator import Deduplicator, Action
 from synapse_memory.core.pruner import PruningEngine, CapacityPruningPolicy
 from synapse_memory.core.decay_engine import DecayEngine
 from synapse_memory.core.observability import log_event, instrument_operation
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 logger = logging.getLogger("SynapseMemoryManager")
 
@@ -104,6 +105,7 @@ class MemoryManager:
         valid_from: Optional[float] = None,
         valid_until: Optional[float] = None,
         trust_level: str = "unverified",
+        subject_ref: Optional[str] = None,
     ) -> Tuple[str, str, int]:
         """
         Ingests a new memory node.
@@ -128,6 +130,8 @@ class MemoryManager:
             raise ValueError("source_type must be one of: " + ", ".join(sorted(allowed_sources)))
         if trust_level not in allowed_trust:
             raise ValueError("trust_level must be one of: " + ", ".join(sorted(allowed_trust)))
+        if subject_ref is not None and not SubjectReferenceKeyring.is_reference(subject_ref):
+            raise ValueError("subject_ref must be a versioned HMAC subject reference")
         if source_id is not None and (
             not isinstance(source_id, str)
             or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", source_id)
@@ -184,6 +188,7 @@ class MemoryManager:
             new_node = {
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
                 "content": content,
                 "category": category,
                 "confidence": merged_confidence,
@@ -231,6 +236,7 @@ class MemoryManager:
             new_node = {
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
                 "content": content,
                 "category": category,
                 "confidence": confidence,
@@ -255,6 +261,7 @@ class MemoryManager:
         new_node = {
             "id": memory_id,
             "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
             "content": content,
             "category": category,
             "confidence": confidence,
