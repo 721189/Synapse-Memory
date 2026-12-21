@@ -170,6 +170,18 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
                 raise ValueError(f"{key} must be a non-negative safe integer")
         if target["status"] == "VERIFIED" and any(target[key] is None for key in count_keys):
             raise ValueError("verified targets must include every count and post-check value")
+        if target["status"] == "VERIFIED" and name == "memory_store":
+            if (
+                target["deleted_count"] != target["attempted_count"]
+                or target["remaining_count"] != 0
+            ):
+                raise ValueError("verified memory_store counts must prove complete deletion")
+        if target["status"] == "VERIFIED" and name == "agent_run_evidence":
+            if (
+                target["updated_events"] > target["attempted_events"]
+                or target["remaining_hits"] != 0
+            ):
+                raise ValueError("verified agent_run_evidence counts must prove a clean post-check")
     if seen != {"memory_store", "agent_run_evidence"}:
         raise ValueError("receipt must include both required targets")
 
@@ -184,6 +196,12 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         raise ValueError("error_codes must be unique controlled error labels")
     if payload["status"] == "COMPLETED" and error_codes:
         raise ValueError("COMPLETED receipts cannot contain error codes")
+    if (
+        payload["status"] == "PARTIAL"
+        and all(target["status"] == "VERIFIED" for target in targets)
+        and not error_codes
+    ):
+        raise ValueError("PARTIAL receipts must identify an incomplete target or controlled error")
 
     exclusions = payload["exclusions"]
     if (
