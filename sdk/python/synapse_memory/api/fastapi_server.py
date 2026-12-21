@@ -945,7 +945,7 @@ def ingest_memory(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Subject-level association is not configured.",
             )
-        subject_ref = subject_ref_keyring.derive_candidates(effective_tenant, payload.subject_id)
+        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
         tombstone_ref = subject_ref_keyring.derive_tombstone_ref(effective_tenant, payload.subject_id)
 
     global _ingest_success, _ingest_errors
@@ -1065,7 +1065,7 @@ def query_memory(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Subject-level retrieval is not configured.",
             )
-        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+        subject_ref = subject_ref_keyring.derive_candidates(effective_tenant, payload.subject_id)
     # API retrieval never mixes subject-associated rows. Without a subject_id,
     # only unclassified legacy/shared rows are eligible.
     subject_scoped = True
