@@ -132,7 +132,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         raise ValueError("subject_ref must be a versioned HMAC reference")
     _validate_timestamp(payload["requested_at"], "requested_at")
     _validate_timestamp(payload["completed_at"], "completed_at")
-    if payload["status"] not in {"COMPLETED", "PARTIAL"}:
+    if not isinstance(payload["status"], str) or payload["status"] not in {"COMPLETED", "PARTIAL"}:
         raise ValueError("status must be COMPLETED or PARTIAL")
     previous = payload["previous_receipt_hash"]
     if previous is not None and (
@@ -159,7 +159,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         if name in seen:
             raise ValueError("receipt target names must be unique")
         seen.add(name)
-        if target["status"] not in {"VERIFIED", "FAILED", "UNAVAILABLE"}:
+        if not isinstance(target["status"], str) or target["status"] not in {"VERIFIED", "FAILED", "UNAVAILABLE"}:
             raise ValueError("target status is invalid")
         for key in count_keys:
             value = target[key]
