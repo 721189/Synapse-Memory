@@ -233,6 +233,14 @@ class SQLiteMemoryStore:
             json.dumps(memory.get("embedding", []))
         )
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
+        subject_ref = memory.get("subject_ref")
+        tombstone_ref = memory.get("tombstone_ref")
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if tombstone_ref is not None and (
+            not isinstance(tombstone_ref, str) or not tombstone_ref.startswith("t1:")
+        ):
+            raise ValueError("tombstone_ref must be a stable erasure reference")
 
         with self._get_connection() as conn:
             # Acquire SQLite's write reservation before the insert. Erasure uses
@@ -240,19 +248,27 @@ class SQLiteMemoryStore:
             # its subject lookup, delete, and post-check.
             conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
+            if tombstone_ref is not None:
+                cursor.execute(
+                    "SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
+                    (tenant_id, tombstone_ref),
+                )
+                if cursor.fetchone() is not None:
+                    raise RuntimeError("subject_erased")
             cursor.execute("""
                 INSERT OR REPLACE INTO memories (
-                    id, tenant_id, subject_ref, content, category, confidence, created_at,
+                    id, tenant_id, subject_ref, tombstone_ref, content, category, confidence, created_at,
                     last_accessed_at, access_count, token_cost,
                     embedding, feedback_multiplier, embedding_dimension, model_version,
                     supersedes, superseded_by, source_type, source_id, observed_at,
                     valid_from, valid_until, trust_level, supersession_reason,
                     retracted_at, retraction_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 memory["id"],
                 tenant_id,
-                memory.get("subject_ref"),
+                subject_ref,
+                tombstone_ref,
                 content,
                 memory["category"],
                 memory["confidence"],
