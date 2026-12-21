@@ -221,7 +221,13 @@ class SynapseClient:
         if protected_constraints is not None:
             payload["protected_constraints"] = protected_constraints
         if subject_id is not None:
-            if not isinstance(subject_id, str) or not subject_id or len(subject_id.encode("utf-8")) > 1024:
+            if not isinstance(subject_id, str) or not subject_id:
+                raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+            try:
+                subject_bytes = subject_id.encode("utf-8", errors="strict")
+            except UnicodeEncodeError as exc:
+                raise ValueError("subject_id must be valid UTF-8 text") from exc
+            if len(subject_bytes) > 1024:
                 raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
             payload["subject_id"] = subject_id
         if as_of is not None:
