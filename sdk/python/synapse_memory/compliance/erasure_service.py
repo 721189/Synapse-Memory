@@ -207,8 +207,7 @@ class SubjectErasureService:
             lineage_removed = 0
             for item in evidence:
                 if not isinstance(item, dict):
-                    retained.append(item)
-                    continue
+                    raise ErasureOperationError("trace_metadata_invalid")
                 if item.get("memory_id") in deleted_ids:
                     removed += 1
                     continue
