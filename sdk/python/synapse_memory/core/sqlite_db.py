@@ -238,16 +238,17 @@ class SQLiteMemoryStore:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT OR REPLACE INTO memories (
-                    id, tenant_id, content, category, confidence, created_at,
+                    id, tenant_id, subject_ref, content, category, confidence, created_at,
                     last_accessed_at, access_count, token_cost,
                     embedding, feedback_multiplier, embedding_dimension, model_version,
                     supersedes, superseded_by, source_type, source_id, observed_at,
                     valid_from, valid_until, trust_level, supersession_reason,
                     retracted_at, retraction_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 memory["id"],
                 tenant_id,
+                memory.get("subject_ref"),
                 content,
                 memory["category"],
                 memory["confidence"],
