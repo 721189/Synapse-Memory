@@ -273,6 +273,15 @@ class SubjectErasureService:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
             if self.is_postgres:
+                # Use the same transaction-scoped advisory locks as insert_memory.
+                # Sorted acquisition prevents deadlocks when multiple key versions
+                # are active during HMAC key rotation.
+                for subject_ref in sorted(subject_refs):
+                    lock_scope = json.dumps([tenant_id, subject_ref], separators=(",", ":"))
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject:{lock_scope}",),
+                    )
                 cur.execute(
                     "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id FOR UPDATE",
                     (tenant_id, list(subject_refs)),
