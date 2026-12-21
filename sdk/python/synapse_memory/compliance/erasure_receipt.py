@@ -36,7 +36,7 @@ _MEMORY_TARGET_KEYS = {
 }
 _TRACE_TARGET_KEYS = {
     "target", "status", "attempted_events", "updated_events",
-    "evidence_removed", "remaining_hits",
+    "evidence_removed", "lineage_references_removed", "remaining_hits",
 }
 _ALLOWED_ERROR_CODES = {
     "storage_unavailable", "trace_metadata_invalid", "verification_failed",
