@@ -104,7 +104,7 @@ To verify that a receipt links to a known prior receipt, supply its payload hash
 synapse-memory-verify-erasure-receipt .\receipt-2.json --public-key .\erasure-public-key.txt --expected-previous-hash <prior-payload-sha256>
 ```
 
-The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature, and optional previous-hash link. A signature authenticates the receipt; it does not independently prove physical deletion.
+The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature, and optional previous-hash link. A signature authenticates the receipt and its recorded claims; it does not independently prove deletion completeness, physical erasure, removal from excluded systems, or legal compliance.
 
 ## 6. Storage and deployment notes
 
@@ -115,8 +115,9 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 - The tombstone ledger is append-only. There is no normal restore/unblock API in v0; do not delete tombstones manually to permit re-ingestion.
 - PostgreSQL runtime roles need the updated table grants. In migrate-then-run deployments, rerun `scripts/provision_db_roles.py` after migrations so the runtime role receives the explicit receipt-head and append-only receipt privileges.
 - Memory deletion, removal of deleted memory IDs from agent-run retrieval evidence, post-checks, receipt insertion, and chain-head advancement share one database transaction.
-- v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
+- v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls. For PostgreSQL, a successful SQL `DELETE` is a logical row-level deletion; it does not sanitize dead tuples or guarantee removal from write-ahead logs (WAL), point-in-time-recovery (PITR) archives, replication slots, replicas, backups, or storage snapshots. Treat WAL/PITR and replica copies as part of the backup/replication boundary, not as verified-erased data.
 - SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. Use the receipt's exclusions and your own retention/backup procedures when assessing coverage.
+- Existing memories without a subject reference are unclassified. A subject-scoped request cannot safely attribute or delete them; inventory and handle legacy records through a separately controlled migration or review.
 - Tombstones contain stable pseudonymous references and receipt hashes. They are not anonymous data. Their long-lived blocking purpose must be assessed in the controller's retention policy and with qualified counsel; v0 does not establish a legal retention basis or implement expiry.
 
 ## 7. Receipt retention
