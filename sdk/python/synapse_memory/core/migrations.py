@@ -395,11 +395,11 @@ def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
         CREATE OR REPLACE FUNCTION prevent_erasure_receipt_mutation()
         RETURNS trigger
         LANGUAGE plpgsql
-        AS $
+        AS $$
         BEGIN
             RAISE EXCEPTION 'erasure receipts are append-only';
         END;
-        $;
+        $$;
         """
     )
     cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_no_update ON erasure_receipts;")
@@ -493,11 +493,11 @@ def _m10_subject_erasure_tombstones_postgres(cur: Any) -> None:
         CREATE OR REPLACE FUNCTION prevent_subject_erasure_tombstone_mutation()
         RETURNS trigger
         LANGUAGE plpgsql
-        AS $
+        AS $$
         BEGIN
             RAISE EXCEPTION 'subject erasure tombstones are append-only';
         END;
-        $;
+        $$;
         """
     )
     cur.execute("DROP TRIGGER IF EXISTS trg_subject_erasure_tombstones_no_update ON subject_erasure_tombstones;")
