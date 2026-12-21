@@ -81,3 +81,52 @@ def test_deduplication_does_not_cross_subject_boundaries():
         assert {item["subject_ref"] for item in stored} == {first_ref, second_ref}
     finally:
         store.close()
+
+
+def test_sqlite_retrieval_isolates_subject_associated_memories():
+    keyring = SubjectReferenceKeyring({"v1": b"p" * 32}, "v1")
+    ref_a = keyring.derive("tenant-a", "subject-a")
+    ref_b = keyring.derive("tenant-a", "subject-b")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory({
+            **{
+                "id": "mem-a", "tenant_id": "tenant-a", "subject_ref": ref_a,
+                "content": "shared synthetic search phrase", "category": "fact",
+                "confidence": 0.9, "created_at": 100.0, "last_accessed_at": 100.0,
+                "access_count": 0, "token_cost": 10, "embedding": [1.0, 0.0],
+                "feedback_multiplier": 1.0,
+            }
+        })
+        store.insert_memory({
+            "id": "mem-b", "tenant_id": "tenant-a", "subject_ref": ref_b,
+            "content": "shared synthetic search phrase", "category": "fact",
+            "confidence": 0.9, "created_at": 100.0, "last_accessed_at": 100.0,
+            "access_count": 0, "token_cost": 10, "embedding": [1.0, 0.0],
+            "feedback_multiplier": 1.0,
+        })
+        store.insert_memory({
+            "id": "mem-shared", "tenant_id": "tenant-a", "subject_ref": None,
+            "content": "shared synthetic search phrase", "category": "fact",
+            "confidence": 0.9, "created_at": 100.0, "last_accessed_at": 100.0,
+            "access_count": 0, "token_cost": 10, "embedding": [1.0, 0.0],
+            "feedback_multiplier": 1.0,
+        })
+
+        vector_a = store.vector_search(
+            [1.0, 0.0], tenant_id="tenant-a", subject_ref=ref_a, subject_scoped=True
+        )
+        vector_unclassified = store.vector_search(
+            [1.0, 0.0], tenant_id="tenant-a", subject_ref=None, subject_scoped=True
+        )
+        lexical_a = store.lexical_search(
+            "shared synthetic", tenant_id="tenant-a", subject_ref=ref_a, subject_scoped=True
+        )
+        assert {item["id"] for item in vector_a} == {"mem-a"}
+        assert {item["id"] for item in vector_unclassified} == {"mem-shared"}
+        assert {item["id"] for item in lexical_a} == {"mem-a"}
+    finally:
+        store.close()
