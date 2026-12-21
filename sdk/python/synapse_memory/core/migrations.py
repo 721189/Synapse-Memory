@@ -22,7 +22,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 
 @dataclass
@@ -289,6 +289,131 @@ def _m8_subject_reference(cur: Any) -> None:
     )
 
 
+def _m9_erasure_receipt_ledger_sqlite(cur: Any) -> None:
+    """v9: Append-only signed erasure receipts and per-tenant chain heads."""
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipt_heads (
+            tenant_id TEXT PRIMARY KEY,
+            last_receipt_hash VARCHAR(64) NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipts (
+            tenant_id TEXT NOT NULL,
+            receipt_id VARCHAR(128) NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_sha256 VARCHAR(64) NOT NULL,
+            signing_key_id VARCHAR(128) NOT NULL,
+            signature TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, receipt_id),
+            UNIQUE (tenant_id, payload_sha256)
+        );
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_erasure_receipts_tenant_created "
+        "ON erasure_receipts(tenant_id, created_at DESC);"
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipts_no_update
+        BEFORE UPDATE ON erasure_receipts
+        BEGIN
+            SELECT RAISE(ABORT, 'erasure receipts are append-only');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipts_no_delete
+        BEFORE DELETE ON erasure_receipts
+        BEGIN
+            SELECT RAISE(ABORT, 'erasure receipts are append-only');
+        END;
+        """
+    )
+
+
+def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
+    """v9: Append-only signed erasure receipts and per-tenant chain heads with RLS."""
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipt_heads (
+            tenant_id VARCHAR(128) PRIMARY KEY,
+            last_receipt_hash VARCHAR(64) NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipts (
+            tenant_id VARCHAR(128) NOT NULL,
+            receipt_id VARCHAR(128) NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_sha256 VARCHAR(64) NOT NULL,
+            signing_key_id VARCHAR(128) NOT NULL,
+            signature TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, receipt_id),
+            UNIQUE (tenant_id, payload_sha256)
+        );
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_erasure_receipts_tenant_created "
+        "ON erasure_receipts(tenant_id, created_at DESC);"
+    )
+    for table, policy in (
+        ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+        ("erasure_receipts", "erasure_receipts_tenant_policy"),
+    ):
+        cur.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        cur.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+        cur.execute(f"DROP POLICY IF EXISTS {policy} ON {table};")
+        cur.execute(
+            f"""
+            CREATE POLICY {policy} ON {table}
+            FOR ALL
+            USING (
+                tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+                AND tenant_id IS NOT NULL
+            )
+            WITH CHECK (
+                tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+                AND tenant_id IS NOT NULL
+            );
+            """
+        )
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION prevent_erasure_receipt_mutation()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $
+        BEGIN
+            RAISE EXCEPTION 'erasure receipts are append-only';
+        END;
+        $;
+        """
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_no_update ON erasure_receipts;")
+    cur.execute(
+        "CREATE TRIGGER trg_erasure_receipts_no_update BEFORE UPDATE ON erasure_receipts "
+        "FOR EACH ROW EXECUTE FUNCTION prevent_erasure_receipt_mutation();"
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_no_delete ON erasure_receipts;")
+    cur.execute(
+        "CREATE TRIGGER trg_erasure_receipts_no_delete BEFORE DELETE ON erasure_receipts "
+        "FOR EACH ROW EXECUTE FUNCTION prevent_erasure_receipt_mutation();"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -298,6 +423,7 @@ MIGRATIONS: List[Migration] = [
     Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
     Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
     Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
 ]
 
 
