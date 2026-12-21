@@ -1253,8 +1253,16 @@ class PGVectorMemoryStore:
                     conditions.append("category = %s")
                     params.append(category)
                 if subject_scoped:
-                    conditions.append("subject_ref IS NULL" if subject_ref is None else "subject_ref = %s")
-                    if subject_ref is not None:
+                    if subject_ref is None:
+                        conditions.append("subject_ref IS NULL")
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        conditions.append("subject_ref = ANY(%s)")
+                        params.append(refs)
+                    else:
+                        conditions.append("subject_ref = %s")
                         params.append(subject_ref)
 
                 where_clause = "WHERE " + " AND ".join(conditions)

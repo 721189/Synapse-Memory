@@ -855,6 +855,46 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
 
+    def test_runtime_role_retrieval_includes_retained_subject_key_versions(self):
+        rotated_keyring = self.keyring.__class__(
+            {
+                "v1": b"postgres-subject-reference-key-32",
+                "v2": b"postgres-subject-reference-key-32-v2",
+            },
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        refs = rotated_keyring.derive_candidates(self.tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        old_id = "old_key_" + uuid.uuid4().hex
+        current_id = "current_key_" + uuid.uuid4().hex
+        other_id = "other_subject_" + uuid.uuid4().hex
+        other_ref = rotated_keyring.derive(self.tenant_id, self.subject_id + "_other")
+        other_tombstone = rotated_keyring.derive_tombstone_ref(
+            self.tenant_id, self.subject_id + "_other"
+        )
+        self.store.insert_memory(self._memory(old_id, self.tenant_id, refs[1], tombstone_ref))
+        self.store.insert_memory(self._memory(current_id, self.tenant_id, refs[0], tombstone_ref))
+        self.store.insert_memory(self._memory(other_id, self.tenant_id, other_ref, other_tombstone))
+
+        expected = {old_id, current_id}
+        dense = self.store.vector_search(
+            [0.1] * 384, top_k=10, tenant_id=self.tenant_id,
+            subject_ref=refs, subject_scoped=True,
+        )
+        lexical = self.store.lexical_search(
+            "synthetic PostgreSQL erasure integration fixture", top_k=10,
+            tenant_id=self.tenant_id, subject_ref=refs, subject_scoped=True,
+        )
+        hybrid = self.store.hybrid_search_sql(
+            query="synthetic PostgreSQL erasure integration fixture",
+            query_vec=[0.1] * 384, top_k=10, tenant_id=self.tenant_id,
+            subject_ref=refs, subject_scoped=True,
+        )
+        self.assertEqual({row["id"] for row in dense}, expected)
+        self.assertEqual({row["id"] for row in lexical}, expected)
+        self.assertEqual({row["id"] for row in hybrid}, expected)
+
     def test_runtime_role_concurrent_insert_cannot_race_past_erasure(self):
         import threading
 
