@@ -1463,6 +1463,60 @@ class PGVectorMemoryStore:
         finally:
             self._return_connection(conn)
 
+
+    def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
+        """Delete and verify subject-linked rows in one PostgreSQL transaction.
+
+        This compliance operation deliberately refuses the offline fallback
+        cache: an in-memory deletion is not evidence of durable database erasure.
+        Returns internal memory IDs for dependent trace-evidence cleanup only.
+        """
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        if not isinstance(tenant_id, str) or not tenant_id:
+            raise ValueError("tenant_id must be a non-empty string")
+        refs = tuple(dict.fromkeys(subject_refs or []))
+        if not refs or any(not SubjectReferenceKeyring.is_reference(ref) for ref in refs):
+            raise ValueError("subject_refs must contain valid versioned HMAC references")
+        if not self._connected or not HAS_PSYCOPG2:
+            raise RuntimeError("Persistent PostgreSQL storage is unavailable for subject deletion.")
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self._set_tenant_context(cur, tenant_id)
+                cur.execute(
+                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) "
+                    "ORDER BY id FOR UPDATE",
+                    (tenant_id, list(refs)),
+                )
+                memory_ids = [str(row[0]) for row in cur.fetchall()]
+                cur.execute(
+                    "DELETE FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(refs)),
+                )
+                deleted_count = max(0, int(cur.rowcount))
+                cur.execute(
+                    "SELECT COUNT(*) FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(refs)),
+                )
+                post_check_hits = int(cur.fetchone()[0])
+                if post_check_hits != 0 or deleted_count != len(memory_ids):
+                    raise RuntimeError("Subject deletion post-check failed.")
+            conn.commit()
+            return {
+                "deleted_count": deleted_count,
+                "post_check_hits": post_check_hits,
+                "memory_ids": memory_ids,
+            }
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise RuntimeError("Subject deletion transaction failed.") from exc
+        finally:
+            self._return_connection(conn)
+
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
         self._fallback_cache.pop(memory_id, None)
         if not self._connected or not HAS_PSYCOPG2:
