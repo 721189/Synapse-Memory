@@ -290,11 +290,13 @@ class PGVectorMemoryStore:
                         "Security violation: tenant_isolation_policy is missing from public.memories."
                     )
 
-                # Agent traces are a required v6 schema surface. A runtime-role
-                # deployment must prove both tables exist and enforce tenant RLS.
+                # Agent traces and erasure receipt tables are required schema surfaces.
+                # A runtime-role deployment must prove each exists and enforces tenant RLS.
                 for trace_table, trace_policy in (
                     ("agent_runs", "agent_runs_tenant_policy"),
                     ("agent_run_events", "agent_run_events_tenant_policy"),
+                    ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+                    ("erasure_receipts", "erasure_receipts_tenant_policy"),
                 ):
                     cur.execute("SELECT to_regclass(%s)", (f"public.{trace_table}",))
                     trace_table_row = cur.fetchone()
