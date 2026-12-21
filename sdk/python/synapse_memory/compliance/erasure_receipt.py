@@ -55,9 +55,9 @@ class ReceiptVerificationError(ValueError):
 def _signature_message(canonical_payload: bytes, key_id: str) -> bytes:
     """Bind the signing-key identifier to the signed receipt envelope."""
     return (
-        b"synapse-memory:erasure-receipt:v1\\x00"
+        b"synapse-memory:erasure-receipt:v1" + bytes((0,))
         + key_id.encode("ascii")
-        + b"\\x00"
+        + bytes((0,))
         + canonical_payload
     )
 
