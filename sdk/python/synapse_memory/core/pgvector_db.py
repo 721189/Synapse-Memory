@@ -792,7 +792,20 @@ class PGVectorMemoryStore:
         """
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
 
+        subject_ref = memory.get("subject_ref")
+        tombstone_ref = memory.get("tombstone_ref")
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if tombstone_ref is not None and (
+            not isinstance(tombstone_ref, str) or not tombstone_ref.startswith("t1:")
+        ):
+            raise ValueError("tombstone_ref must be a stable erasure reference")
+
         if not self._connected or not HAS_PSYCOPG2:
+            if subject_ref is not None:
+                # A disconnected cache cannot authoritatively check the durable
+                # tombstone ledger. Never accept subject-attributed writes offline.
+                raise RuntimeError("subject_erasure_check_unavailable")
             # Offline/dev mode only: with no database the in-process cache IS the
             # store. Previously every insert was mirrored here even when
             # PostgreSQL was connected, keeping a second plaintext copy of the
@@ -806,15 +819,20 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                subject_ref = memory.get("subject_ref")
-                if subject_ref is not None:
-                    # Transaction-scoped lock shared with SubjectErasureService.
-                    # The lock key is a canonical tuple to avoid delimiter ambiguity.
-                    lock_scope = json.dumps([tenant_id, subject_ref], separators=(",", ":"))
+                if tombstone_ref is not None:
+                    # Stable lock shared with erasure, independent of subject-ref rotation.
+                    lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
                     cur.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                        (f"synapse-memory:subject:{lock_scope}",),
+                        (f"synapse-memory:tombstone:{lock_scope}",),
                     )
+                    cur.execute(
+                        "SELECT 1 FROM subject_erasure_tombstones "
+                        "WHERE tenant_id = %s AND tombstone_ref = %s",
+                        (tenant_id, tombstone_ref),
+                    )
+                    if cur.fetchone() is not None:
+                        raise RuntimeError("subject_erased")
                 emb = memory.get("embedding", [])
                 if len(emb) != self.dimension:
                     raise RuntimeError(
@@ -831,16 +849,17 @@ class PGVectorMemoryStore:
                 projection = searchable_projection(plaintext)
                 cur.execute("""
                     INSERT INTO memories (
-                        id, tenant_id, subject_ref, content, content_plain, category, confidence, created_at,
+                        id, tenant_id, subject_ref, tombstone_ref, content, content_plain, category, confidence, created_at,
                         last_accessed_at, access_count, token_cost,
                         feedback_multiplier, embedding, embedding_dimension, model_version,
                         supersedes, superseded_by, source_type, source_id, observed_at,
                         valid_from, valid_until, trust_level, supersession_reason,
                         retracted_at, retraction_reason
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE SET
                         tenant_id = EXCLUDED.tenant_id,
                         subject_ref = EXCLUDED.subject_ref,
+                        tombstone_ref = EXCLUDED.tombstone_ref,
                         content = EXCLUDED.content,
                         content_plain = EXCLUDED.content_plain,
                         category = EXCLUDED.category,
@@ -866,7 +885,8 @@ class PGVectorMemoryStore:
                 """, (
                     memory["id"],
                     tenant_id,
-                    memory.get("subject_ref"),
+                    subject_ref,
+                    tombstone_ref,
                     ciphertext,
                     projection,
                     memory["category"],
