@@ -93,3 +93,22 @@ def test_offline_cli_verifies_saved_receipt_and_public_key(tmp_path):
         encoding="ascii",
     )
     assert main([str(receipt_path), "--public-key", str(public_key_path)]) == 0
+
+
+def test_verified_receipt_targets_require_consistent_deletion_and_post_checks():
+    payload = _payload()
+    payload["targets"][0]["remaining_count"] = 1
+    with pytest.raises(ValueError, match="complete deletion"):
+        canonicalize_receipt_payload(payload)
+
+    payload = _payload()
+    payload["targets"][1]["remaining_hits"] = 1
+    with pytest.raises(ValueError, match="clean post-check"):
+        canonicalize_receipt_payload(payload)
+
+
+def test_partial_receipt_cannot_claim_all_targets_verified_without_error():
+    payload = _payload()
+    payload["status"] = "PARTIAL"
+    with pytest.raises(ValueError, match="incomplete target"):
+        canonicalize_receipt_payload(payload)
