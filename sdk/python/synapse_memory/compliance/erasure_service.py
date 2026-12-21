@@ -364,7 +364,8 @@ class SubjectErasureService:
                 trace_target={
                     "target": "agent_run_evidence", "status": "FAILED",
                     "attempted_events": None, "updated_events": None,
-                    "evidence_removed": None, "remaining_hits": None,
+                    "evidence_removed": None, "lineage_references_removed": None,
+                    "remaining_hits": None,
                 },
                 previous_receipt_hash=previous_hash,
                 requested_at=requested_at,
