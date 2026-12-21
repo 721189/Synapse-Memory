@@ -362,6 +362,7 @@ class RunTraceStore:
         p = self._placeholder()
         events_updated = 0
         evidence_removed = 0
+        lineage_references_removed = 0
         with self._session(tenant, write=True) as (_conn, cur):
             cur.execute(
                 f"SELECT run_id, sequence_number, metadata_json "
@@ -382,12 +383,23 @@ class RunTraceStore:
                 evidence = metadata.get("memory_evidence", [])
                 if not isinstance(evidence, list):
                     raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
-                retained = [
-                    item for item in evidence
-                    if not isinstance(item, dict) or item.get("memory_id") not in ids
-                ]
-                removed = len(evidence) - len(retained)
-                if not removed:
+                retained = []
+                removed = 0
+                lineage_removed = 0
+                for item in evidence:
+                    if not isinstance(item, dict):
+                        retained.append(item)
+                        continue
+                    if item.get("memory_id") in ids:
+                        removed += 1
+                        continue
+                    cleaned = dict(item)
+                    for lineage_key in ("supersedes", "superseded_by"):
+                        if cleaned.get(lineage_key) in ids:
+                            cleaned.pop(lineage_key, None)
+                            lineage_removed += 1
+                    retained.append(cleaned)
+                if not removed and not lineage_removed:
                     continue
                 metadata["memory_evidence"] = retained
                 serialized = json.dumps(
@@ -401,9 +413,11 @@ class RunTraceStore:
                 )
                 events_updated += 1
                 evidence_removed += removed
+                lineage_references_removed += lineage_removed
         return {
             "events_updated": events_updated,
             "evidence_removed": evidence_removed,
+            "lineage_references_removed": lineage_references_removed,
         }
 
     def append_event(self, tenant_id: str, run_id: str, event: Mapping[str, Any]) -> Dict[str, Any]:
