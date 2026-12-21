@@ -124,7 +124,7 @@ class SubjectErasureService:
             cur.execute(
                 "INSERT OR IGNORE INTO erasure_receipt_heads "
                 "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
-                (tenant_id, "0" * 64, now),
+                (tenant_id, None, now),
             )
             cur.execute(
                 "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
