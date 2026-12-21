@@ -218,7 +218,7 @@ class MemoryManager:
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
                 "subject_ref": subject_ref,
-                "tombstone_ref": tombstone_ref,
+            "tombstone_ref": tombstone_ref,
                 "content": content,
                 "category": category,
                 "confidence": merged_confidence,
