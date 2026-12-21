@@ -214,9 +214,9 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
     stmts.append(
-        ("future tables created by the migration role: DML only",
+        ("future tables created by the migration role: read/append only by default",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "GRANT " + ", ".join(RUNTIME_TABLE_PRIVILEGES) + " ON TABLES TO " + rt,
+         "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES) + " ON TABLES TO " + rt,
          ())
     )
     return stmts
