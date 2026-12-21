@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import re
 import sqlite3
 import time
@@ -235,6 +236,14 @@ class SQLiteMemoryStore:
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
+        require_attribution = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if require_attribution and (subject_ref is None or tombstone_ref is None):
+            raise ValueError(
+                "subject_ref and tombstone_ref are required because subject attribution is enforced"
+            )
         if (subject_ref is None) != (tombstone_ref is None):
             raise ValueError("subject_ref and tombstone_ref must be supplied together")
         if tombstone_ref is not None and (
