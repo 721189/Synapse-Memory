@@ -15,7 +15,7 @@ class StubEmbedder:
 
 
 def test_memory_manager_persists_derived_subject_reference():
-    keyring = SubjectReferenceKeyring({"v1": b"s" * 32}, "v1")
+    keyring = SubjectReferenceKeyring({"v1": b"s" * 32}, "v1", tombstone_key=b"t" * 32)
     expected = keyring.derive("tenant-a", "external-subject-9")
     store = SQLiteMemoryStore(
         ":memory:",
@@ -27,6 +27,7 @@ def test_memory_manager_persists_derived_subject_reference():
             content="A test memory with no personal identifier.",
             tenant_id="tenant-a",
             subject_ref=expected,
+            tombstone_ref=keyring.derive_tombstone_ref("tenant-a", "external-subject-9"),
         )
         assert status == "CREATED"
         stored = next(item for item in store.get_all_memories(tenant_id="tenant-a") if item["id"] == memory_id)
@@ -54,7 +55,7 @@ def test_memory_manager_rejects_unversioned_or_malformed_subject_reference():
 
 
 def test_deduplication_does_not_cross_subject_boundaries():
-    keyring = SubjectReferenceKeyring({"v1": b"q" * 32}, "v1")
+    keyring = SubjectReferenceKeyring({"v1": b"q" * 32}, "v1", tombstone_key=b"t" * 32)
     store = SQLiteMemoryStore(
         ":memory:",
         encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
@@ -63,15 +64,19 @@ def test_deduplication_does_not_cross_subject_boundaries():
         manager = MemoryManager(store=store, embedder=StubEmbedder(), max_record_limit=20)
         first_ref = keyring.derive("tenant-a", "subject-one")
         second_ref = keyring.derive("tenant-a", "subject-two")
+        first_tombstone = keyring.derive_tombstone_ref("tenant-a", "subject-one")
+        second_tombstone = keyring.derive_tombstone_ref("tenant-a", "subject-two")
         first_id, first_status, _ = manager.ingest_with_deduplication(
             content="The same synthetic fact appears for two different subjects.",
             tenant_id="tenant-a",
             subject_ref=first_ref,
+            tombstone_ref=first_tombstone,
         )
         second_id, second_status, _ = manager.ingest_with_deduplication(
             content="The same synthetic fact appears for two different subjects.",
             tenant_id="tenant-a",
             subject_ref=second_ref,
+            tombstone_ref=second_tombstone,
         )
         assert first_status == "CREATED"
         assert second_status == "CREATED"
@@ -84,7 +89,7 @@ def test_deduplication_does_not_cross_subject_boundaries():
 
 
 def test_sqlite_retrieval_isolates_subject_associated_memories():
-    keyring = SubjectReferenceKeyring({"v1": b"p" * 32}, "v1")
+    keyring = SubjectReferenceKeyring({"v1": b"p" * 32}, "v1", tombstone_key=b"t" * 32)
     ref_a = keyring.derive("tenant-a", "subject-a")
     ref_b = keyring.derive("tenant-a", "subject-b")
     store = SQLiteMemoryStore(
@@ -94,7 +99,7 @@ def test_sqlite_retrieval_isolates_subject_associated_memories():
     try:
         store.insert_memory({
             **{
-                "id": "mem-a", "tenant_id": "tenant-a", "subject_ref": ref_a,
+                "id": "mem-a", "tenant_id": "tenant-a", "subject_ref": ref_a, "tombstone_ref": keyring.derive_tombstone_ref("tenant-a", "subject-a"),
                 "content": "shared synthetic search phrase", "category": "fact",
                 "confidence": 0.9, "created_at": 100.0, "last_accessed_at": 100.0,
                 "access_count": 0, "token_cost": 10, "embedding": [1.0, 0.0],
@@ -102,7 +107,7 @@ def test_sqlite_retrieval_isolates_subject_associated_memories():
             }
         })
         store.insert_memory({
-            "id": "mem-b", "tenant_id": "tenant-a", "subject_ref": ref_b,
+            "id": "mem-b", "tenant_id": "tenant-a", "subject_ref": ref_b, "tombstone_ref": keyring.derive_tombstone_ref("tenant-a", "subject-b"),
             "content": "shared synthetic search phrase", "category": "fact",
             "confidence": 0.9, "created_at": 100.0, "last_accessed_at": 100.0,
             "access_count": 0, "token_cost": 10, "embedding": [1.0, 0.0],
