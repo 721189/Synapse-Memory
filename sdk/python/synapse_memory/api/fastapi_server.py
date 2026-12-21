@@ -945,7 +945,7 @@ def ingest_memory(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Subject-level association is not configured.",
             )
-        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+        subject_ref = subject_ref_keyring.derive_candidates(effective_tenant, payload.subject_id)
         tombstone_ref = subject_ref_keyring.derive_tombstone_ref(effective_tenant, payload.subject_id)
 
     global _ingest_success, _ingest_errors
@@ -1170,7 +1170,7 @@ def query_memory(
         candidate_docs = [
             memory for memory in candidate_docs
             if is_retrieval_eligible(memory, retrieval_as_of)
-            and memory.get("subject_ref") == subject_ref
+            and memory.get("subject_ref") in (set(subject_ref) if subject_ref is not None else {None})
         ]
 
         # Empty candidate sets still pass through packing and trace correlation.

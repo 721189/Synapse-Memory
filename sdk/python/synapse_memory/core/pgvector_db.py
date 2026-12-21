@@ -9,7 +9,7 @@ import math
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.encryption import (
@@ -1094,7 +1094,7 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
-        subject_ref: Optional[str] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
         subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
@@ -1109,7 +1109,7 @@ class PGVectorMemoryStore:
                     continue
                 if category and mem.get("category") != category:
                     continue
-                if subject_scoped and mem.get("subject_ref") != subject_ref:
+                if subject_scoped and mem.get("subject_ref") not in (set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}):
                     continue
                 if not is_retrieval_eligible(mem, as_of):
                     continue
@@ -1149,8 +1149,16 @@ class PGVectorMemoryStore:
                     conditions.append("category = %s")
                     params.append(category)
                 if subject_scoped:
-                    conditions.append("subject_ref IS NULL" if subject_ref is None else "subject_ref = %s")
-                    if subject_ref is not None:
+                    if subject_ref is None:
+                        conditions.append("subject_ref IS NULL")
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        conditions.append("subject_ref = ANY(%s)")
+                        params.append(refs)
+                    else:
+                        conditions.append("subject_ref = %s")
                         params.append(subject_ref)
 
                 where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
@@ -1190,7 +1198,7 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
-        subject_ref: Optional[str] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
         subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
@@ -1208,7 +1216,7 @@ class PGVectorMemoryStore:
                     continue
                 if category and mem.get("category") != category:
                     continue
-                if subject_scoped and mem.get("subject_ref") != subject_ref:
+                if subject_scoped and mem.get("subject_ref") not in (set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}):
                     continue
                 words = set(mem.get("content", "").lower().split())
                 overlap = len(query_terms.intersection(words))
@@ -1287,7 +1295,7 @@ class PGVectorMemoryStore:
         tenant_id: Optional[str] = None,
         candidate_pool: int = 100,
         temporal_as_of: Optional[float] = None,
-        subject_ref: Optional[str] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
         subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """Single-query hybrid retrieval pushed down into PostgreSQL.
@@ -1325,15 +1333,23 @@ class PGVectorMemoryStore:
                     params.append(category)
                 subject_clause = ""
                 if subject_scoped:
-                    subject_clause = "AND subject_ref IS NULL" if subject_ref is None else "AND subject_ref = %s"
-                    if subject_ref is not None:
+                    if subject_ref is None:
+                        subject_clause = "AND subject_ref IS NULL"
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        subject_clause = "AND subject_ref = ANY(%s)"
+                        params.append(refs)
+                    else:
+                        subject_clause = "AND subject_ref = %s"
                         params.append(subject_ref)
                 distance_sql = self._vector_distance_sql("%s")
                 params.extend([emb_str, candidate_pool, query, query, as_of, as_of, as_of])
                 if category:
                     params.append(category)
                 if subject_scoped and subject_ref is not None:
-                    params.append(subject_ref)
+                    params.append(list(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else subject_ref)
                 params.extend([query, candidate_pool, top_k])
 
                 sql = f"""

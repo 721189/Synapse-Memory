@@ -61,3 +61,35 @@ def test_sqlite_subject_delete_rejects_empty_or_invalid_references():
             store.delete_subject_memories("tenant-a", ["not-a-reference"])
     finally:
         store.close()
+
+
+def test_sqlite_subject_retrieval_includes_retained_key_versions_only():
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32, "v2": b"s" * 32},
+        "v2",
+        tombstone_key=b"t" * 32,
+    )
+    refs = keyring.derive_candidates("tenant-a", "subject-a")
+    other_ref = keyring.derive("tenant-a", "subject-b")
+    tombstone = keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    other_tombstone = keyring.derive_tombstone_ref("tenant-a", "subject-b")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(_memory("old-key-memory", "tenant-a", refs[1], tombstone))
+        store.insert_memory(_memory("current-key-memory", "tenant-a", refs[0], tombstone))
+        store.insert_memory(_memory("other-subject-memory", "tenant-a", other_ref, other_tombstone))
+        dense = store.vector_search(
+            [0.1, 0.2], top_k=10, tenant_id="tenant-a",
+            subject_ref=refs, subject_scoped=True,
+        )
+        lexical = store.lexical_search(
+            "synthetic test", top_k=10, tenant_id="tenant-a",
+            subject_ref=refs, subject_scoped=True,
+        )
+        assert {row["id"] for row in dense} == {"old-key-memory", "current-key-memory"}
+        assert {row["id"] for row in lexical} == {"old-key-memory", "current-key-memory"}
+    finally:
+        store.close()

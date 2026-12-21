@@ -4,7 +4,7 @@ import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.encryption import (
@@ -556,7 +556,7 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
-        subject_ref: Optional[str] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
         subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
@@ -574,10 +574,11 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
+        subject_refs = set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}
         memories = [
             m for m in memories
             if is_retrieval_eligible(m, as_of)
-            and (not subject_scoped or m.get("subject_ref") == subject_ref)
+            and (not subject_scoped or m.get("subject_ref") in subject_refs)
         ]
 
         mag_q = sum(a * a for a in query_vec) ** 0.5
@@ -605,7 +606,7 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
-        subject_ref: Optional[str] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
         subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
@@ -620,10 +621,11 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
+        subject_refs = set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}
         memories = [
             m for m in memories
             if is_retrieval_eligible(m, as_of)
-            and (not subject_scoped or m.get("subject_ref") == subject_ref)
+            and (not subject_scoped or m.get("subject_ref") in subject_refs)
         ]
 
         query_terms = set(query.lower().split())
