@@ -800,9 +800,10 @@ class PGVectorMemoryStore:
         if (subject_ref is None) != (tombstone_ref is None):
             raise ValueError("subject_ref and tombstone_ref must be supplied together")
         if tombstone_ref is not None and (
-            not isinstance(tombstone_ref, str) or not tombstone_ref.startswith("t1:")
+            not isinstance(tombstone_ref, str)
+            or re.fullmatch(r"t1:[a-f0-9]{64}", tombstone_ref) is None
         ):
-            raise ValueError("tombstone_ref must be a stable erasure reference")
+            raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
 
         if not self._connected or not HAS_PSYCOPG2:
             if subject_ref is not None:
