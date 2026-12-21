@@ -109,7 +109,6 @@ class SubjectErasureService:
         return "%s" if self.is_postgres else "?"
 
     def _lock_chain_head(self, cur: Any, tenant_id: str) -> Optional[str]:
-        p = self._placeholder()
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
         if self.is_postgres:
             cur.execute(
@@ -273,7 +272,6 @@ class SubjectErasureService:
         try:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
-            p = self._placeholder()
             if self.is_postgres:
                 cur.execute(
                     "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id FOR UPDATE",
