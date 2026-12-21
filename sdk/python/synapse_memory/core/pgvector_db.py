@@ -1011,6 +1011,8 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[str] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Executes native pgvector cosine distance search using HNSW index:
@@ -1023,6 +1025,8 @@ class PGVectorMemoryStore:
                 if tenant_id and mem.get("tenant_id") != tenant_id:
                     continue
                 if category and mem.get("category") != category:
+                    continue
+                if subject_scoped and mem.get("subject_ref") != subject_ref:
                     continue
                 if not is_retrieval_eligible(mem, as_of):
                     continue
@@ -1061,6 +1065,10 @@ class PGVectorMemoryStore:
                 if category:
                     conditions.append("category = %s")
                     params.append(category)
+                if subject_scoped:
+                    conditions.append("subject_ref IS NULL" if subject_ref is None else "subject_ref = %s")
+                    if subject_ref is not None:
+                        params.append(subject_ref)
 
                 where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
                 params.extend([emb_str, top_k])
@@ -1099,6 +1107,8 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[str] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Executes native PostgreSQL Full-Text Search ranking using GIN tsvector index:
@@ -1114,6 +1124,8 @@ class PGVectorMemoryStore:
                 if tenant_id and mem.get("tenant_id") != tenant_id:
                     continue
                 if category and mem.get("category") != category:
+                    continue
+                if subject_scoped and mem.get("subject_ref") != subject_ref:
                     continue
                 words = set(mem.get("content", "").lower().split())
                 overlap = len(query_terms.intersection(words))
@@ -1149,6 +1161,10 @@ class PGVectorMemoryStore:
                 if category:
                     conditions.append("category = %s")
                     params.append(category)
+                if subject_scoped:
+                    conditions.append("subject_ref IS NULL" if subject_ref is None else "subject_ref = %s")
+                    if subject_ref is not None:
+                        params.append(subject_ref)
 
                 where_clause = "WHERE " + " AND ".join(conditions)
 
@@ -1188,6 +1204,8 @@ class PGVectorMemoryStore:
         tenant_id: Optional[str] = None,
         candidate_pool: int = 100,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[str] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """Single-query hybrid retrieval pushed down into PostgreSQL.
 
@@ -1222,10 +1240,17 @@ class PGVectorMemoryStore:
                 if category:
                     cat_clause = "AND category = %s"
                     params.append(category)
+                subject_clause = ""
+                if subject_scoped:
+                    subject_clause = "AND subject_ref IS NULL" if subject_ref is None else "AND subject_ref = %s"
+                    if subject_ref is not None:
+                        params.append(subject_ref)
                 distance_sql = self._vector_distance_sql("%s")
                 params.extend([emb_str, candidate_pool, query, query, as_of, as_of, as_of])
                 if category:
                     params.append(category)
+                if subject_scoped and subject_ref is not None:
+                    params.append(subject_ref)
                 params.extend([query, candidate_pool, top_k])
 
                 sql = f"""
@@ -1237,6 +1262,7 @@ class PGVectorMemoryStore:
                       AND superseded_by IS NULL
                       {temporal_clause}
                       {cat_clause}
+                      {subject_clause}
                     ORDER BY {distance_sql}
                     LIMIT %s
                 ),
@@ -1249,6 +1275,7 @@ class PGVectorMemoryStore:
                       AND superseded_by IS NULL
                       {temporal_clause}
                       {cat_clause}
+                      {subject_clause}
                     ORDER BY ts_rank(search_vector, plainto_tsquery('english', %s)) DESC
                     LIMIT %s
                 ),
