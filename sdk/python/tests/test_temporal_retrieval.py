@@ -69,11 +69,12 @@ class TestPythonClientTemporalMethods(unittest.TestCase):
                 constraints = [{"kind": "authorization", "text": "Do not access another tenant."}]
                 result = client.retrieve(
                     "project deployment", as_of=100.0, run_id="run_123",
-                    protected_constraints=constraints,
+                    protected_constraints=constraints, subject_id="subject-opaque",
                 )
             self.assertEqual(request.call_args.args[2]["asOf"], 100.0)
             self.assertEqual(request.call_args.args[2]["run_id"], "run_123")
             self.assertEqual(request.call_args.args[2]["protected_constraints"], constraints)
+            self.assertEqual(request.call_args.args[2]["subject_id"], "subject-opaque")
             self.assertEqual(result.retrieval_as_of, 100.0)
             self.assertEqual(result.retrieval_id, "ret_test")
             self.assertEqual(result.protected_constraints_count, 1)
