@@ -125,6 +125,28 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
 
+    def test_receipt_tables_get_append_only_and_chain_head_grants(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("erasure_receipt_heads",),
+            append_only_tables=("erasure_receipts",),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.erasure_receipt_heads TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.erasure_receipts TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.erasure_receipts FROM "synapse_app"',
+            statements,
+        )
+
     def test_migration_role_may_create_objects_but_runtime_may_not(self):
         for label, sql, _p in self.plan:
             if "GRANT CREATE" in sql:
@@ -231,6 +253,21 @@ class TestVerificationLogic(unittest.TestCase):
         joined = " | ".join(failures)
         self.assertIn("missing required INSERT on public.agent_runs", joined)
         self.assertIn("must NOT hold TRUNCATE on public.agent_run_events", joined)
+
+    def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
+        receipt_privs = {
+            "erasure_receipts": {
+                "SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            }
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN,
+            append_only_table_privs=receipt_privs,
+        )
+        self.assertIn("must NOT hold UPDATE on public.erasure_receipts", " | ".join(failures))
 
     def test_evaluate_privileges_is_clean_for_a_compliant_role(self):
         failures, advisories = self.mod.evaluate_privileges(
