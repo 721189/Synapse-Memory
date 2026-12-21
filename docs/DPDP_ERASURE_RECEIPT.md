@@ -51,6 +51,14 @@ The API derives the tenant-scoped HMAC reference at the trusted boundary. The ra
 
 Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request.
 
+Python SDK callers can use the same association consistently:
+
+```python
+client.create_memory("A memory", subject_id="customer-record-opaque-id")
+result = client.retrieve("What do we know?", subject_id="customer-record-opaque-id")
+receipt_result = client.erase_subject("customer-record-opaque-id")
+```
+
 ## 4. Request deletion
 
 The endpoint is:
@@ -95,3 +103,7 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 - Memory deletion, removal of deleted memory IDs from agent-run retrieval evidence, post-checks, receipt insertion, and chain-head advancement share one database transaction.
 - v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
 - SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. Use the receipt's exclusions and your own retention/backup procedures when assessing coverage.
+
+## 7. Receipt retention
+
+The receipt ledger is append-only in v0 and stores the pseudonymous subject_ref for audit linkage. That value is still pseudonymous personal data, not anonymous data. v0 does not implement a retention schedule or purge workflow for receipts. Define and approve a retention policy before production use; do not assume the ledger can be retained indefinitely or is exempt from applicable retention and deletion obligations.
