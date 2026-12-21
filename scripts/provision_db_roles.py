@@ -67,7 +67,7 @@ FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES"
 AUTH_TABLES = ("api_keys", "auth_audit_logs")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
 MUTABLE_STATE_TABLES = ("erasure_receipt_heads",)
-APPEND_ONLY_TABLES = ("erasure_receipts",)
+APPEND_ONLY_TABLES = ("erasure_receipts", "subject_erasure_tombstones")
 
 VERIFY_ROLE_ATTRS_SQL = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin "
