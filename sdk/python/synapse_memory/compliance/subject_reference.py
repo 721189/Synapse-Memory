@@ -96,7 +96,10 @@ class SubjectReferenceKeyring:
     def _encode_component(value: str, field_name: str, max_bytes: int) -> bytes:
         if not isinstance(value, str) or not value:
             raise ValueError(f"{field_name} must be a non-empty string")
-        encoded = value.encode("utf-8")
+        try:
+            encoded = value.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as exc:
+            raise ValueError(f"{field_name} must be valid UTF-8 text") from exc
         if len(encoded) > max_bytes or b"\x00" in encoded:
             raise ValueError(f"{field_name} is too long or contains a forbidden NUL byte")
         return encoded
