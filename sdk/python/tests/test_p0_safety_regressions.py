@@ -101,8 +101,8 @@ class TestPgvectorFieldEncryption(unittest.TestCase):
         })
         sql, params = cursor.executed[-1]
         self.assertIn("content_plain", sql)
-        stored_content = params[2]
-        stored_plain = params[3]
+        stored_content = params[3]
+        stored_plain = params[4]
         self.assertNotIn("secret plans", stored_content)
         self.assertEqual(stored_plain, "secret plans")
 
