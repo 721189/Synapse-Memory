@@ -352,7 +352,6 @@ class RunTraceStore:
             raise ValueError("retrieval metadata exceeds the 64 KiB limit")
         return metadata
 
-
     def remove_memory_evidence(self, tenant_id: str, memory_ids: List[str]) -> Dict[str, int]:
         """Remove deleted memory IDs from retrieval evidence without deleting run history.
 
