@@ -47,6 +47,19 @@ from synapse_memory.core.auth import (
 logger = logging.getLogger("SynapseGateway")
 logging.basicConfig(level=logging.INFO)
 
+def _validate_subject_identifier(value: str) -> str:
+    """Reject identifiers that cannot be safely and consistently HMAC-derived."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    try:
+        encoded = value.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("subject_id must be valid UTF-8 text") from exc
+    if len(encoded) > 1024 or b"\x00" in encoded:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    return value
+
+
 # Subject-level association is opt-in and requires durable, explicitly managed
 # HMAC key material. A partial/invalid configuration aborts startup rather than
 # silently disabling subject tracking.
@@ -526,6 +539,11 @@ class IngestRequest(SynapseAPIModel):
     trust_level: Literal["unverified", "low", "medium", "high", "authoritative"] = "unverified"
     subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier; never persisted")
 
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
+
     @model_validator(mode="after")
     def validate_provenance_window(self):
         if self.valid_from is not None and self.valid_until is not None and self.valid_until <= self.valid_from:
@@ -543,6 +561,11 @@ class SubjectErasureRequest(SynapseAPIModel):
         None, alias="tenantId", min_length=1, max_length=128,
         pattern=r"^[A-Za-z0-9_\-\.]+$",
     )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: str) -> str:
+        return _validate_subject_identifier(value)
 
 
 class IngestResponse(SynapseAPIModel):
@@ -576,6 +599,12 @@ class QueryRequest(SynapseAPIModel):
     category: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$", description="Optional category filter")
     tenant_id: Optional[str] = Field(None, alias="tenantId", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$", description="Target tenant ID")
     subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier for retrieval isolation")
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
+
     as_of: Optional[float] = Field(None, ge=0, allow_inf_nan=False, alias="asOf", description="Evaluate temporal validity at this Unix timestamp")
     run_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$", description="Optionally attach this retrieval to an active tenant-scoped agent run")
     protected_constraints: List[ProtectedConstraint] = Field(

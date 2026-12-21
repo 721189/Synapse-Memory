@@ -131,3 +131,18 @@ def test_postgres_store_rejects_unversioned_subject_reference_before_fallback():
     memory["tombstone_ref"] = "t1:" + ("b" * 64)
     with pytest.raises(ValueError, match="subject_ref must be a versioned HMAC reference"):
         store.insert_memory(memory)
+
+
+def test_subject_identifier_validation_rejects_nul_and_oversized_utf8_values():
+    from pydantic import ValidationError
+
+    invalid_values = ("\x00", "é" * 513)
+    model_inputs = (
+        (server.IngestRequest, lambda value: {"content": "test", "subject_id": value}),
+        (server.QueryRequest, lambda value: {"prompt": "test", "subject_id": value}),
+        (server.SubjectErasureRequest, lambda value: {"subject_id": value}),
+    )
+    for model, build_input in model_inputs:
+        for value in invalid_values:
+            with pytest.raises(ValidationError, match="subject_id"):
+                model(**build_input(value))
