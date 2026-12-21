@@ -456,7 +456,6 @@ class SQLiteMemoryStore:
             conn.commit()
             return changed
 
-
     def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
         """Delete all rows for one subject within one tenant and verify the result.
 
