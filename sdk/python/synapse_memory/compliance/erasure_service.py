@@ -169,13 +169,11 @@ class SubjectErasureService:
         return row[name] if hasattr(row, "keys") else row[index]
 
     def _scrub_trace_evidence(
-        self, cur: Any, tenant_id: str, memory_ids: List[str]
+        self, cur: Any, tenant_id: str, memory_ids: List[str],
+        subject_refs: Tuple[str, ...],
     ) -> Dict[str, int]:
-        if not memory_ids:
-            return {
-                "attempted_events": 0, "updated_events": 0,
-                "evidence_removed": 0, "lineage_references_removed": 0, "remaining_hits": 0,
-            }
+        # Subject references are persisted in new trace evidence so cleanup still
+        # works after the corresponding memory row has already been hard-deleted.
         p = self._placeholder()
         query = (
             f"SELECT run_id, sequence_number, metadata_json FROM agent_run_events "
@@ -186,6 +184,7 @@ class SubjectErasureService:
         cur.execute(query, (tenant_id,))
         rows = cur.fetchall()
         deleted_ids = set(memory_ids)
+        deleted_subject_refs = set(subject_refs)
         updated_events = 0
         evidence_removed = 0
         lineage_references_removed = 0
@@ -208,7 +207,10 @@ class SubjectErasureService:
             for item in evidence:
                 if not isinstance(item, dict):
                     raise ErasureOperationError("trace_metadata_invalid")
-                if item.get("memory_id") in deleted_ids:
+                if (
+                    item.get("memory_id") in deleted_ids
+                    or item.get("subject_ref") in deleted_subject_refs
+                ):
                     removed += 1
                     continue
                 cleaned = dict(item)
@@ -252,6 +254,7 @@ class SubjectErasureService:
                 1 for item in evidence
                 if isinstance(item, dict) and (
                     item.get("memory_id") in deleted_ids
+                    or item.get("subject_ref") in deleted_subject_refs
                     or item.get("supersedes") in deleted_ids
                     or item.get("superseded_by") in deleted_ids
                 )
@@ -326,7 +329,7 @@ class SubjectErasureService:
             if remaining_count or deleted_count != len(memory_ids):
                 raise ErasureOperationError("verification_failed")
 
-            trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids)
+            trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
                 subject_ref=subject_refs[0],
