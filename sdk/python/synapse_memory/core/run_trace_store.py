@@ -25,6 +25,7 @@ __all__ = [
 _ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _FINGERPRINT_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+_SUBJECT_REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}$")
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _ALLOWED_REASONS = {
     "succeeded", "failed", "aborted", "limit_exceeded", "timed_out",
@@ -50,7 +51,7 @@ _ALLOWED_EVIDENCE_KEYS = {
     "memory_id", "rank", "score_components", "token_cost", "packed",
     "created_at", "supersedes", "superseded_by", "source_type", "source_id",
     "observed_at", "valid_from", "valid_until", "trust_level",
-    "supersession_reason", "retracted_at", "retraction_reason",
+    "supersession_reason", "retracted_at", "retraction_reason", "subject_ref",
 }
 
 
@@ -292,6 +293,11 @@ class RunTraceStore:
                 "token_cost": token_cost,
                 "packed": packed,
             }
+            subject_ref = item.get("subject_ref")
+            if subject_ref is not None:
+                if not isinstance(subject_ref, str) or not _SUBJECT_REF_RE.fullmatch(subject_ref):
+                    raise ValueError("memory evidence subject_ref is invalid")
+                normalized["subject_ref"] = subject_ref
             created_at = item.get("created_at")
             if created_at is not None:
                 if isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at):
