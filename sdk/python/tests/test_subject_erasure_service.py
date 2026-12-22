@@ -258,3 +258,34 @@ def test_subject_erasure_scrubs_trace_after_memory_row_was_hard_deleted():
         assert json.loads(row[0])["memory_evidence"] == []
     finally:
         store.close()
+
+
+def test_legacy_orphan_trace_evidence_produces_partial_not_completed_receipt():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store)
+    try:
+        subject_id = "subject-with-legacy-orphan"
+        subject_ref = keyring.derive("tenant-a", subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
+        store.insert_memory(_memory("mem_legacy_orphan", "tenant-a", subject_ref, tombstone_ref))
+        # Simulate a pre-attribution trace: it has a memory ID but no subject_ref.
+        _retrieval_trace(traces, "tenant-a", "run-legacy-orphan", "mem_legacy_orphan")
+        with store._get_connection() as conn:
+            conn.execute(
+                "DELETE FROM memories WHERE tenant_id = ? AND id = ?",
+                ("tenant-a", "mem_legacy_orphan"),
+            )
+            conn.commit()
+
+        result = service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "PARTIAL"
+        assert verify_signed_receipt(result["receipt"], signer._private_key.public_key())
+        assert result["receipt"]["payload"]["error_codes"] == [
+            "trace_attribution_unverifiable"
+        ]
+    finally:
+        store.close()
