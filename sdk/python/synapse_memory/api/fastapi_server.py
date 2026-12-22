@@ -667,6 +667,8 @@ class RunCreateRequest(SynapseAPIModel):
 class MemoryEvidenceRequest(SynapseAPIModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     memory_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    # Pseudonymous tenant-scoped lineage; never the raw external subject ID.
+    subject_ref: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}$")
     rank: int = Field(..., ge=1, le=10000)
     score_components: Dict[str, float] = Field(default_factory=dict, max_length=8)
     token_cost: int = Field(0, ge=0, le=100000)
@@ -1241,6 +1243,7 @@ def query_memory(
                     scores[key] = float(value)
             item: Dict[str, Any] = {
                 "memory_id": node["id"],
+                "subject_ref": node.get("subject_ref"),
                 "rank": rank,
                 "score_components": scores,
                 "token_cost": max(0, int(node.get("token_cost", 0) or 0)),
