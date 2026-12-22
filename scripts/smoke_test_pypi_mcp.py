@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "synapse_list_agent_runs",
     "synapse_get_agent_run",
     "synapse_list_agent_run_events",
+    "synapse_erase_subject",
 }
 
 
