@@ -185,6 +185,47 @@ class SubjectErasureService:
         rows = cur.fetchall()
         deleted_ids = set(memory_ids)
         deleted_subject_refs = set(subject_refs)
+
+        # Legacy trace evidence written before subject_ref attribution may still
+        # be resolved through its live memory row. If that row is already gone,
+        # its owner is unknowable: fail closed rather than issue a false COMPLETE.
+        legacy_memory_refs = set()
+        for row in rows:
+            raw = self._row_value(row, 2, "metadata_json") or "{}"
+            try:
+                metadata = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ErasureOperationError("trace_metadata_invalid") from exc
+            if not isinstance(metadata, dict):
+                raise ErasureOperationError("trace_metadata_invalid")
+            evidence = metadata.get("memory_evidence", [])
+            if not isinstance(evidence, list):
+                raise ErasureOperationError("trace_metadata_invalid")
+            for item in evidence:
+                if not isinstance(item, dict):
+                    raise ErasureOperationError("trace_metadata_invalid")
+                if item.get("subject_ref") is not None:
+                    continue
+                for key in ("memory_id", "supersedes", "superseded_by"):
+                    value = item.get(key)
+                    if isinstance(value, str) and value not in deleted_ids:
+                        legacy_memory_refs.add(value)
+
+        existing_legacy_refs = set()
+        legacy_refs = sorted(legacy_memory_refs)
+        for offset in range(0, len(legacy_refs), 500):
+            batch = legacy_refs[offset:offset + 500]
+            marks = ", ".join(p for _ in batch)
+            cur.execute(
+                f"SELECT id FROM memories WHERE tenant_id = {p} AND id IN ({marks})",
+                (tenant_id, *batch),
+            )
+            existing_legacy_refs.update(
+                str(self._row_value(row, 0, "id")) for row in cur.fetchall()
+            )
+        if legacy_memory_refs - existing_legacy_refs:
+            raise ErasureOperationError("trace_attribution_unverifiable")
+
         updated_events = 0
         evidence_removed = 0
         lineage_references_removed = 0
@@ -403,7 +444,7 @@ class SubjectErasureService:
                 error_codes=(error_code if error_code in {
                     "storage_unavailable", "trace_metadata_invalid",
                     "verification_failed", "receipt_persistence_failed",
-                    "operation_failed",
+                    "trace_attribution_unverifiable", "operation_failed",
                 } else "operation_failed",),
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
