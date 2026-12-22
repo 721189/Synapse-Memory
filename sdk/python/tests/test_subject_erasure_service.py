@@ -35,7 +35,7 @@ def _memory(memory_id, tenant_id, subject_ref, tombstone_ref):
     }
 
 
-def _retrieval_trace(traces, tenant_id, run_id, memory_id):
+def _retrieval_trace(traces, tenant_id, run_id, memory_id, subject_ref=None):
     traces.create_run(tenant_id, run_id)
     traces.append_event(tenant_id, run_id, {
         "schema_version": 1,
@@ -54,7 +54,10 @@ def _retrieval_trace(traces, tenant_id, run_id, memory_id):
         "run_status": RunStatus.RUNNING.value,
         "retrieval_id": "ret_erasure_test",
         "memory_evidence": [
-            {"memory_id": memory_id, "rank": 1, "token_cost": 10, "packed": True}
+            {
+                "memory_id": memory_id, "rank": 1, "token_cost": 10, "packed": True,
+                **({"subject_ref": subject_ref} if subject_ref is not None else {}),
+            }
         ],
     })
 
@@ -208,5 +211,50 @@ def test_trace_metadata_failure_rolls_back_deletion_and_records_partial_receipt(
                 ("tenant-a", tombstone_ref),
             ).fetchone()[0]
         assert tombstones == 0
+    finally:
+        store.close()
+
+
+def test_subject_erasure_scrubs_trace_after_memory_row_was_hard_deleted():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store)
+    try:
+        subject_id = "subject-with-predeleted-memory"
+        subject_ref = keyring.derive("tenant-a", subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
+        store.insert_memory(_memory("mem_predeleted", "tenant-a", subject_ref, tombstone_ref))
+        _retrieval_trace(
+            traces, "tenant-a", "run-predeleted", "mem_predeleted",
+            subject_ref=subject_ref,
+        )
+
+        # Reproduce the review finding: the memory is gone before the subject
+        # erasure request, while its persisted trace evidence still exists.
+        with store._get_connection() as conn:
+            conn.execute(
+                "DELETE FROM memories WHERE tenant_id = ? AND id = ?",
+                ("tenant-a", "mem_predeleted"),
+            )
+            conn.commit()
+
+        result = service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "COMPLETED"
+        assert verify_signed_receipt(result["receipt"], signer._private_key.public_key())
+        trace_target = result["receipt"]["payload"]["targets"][1]
+        assert trace_target["evidence_removed"] == 1
+        assert trace_target["remaining_hits"] == 0
+        assert result["receipt"]["payload"]["targets"][0]["deleted_count"] == 0
+
+        with store._get_connection() as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM agent_run_events "
+                "WHERE tenant_id = ? AND run_id = ? AND event_id = ?",
+                ("tenant-a", "run-predeleted", "evt_retrieval"),
+            ).fetchone()
+        assert json.loads(row[0])["memory_evidence"] == []
     finally:
         store.close()
