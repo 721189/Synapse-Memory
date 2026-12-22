@@ -14,14 +14,13 @@ os.environ.setdefault("SYNAPSE_API_KEY", "mcp-package-smoke-test")
 
 from mcp import Client, StdioServerParameters  # noqa: E402
 
-EXPECTED_TOOLS = {
+BASE_EXPECTED_TOOLS = {
     "synapse_retrieve_memory",
     "synapse_create_memory",
     "synapse_list_memories",
     "synapse_list_agent_runs",
     "synapse_get_agent_run",
     "synapse_list_agent_run_events",
-    "synapse_erase_subject",
 }
 
 
@@ -32,6 +31,13 @@ async def main() -> None:
     assert version == expected_version, (
         f"Expected package {expected_version}, got {version}"
     )
+    # The published-package workflow intentionally tests the still-published
+    # 1.5.2 release while the 1.5.3 candidate is under review. Keep the
+    # expected tool contract version-aware so both release lines are checked.
+    version_tuple = tuple(int(part) for part in version.split(".")[:3])
+    expected_tools = set(BASE_EXPECTED_TOOLS)
+    if version_tuple >= (1, 5, 3):
+        expected_tools.add("synapse_erase_subject")
 
     scripts = {
         entry.name: entry.value
@@ -61,9 +67,9 @@ async def main() -> None:
             listing = await client.list_tools()
 
         actual_tools = {tool.name for tool in listing.tools}
-        assert actual_tools == EXPECTED_TOOLS, (
-            f"{command_name} MCP tool mismatch: missing={EXPECTED_TOOLS - actual_tools}, "
-            f"unexpected={actual_tools - EXPECTED_TOOLS}"
+        assert actual_tools == expected_tools, (
+            f"{command_name} MCP tool mismatch: missing={expected_tools - actual_tools}, "
+            f"unexpected={actual_tools - expected_tools}"
         )
         for tool in listing.tools:
             assert tool.description, f"{tool.name} has no description"
