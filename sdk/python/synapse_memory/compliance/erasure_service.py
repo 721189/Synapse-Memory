@@ -211,7 +211,7 @@ class SubjectErasureService:
                     if isinstance(value, str) and value not in deleted_ids:
                         legacy_memory_refs.add(value)
 
-        existing_legacy_refs = set()
+        existing_legacy_refs: set[str] = set()
         legacy_refs = sorted(legacy_memory_refs)
         for offset in range(0, len(legacy_refs), 500):
             batch = legacy_refs[offset:offset + 500]

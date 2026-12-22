@@ -62,11 +62,11 @@ def test_concurrent_insert_cannot_resurrect_subject_during_erasure(tmp_path, mon
 
     original_scrub = service._scrub_trace_evidence
 
-    def pause_inside_erasure(cur, tenant_id, memory_ids):
+    def pause_inside_erasure(cur, tenant_id, memory_ids, subject_refs):
         transaction_paused.set()
         if not release_transaction.wait(timeout=10):
             raise RuntimeError("test_transaction_release_timeout")
-        return original_scrub(cur, tenant_id, memory_ids)
+        return original_scrub(cur, tenant_id, memory_ids, subject_refs)
 
     monkeypatch.setattr(service, "_scrub_trace_evidence", pause_inside_erasure)
 

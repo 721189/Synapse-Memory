@@ -919,11 +919,11 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         outcomes = {}
         original_scrub = self.service._scrub_trace_evidence
 
-        def pause_inside_erasure(cur, tenant_id, memory_ids):
+        def pause_inside_erasure(cur, tenant_id, memory_ids, subject_refs):
             transaction_paused.set()
             if not release_transaction.wait(timeout=15):
                 raise RuntimeError("test_transaction_release_timeout")
-            return original_scrub(cur, tenant_id, memory_ids)
+            return original_scrub(cur, tenant_id, memory_ids, subject_refs)
 
         def erase():
             try:
