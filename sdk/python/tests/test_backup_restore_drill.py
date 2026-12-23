@@ -69,6 +69,35 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with open(passfile, encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), "*:*:*:*:pa\\:ss\\\\word\n")
 
+    def test_postgres_dsns_redact_query_password_parameters(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, env = drill._postgres_drill_dsns(
+                "postgresql://ops@db.example/customer"
+                "?password=secret%3Avalue&sslmode=require",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import parse_qsl, urlsplit
+
+            for dsn in (source, target):
+                self.assertNotIn("secret", dsn)
+                self.assertNotIn("password=", dsn)
+                self.assertEqual(
+                    dict(parse_qsl(urlsplit(dsn).query)),
+                    {"sslmode": "require"},
+                )
+            with open(env["PGPASSFILE"], encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:secret\\:value\\n")
+
+    def test_postgres_dsns_reject_sslpassword_query_secrets(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with self.assertRaisesRegex(ValueError, "sslpassword"):
+                drill._postgres_drill_dsns(
+                    "postgresql://ops@db.example/customer?sslpassword=secret",
+                    "synapse_drill_restore_abcdef123456",
+                    workdir,
+                )
+
     def test_postgres_dsns_decode_source_database_before_guard(self):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             with self.assertRaisesRegex(ValueError, "drill target"):
