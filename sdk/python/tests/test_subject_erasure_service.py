@@ -114,6 +114,43 @@ def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomica
         store.close()
 
 
+def test_erasure_fails_closed_when_persisted_subject_key_version_is_missing():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    original_keyring, signer, _original_service = _service(store)
+    subject_id = "subject-with-retired-reference-key"
+    subject_ref = original_keyring.derive("tenant-a", subject_id)
+    tombstone_ref = original_keyring.derive_tombstone_ref("tenant-a", subject_id)
+    store.insert_memory(
+        _memory("mem_old_key_version", "tenant-a", subject_ref, tombstone_ref)
+    )
+
+    rotated_keyring = SubjectReferenceKeyring(
+        {"v2": b"rotated-subject-reference-key-32b"},
+        "v2",
+        tombstone_key=b"stable-tombstone-key-material-32bytes",
+    )
+    service = SubjectErasureService(store, rotated_keyring, signer)
+    try:
+        result = service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "PARTIAL"
+        assert result["receipt"]["payload"]["error_codes"] == [
+            "subject_reference_key_version_missing"
+        ]
+        assert store.count_memories("tenant-a") == 1
+        with store._get_connection() as conn:
+            row = conn.execute(
+                "SELECT tombstone_ref FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("tenant-a", tombstone_ref),
+            ).fetchone()
+        assert row is None
+    finally:
+        store.close()
+
+
 def test_erasure_tombstone_blocks_reingestion_after_subject_key_rotation():
     store = SQLiteMemoryStore(
         ":memory:",
