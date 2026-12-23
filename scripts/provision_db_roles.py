@@ -59,8 +59,24 @@ FORBIDDEN_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
 # Auth tables owned by the admin migration role; runtime needs only
 # key lookup (SELECT), last-used update (UPDATE), and audit insert (INSERT).
-RUNTIME_AUTH_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE")
-FORBIDDEN_AUTH_TABLE_PRIVILEGES = ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+AUTH_TABLE_PRIVILEGES = {
+    # API-key rows need UPDATE for last_used_at and INSERT for key creation.
+    "api_keys": {
+        "required": ("SELECT", "INSERT", "UPDATE"),
+        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
+    # Audit rows need DELETE only for the explicit, admin-scoped retention API;
+    # ordinary runtime code must never be able to rewrite historical events.
+    "auth_audit_logs": {
+        "required": ("SELECT", "INSERT", "DELETE"),
+        "forbidden": ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
+    # The receipt chain head is mutable by design; receipt and tombstone rows are not.
+    "erasure_receipt_heads": {
+        "required": ("SELECT", "INSERT", "UPDATE"),
+        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
+}
 RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
 FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
@@ -199,14 +215,19 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
     # INSERT (audit log). No DELETE/TRUNCATE/REFERENCES/TRIGGER. Only tables
     # that exist are touched (see ``auth_tables`` in the docstring).
     for table in auth_tables:
+        table_policy = AUTH_TABLE_PRIVILEGES.get(table)
+        if table_policy is None:
+            raise ValueError("no explicit runtime privilege policy for auth/state table " + table)
+        required = table_policy["required"]
+        forbidden = table_policy["forbidden"]
         stmts += [
             (f"runtime: strip every existing privilege on {table}",
              f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant scoped DML on {table}",
-             "GRANT " + ", ".join(RUNTIME_AUTH_TABLE_PRIVILEGES)
+            (f"runtime: grant scoped privileges on {table}",
+             "GRANT " + ", ".join(required)
              + f" ON TABLE public.{table} TO " + rt, ()),
             (f"runtime: revoke forbidden privileges on {table}",
-             "REVOKE " + ", ".join(FORBIDDEN_AUTH_TABLE_PRIVILEGES)
+             "REVOKE " + ", ".join(forbidden)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
     # Trace tables are created by schema migration v6, after first provisioning.
@@ -321,11 +342,15 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
     # no auth tables, and absent ones must not be reported as missing.
     if auth_table_privs is not None:
         for table, perms in auth_table_privs.items():
-            for priv in RUNTIME_AUTH_TABLE_PRIVILEGES:
+            policy = AUTH_TABLE_PRIVILEGES.get(table)
+            if policy is None:
+                failures.append(runtime_role + ": no explicit privilege policy for public." + table)
+                continue
+            for priv in policy["required"]:
                 if not perms.get(priv):
                     failures.append(runtime_role + ": missing required " + priv
                                     + " on public." + table)
-            for priv in FORBIDDEN_AUTH_TABLE_PRIVILEGES:
+            for priv in policy["forbidden"]:
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
@@ -535,9 +560,13 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             # tables that exist (a pre-migration run has none to check).
             auth_table_privs = {}
             for table in existing_auth_tables:
-                # has_table_privilege(role, table, priv) returns boolean for each priv.
+                # Verify only the per-table privileges required by that surface.
+                policy = AUTH_TABLE_PRIVILEGES.get(table)
+                if policy is None:
+                    failures.append(runtime_role + ": no explicit privilege policy for public." + table)
+                    continue
                 auth_privs = {}
-                for priv in RUNTIME_AUTH_TABLE_PRIVILEGES + FORBIDDEN_AUTH_TABLE_PRIVILEGES:
+                for priv in policy["required"] + policy["forbidden"]:
                     row = _fetchone(
                         cur,
                         "SELECT has_table_privilege(%s, %s, %s)",
