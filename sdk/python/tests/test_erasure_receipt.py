@@ -147,7 +147,15 @@ def test_offline_cli_verifies_saved_receipt_and_public_key(tmp_path):
         base64.b64encode(signer.public_key_bytes()).decode("ascii"),
         encoding="ascii",
     )
-    assert main([str(receipt_path), "--public-key", str(public_key_path)]) == 0
+    expected_tenant = "tr1:" + "b" * 64
+    assert main([
+        str(receipt_path), "--public-key", str(public_key_path),
+        "--expected-tenant-ref", expected_tenant,
+    ]) == 0
+    assert main([
+        str(receipt_path), "--public-key", str(public_key_path),
+        "--expected-tenant-ref", "tr1:" + "c" * 64,
+    ]) == 1
 
 
 def test_verified_receipt_targets_require_consistent_deletion_and_post_checks():
