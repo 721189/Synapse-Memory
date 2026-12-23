@@ -871,6 +871,13 @@ class PGVectorMemoryStore:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
                 if tombstone_ref is not None:
+                    # Share the tenant-wide subject inventory barrier with
+                    # erasure. Subject erasure takes the exclusive transaction
+                    # lock before scanning all tenant subject-reference versions.
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{tenant_id}",),
+                    )
                     # Stable lock shared with erasure, independent of subject-ref rotation.
                     lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
                     cur.execute(
