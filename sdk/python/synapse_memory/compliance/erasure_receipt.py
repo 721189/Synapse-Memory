@@ -43,7 +43,7 @@ _TRACE_TARGET_KEYS = {
 _ALLOWED_ERROR_CODES = {
     "storage_unavailable", "trace_metadata_invalid", "verification_failed",
     "receipt_persistence_failed", "trace_attribution_unverifiable",
-    "operation_failed",
+    "subject_reference_key_version_missing", "operation_failed",
 }
 _ALLOWED_EXCLUSIONS = {
     "backups", "external_processors", "replicas", "model_weights",
