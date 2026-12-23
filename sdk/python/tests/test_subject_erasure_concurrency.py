@@ -129,7 +129,8 @@ def test_concurrent_insert_cannot_resurrect_subject_during_erasure(tmp_path, mon
         store.close()
 
 
-def test_subject_attributed_trace_cannot_be_appended_after_erasure(tmp_path):
+@pytest.mark.parametrize("include_subject_ref", [True, False])
+def test_stale_trace_evidence_cannot_be_appended_after_erasure(tmp_path, include_subject_ref):
     store, keyring, signer, service = _setup_store(tmp_path)
     subject_id = "synthetic-subject-stale-trace"
     subject_ref = keyring.derive("tenant-a", subject_id)
@@ -159,7 +160,7 @@ def test_subject_attributed_trace_cannot_be_appended_after_erasure(tmp_path):
         "retrieval_id": "stale-retrieval",
         "memory_evidence": [{
             "memory_id": "erased-before-trace",
-            "subject_ref": subject_ref,
+            **({"subject_ref": subject_ref} if include_subject_ref else {}),
             "rank": 1,
         }],
     }
