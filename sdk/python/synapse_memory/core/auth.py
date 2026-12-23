@@ -1428,7 +1428,7 @@ class SecurityManager:
         """Platform-internal principals (env master key / org_system) are operators.
 
         They predate per-org key bindings and exist to administer the whole
-        deployment; every hierarchy-gated admin endpoint bypasses the org → 
+        deployment; every hierarchy-gated admin endpoint bypasses the org →
         project → tenant legs for them.
         """
         return (
