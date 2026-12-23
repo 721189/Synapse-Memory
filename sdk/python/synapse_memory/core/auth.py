@@ -547,12 +547,12 @@ class SecurityManager:
             self._return_connection(conn)
 
     def _validate_auth_tables(self) -> None:
-        """Read-only schema validation for least-privilege runtime mode.
+        """Read-only verification of the least-privilege auth schema.
 
-        Confirms that api_keys and auth_audit_logs exist and are readable by the
-        current role. Never issues DDL. Raises RuntimeError (fail-closed) if
-        the schema is missing or unreadable, so production traffic is not served
-        against an incomplete auth schema.
+        PostgreSQL runtime connections deliberately cannot read api_keys
+        directly. Authentication is available only through the exact-hash
+        SECURITY DEFINER function; management functions and audit RLS are
+        checked before serving traffic. SQLite retains direct table reads.
         """
         conn = self._get_connection()
         try:
@@ -560,14 +560,12 @@ class SecurityManager:
             required_tables = ("api_keys", "auth_audit_logs")
             for table in required_tables:
                 if self._is_postgres:
-                    cur.execute(
-                        "SELECT to_regclass(%s)", (f"public.{table}",)
-                    )
-                    if cur.fetchone()[0] is None:
+                    cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+                    row = cur.fetchone()
+                    if not row or row[0] is None:
                         raise RuntimeError(
-                            f"Auth table 'public.{table}' is missing. Run the admin "
-                            "auth-schema migration before starting the engine with "
-                            "SYNAPSE_APPLY_DB_SCHEMA=false."
+                            f"Auth table 'public.{table}' is missing. Apply schema migration v14 "
+                            "before starting the engine with SYNAPSE_APPLY_DB_SCHEMA=false."
                         )
                 else:
                     cur.execute(
@@ -576,13 +574,93 @@ class SecurityManager:
                     )
                     if cur.fetchone() is None:
                         raise RuntimeError(
-                            f"Auth table '{table}' is missing. Run the admin "
-                            "auth-schema migration before starting the engine."
+                            f"Auth table '{table}' is missing. Run the admin auth-schema migration."
                         )
-            # Verify a simple SELECT works (read permission).
-            cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+
+            if self._is_postgres:
+                expected_owner = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+                cur.execute(
+                    "SELECT c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) "
+                    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname IN ('api_keys', 'auth_audit_logs') "
+                    "AND c.relkind = 'r'"
+                )
+                relations = {row[0]: row for row in cur.fetchall()}
+                for table in required_tables:
+                    row = relations.get(table)
+                    if not row or not bool(row[1]) or row[2] != expected_owner:
+                        raise RuntimeError(
+                            f"Security violation: public.{table} must have RLS enabled "
+                            f"and be owned by {expected_owner}."
+                        )
+
+                cur.execute(
+                    "SELECT has_table_privilege(current_user, 'public.api_keys', 'SELECT'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'INSERT'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'UPDATE'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'DELETE'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'SELECT'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'INSERT'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'UPDATE'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'DELETE')"
+                )
+                privileges = cur.fetchone()
+                if (
+                    not privileges
+                    or any(bool(value) for value in privileges[:4])
+                    or not bool(privileges[4])
+                    or not bool(privileges[5])
+                    or bool(privileges[6])
+                    or bool(privileges[7])
+                ):
+                    raise RuntimeError(
+                        "Security violation: runtime auth-table privileges do not match "
+                        "the v14 no-direct-key-access / append-only-audit contract."
+                    )
+
+                expected_functions = (
+                    "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_lookup_key(text)",
+                    "public.synapse_auth_list_keys(text)",
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+                    "public.synapse_auth_touch_key(text,double precision)",
+                    "public.synapse_auth_revoke_key(text)",
+                    "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
+                    "public.synapse_auth_prune_audit_logs(text,double precision)",
+                )
+                for signature in expected_functions:
+                    cur.execute(
+                        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                        "has_function_privilege(current_user, p.oid, 'EXECUTE') "
+                        "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+                        (signature,),
+                    )
+                    function_row = cur.fetchone()
+                    config = function_row[2] if function_row else None
+                    if (
+                        not function_row
+                        or not bool(function_row[0])
+                        or function_row[1] != expected_owner
+                        or "search_path=pg_catalog" not in str(config)
+                        or not bool(function_row[3])
+                    ):
+                        raise RuntimeError(
+                            f"Security violation: {signature} must be SECURITY DEFINER, "
+                            "owned by the migration role, fixed-search-path, and executable "
+                            "by the runtime role."
+                        )
+
+                # Function existence and EXECUTE are checked independently of
+                # the row result: this call must succeed even on an empty table.
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_lookup_key(%s)",
+                    ("0" * 64,),
+                )
+            else:
+                cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+
             cur.execute("SELECT 1 FROM auth_audit_logs LIMIT 1")
-            logger.info("Auth schema validation passed: api_keys and auth_audit_logs are readable.")
+            logger.info("Auth schema validation passed: v14 table/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth schema validation failed: {e}") from e
@@ -639,6 +717,56 @@ class SecurityManager:
         if self._is_postgres:
             return sql.replace("?", "%s")
         return sql
+
+    def _set_auth_context(self, cur: Any, scope_id: Optional[str]) -> None:
+        """Set a transaction-bound signed organization/tenant scope for auth RLS.
+
+        The GUCs are caller-writable, but the database policy accepts them only
+        when the HMAC binds the scope to this database, authenticated login,
+        backend PID and current transaction. A wildcard is still signed and is
+        reserved for explicitly authorized system-level service operations.
+        """
+        if not self._is_postgres:
+            return
+        scope = "*" if scope_id is None else scope_id
+        if not isinstance(scope, str) or not (
+            scope == "*" or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", scope)
+        ):
+            raise ValueError("auth scope must be '*' or a valid organization/tenant identifier")
+        raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+            raise RuntimeError(
+                "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
+                "to access PostgreSQL auth tables."
+            )
+        cur.execute(
+            "SELECT pg_backend_pid(), session_user, current_database(), "
+            "pg_current_xact_id()::text"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for auth context")
+        if hasattr(row, "keys"):
+            backend_pid = row["pg_backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["current_database"]
+            transaction_id = row["text"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        message = "\n".join((
+            "synapse-memory-auth-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            scope,
+        )).encode("utf-8")
+        signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.auth_scope', %s, true), "
+            "set_config('app.auth_scope_signature', %s, true)",
+            (scope, signature),
+        )
 
     def generate_api_key(
         self,
