@@ -628,6 +628,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         conn = psycopg2.connect(self.app_url)
         try:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
                 cur.execute(
                     "SELECT set_config('app.current_tenant', %s, true), "
                     "set_config('app.tenant_context_signature', %s, true), "
@@ -636,6 +637,20 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
                 cur.execute("SELECT id FROM memories;")
                 self.assertEqual(cur.fetchall(), [])
+                for table in (
+                    "agent_runs", "agent_run_events", "erasure_receipt_heads",
+                    "erasure_receipts", "subject_erasure_tombstones",
+                ):
+                    cur.execute(f"SELECT tenant_id FROM public.{table};")
+                    self.assertEqual(cur.fetchall(), [])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO subject_erasure_tombstones "
+                        "(tenant_id, tombstone_ref, erased_at, receipt_hash) "
+                        "VALUES (%s, %s, CURRENT_TIMESTAMP, %s)",
+                        (self.TENANT_A, "forged_" + uuid.uuid4().hex, "0" * 64),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
                 with self.assertRaises(psycopg2.Error) as caught:
                     cur.execute(
                         "INSERT INTO memories (id, tenant_id, content, content_plain, "
@@ -678,6 +693,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
                 tenant, signature = cur.fetchone()
             with replay.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
                 cur.execute(
                     "SELECT set_config('app.current_tenant', %s, true), "
                     "set_config('app.tenant_context_signature', %s, true), "
@@ -706,6 +722,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.commit()
 
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
                 cur.execute(
                     "SELECT set_config('app.current_tenant', %s, true), "
                     "set_config('app.tenant_context_signature', %s, true), "
@@ -827,6 +844,36 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         # The renamed table is back and readable again.
         self.assertEqual(self._raw_rows(self.TENANT_A), ["rt_a1", "rt_a2"])
 
+
+    def test_all_tenant_tables_use_the_signed_context_policy(self):
+        expected = {
+            "memories": "tenant_isolation_policy",
+            "agent_runs": "agent_runs_tenant_policy",
+            "agent_run_events": "agent_run_events_tenant_policy",
+            "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
+            "erasure_receipts": "erasure_receipts_tenant_policy",
+            "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+        }
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT tablename, policyname, qual, with_check "
+                    "FROM pg_policies WHERE schemaname = 'public' "
+                    "AND tablename = ANY(%s)",
+                    (list(expected),),
+                )
+                rows = cur.fetchall()
+            policies = {row[0]: row[1:] for row in rows}
+            self.assertEqual(set(policies), set(expected))
+            for table, policy_name in expected.items():
+                actual_name, using, with_check = policies[table]
+                self.assertEqual(actual_name, policy_name)
+                for predicate in (using, with_check):
+                    self.assertIn("synapse_tenant_context_valid", predicate or "")
+                    self.assertNotIn("current_setting", predicate or "")
+        finally:
+            conn.close()
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
