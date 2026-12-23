@@ -1102,6 +1102,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
             "erasure_receipts": "erasure_receipts_tenant_policy",
             "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+            "subject_ref_key_bindings": "subject_ref_key_bindings_tenant_policy",
         }
         conn = psycopg2.connect(self.app_url)
         try:
@@ -1121,6 +1122,76 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 for predicate in (using, with_check):
                     self.assertIn("synapse_tenant_context_valid", predicate or "")
                     self.assertNotIn("current_setting", predicate or "")
+        finally:
+            conn.close()
+
+    def test_runtime_role_subject_ref_key_bindings_are_tenant_scoped_and_append_only(self):
+        key_version = "ci_" + uuid.uuid4().hex[:20]
+        fingerprint = "kf1:" + ("a" * 64)
+
+        # Seed through the migration/admin connection with an explicit signed
+        # tenant assertion. The application role must never see the other row.
+        conn = self.admin._get_connection()
+        try:
+            with conn.cursor() as cur:
+                for tenant in (self.TENANT_A, self.TENANT_B):
+                    self.admin._set_tenant_context(cur, tenant)
+                    cur.execute(
+                        "INSERT INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                        (tenant, key_version, fingerprint),
+                    )
+                    conn.commit()
+        finally:
+            self.admin._return_connection(conn)
+
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                # No assertion: fail closed.
+                cur.execute(
+                    "SELECT tenant_id FROM subject_ref_key_bindings WHERE key_version = %s",
+                    (key_version,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT tenant_id FROM subject_ref_key_bindings WHERE key_version = %s",
+                    (key_version,),
+                )
+                self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
+
+                with self.assertRaises(psycopg2.Error) as denied_insert:
+                    cur.execute(
+                        "INSERT INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                        (self.TENANT_B, key_version + "_x", fingerprint),
+                    )
+                self.assertEqual(denied_insert.exception.pgcode, "42501")
+            conn.rollback()
+
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as denied_update:
+                    cur.execute(
+                        "UPDATE subject_ref_key_bindings SET key_fingerprint = %s "
+                        "WHERE tenant_id = %s AND key_version = %s",
+                        ("kf1:" + ("b" * 64), self.TENANT_A, key_version),
+                    )
+                self.assertEqual(denied_update.exception.pgcode, "42501")
+            conn.rollback()
+
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as denied_delete:
+                    cur.execute(
+                        "DELETE FROM subject_ref_key_bindings "
+                        "WHERE tenant_id = %s AND key_version = %s",
+                        (self.TENANT_A, key_version),
+                    )
+                self.assertEqual(denied_delete.exception.pgcode, "42501")
+            conn.rollback()
         finally:
             conn.close()
 
