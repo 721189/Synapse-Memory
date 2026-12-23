@@ -36,6 +36,7 @@ import subprocess  # nosec B404
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -46,6 +47,7 @@ from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore  # noqa: E402
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring  # noqa: E402
 from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner, verify_signed_receipt  # noqa: E402
 from synapse_memory.compliance.erasure_service import SubjectErasureService  # noqa: E402
@@ -218,38 +220,145 @@ def postgres_drill(database_url):
         subprocess.run(["pg_dump", "-Fc", "-d", database_url, "-f", dump], check=True)  # nosec
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
 
-        print("[postgres] recreating target database " + target_db)
+        print("[postgres] recreating isolated target database " + target_db)
         drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
         create_sql = 'CREATE DATABASE "' + target_db + '";'
         subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
         subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
 
-        print("[postgres] pg_restore into " + target_db)
+        print("[postgres] restoring source snapshot into isolated target")
         subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
 
         try:
             import psycopg2  # type: ignore
         except Exception:
-            print("[postgres] restored OK; psycopg2 not installed, skipping row/ledger verification.")
+            print("[postgres] restored OK; psycopg2 not installed, skipping erasure recovery verification.")
             return True
 
-        src_conn = psycopg2.connect(database_url)
-        dst_conn = psycopg2.connect(target_dsn)
+        # Exercise the real erasure service only inside the disposable restore
+        # database. The source database is never modified by this drill.
+        probe = psycopg2.connect(target_dsn)
         try:
-            cur_src = src_conn.cursor()
-            cur_dst = dst_conn.cursor()
-            cur_src.execute("SELECT count(*) FROM memories;")
-            cur_dst.execute("SELECT count(*) FROM memories;")
-            src_rows = cur_src.fetchone()[0]
-            dst_rows = cur_dst.fetchone()[0]
-            assert src_rows == dst_rows, "row mismatch " + str(src_rows) + " -> " + str(dst_rows)
-            cur_dst.execute("SELECT max(version) FROM schema_migrations;")
-            ver = cur_dst.fetchone()[0]
-            assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
+            with probe.cursor() as cur:
+                cur.execute(
+                    "SELECT format_type(a.atttypid, a.atttypmod) "
+                    "FROM pg_attribute a WHERE a.attrelid = 'public.memories'::regclass "
+                    "AND a.attname = 'embedding' AND NOT a.attisdropped"
+                )
+                vector_type = cur.fetchone()[0]
+                if not vector_type.startswith("vector(") or not vector_type.endswith(")"):
+                    raise AssertionError("unexpected restored embedding type: " + str(vector_type))
+                vector_dimension = int(vector_type[7:-1])
+                cur.execute("SELECT count(*) FROM memories")
+                restored_rows = int(cur.fetchone()[0])
+                cur.execute("SELECT max(version) FROM schema_migrations")
+                ver = cur.fetchone()[0]
+                assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
         finally:
-            src_conn.close()
-            dst_conn.close()
-        print("[postgres] restored rows=" + str(dst_rows) + " ledger=v" + str(ver))
+            probe.close()
+
+        tenant_id = "synapse-drill-" + uuid.uuid4().hex
+        subject_id = "synthetic-subject-" + uuid.uuid4().hex
+        keyring = SubjectReferenceKeyring(
+            {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+        )
+        signer = ErasureReceiptSigner("postgres-drill-v1", Ed25519PrivateKey.generate())
+        subject_ref = keyring.derive(tenant_id, subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+        pg_store = PGVectorMemoryStore(
+            connection_string=target_dsn,
+            dimension=vector_dimension,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            auto_init=True,
+            fail_closed=True,
+        )
+        pg_store.insert_memory({
+            "id": "drill-" + uuid.uuid4().hex,
+            "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+            "content": "synthetic PostgreSQL erasure recovery probe",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * vector_dimension,
+        })
+        erased = SubjectErasureService(pg_store, keyring, signer).erase_subject(tenant_id, subject_id)
+        assert erased["status"] == "COMPLETED", "PostgreSQL synthetic subject erasure did not complete"
+        assert pg_store.count_memories(tenant_id=tenant_id) == 0, "PostgreSQL erasure left memory rows"
+
+        # Back up the isolated database AFTER erasure, then destroy and restore
+        # that same isolated target. This proves the erased state survives recovery.
+        recovery_dump = os.path.join(tmp, "synapse-erased-state.dump")
+        subprocess.run(["pg_dump", "-Fc", "-d", target_dsn, "-f", recovery_dump], check=True)  # nosec
+        assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
+        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
+        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
+        subprocess.run(["pg_restore", "-d", target_dsn, recovery_dump], check=True)  # nosec
+
+        restored_store = PGVectorMemoryStore(
+            connection_string=target_dsn,
+            dimension=vector_dimension,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            auto_init=True,
+            fail_closed=True,
+        )
+        assert restored_store.count_memories(tenant_id=tenant_id) == 0, "restored erased subject has memory rows"
+        verify_conn = psycopg2.connect(target_dsn)
+        try:
+            with verify_conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
+                cur.execute(
+                    "SELECT tombstone_ref, receipt_hash FROM subject_erasure_tombstones "
+                    "WHERE tenant_id = %s AND tombstone_ref = %s",
+                    (tenant_id, tombstone_ref),
+                )
+                tombstone = cur.fetchone()
+                assert tombstone is not None, "restored PostgreSQL tombstone missing"
+                cur.execute(
+                    "SELECT payload_json, payload_sha256, signing_key_id, signature "
+                    "FROM erasure_receipts WHERE tenant_id = %s ORDER BY created_at DESC LIMIT 1",
+                    (tenant_id,),
+                )
+                receipt_row = cur.fetchone()
+                assert receipt_row is not None, "restored PostgreSQL signed receipt missing"
+                receipt = {
+                    "payload": json.loads(receipt_row[0]),
+                    "payload_sha256": receipt_row[1],
+                    "signature_algorithm": "Ed25519",
+                    "signing_key_id": receipt_row[2],
+                    "signature": receipt_row[3],
+                }
+                verify_signed_receipt(
+                    receipt,
+                    Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
+                    expected_tenant_ref=keyring.derive_tenant_ref(tenant_id),
+                )
+                assert tombstone[1] == receipt["payload_sha256"], "restored tombstone/receipt hash mismatch"
+        finally:
+            verify_conn.close()
+
+        blocked = False
+        try:
+            restored_store.insert_memory({
+                "id": "drill-reintroduced-" + uuid.uuid4().hex,
+                "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
+                "content": "synthetic re-ingestion attempt",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * vector_dimension,
+            })
+        except RuntimeError as exc:
+            blocked = str(exc) == "subject_erased"
+        assert blocked, "restored PostgreSQL tombstone did not block re-ingestion"
+        print(
+            "[postgres] PASS source_rows=" + str(restored_rows)
+            + " ledger=v" + str(ver)
+            + " erased_state=restored receipt_signature=valid reingestion=blocked"
+        )
         return True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
