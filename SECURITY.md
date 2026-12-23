@@ -56,6 +56,7 @@ To help us triage and resolve the issue quickly, please include:
      export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+     export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
      python scripts/provision_db_roles.py \
@@ -67,7 +68,7 @@ To help us triage and resolve the issue quickly, please include:
      export DATABASE_URL="postgresql://synapse_app:<runtime-password>@host:5432/db"
      export SYNAPSE_APPLY_DB_SCHEMA=false
      ```
-     The script installs pgvector/pg_trgm using the bootstrap connection, creates
+     The script installs pgvector/pg_trgm/pgcrypto using the bootstrap connection, creates
      the roles, applies schema through SYNAPSE_MIGRATION_DATABASE_URL, creates
      the auth schema/root key, then reapplies runtime DML grants. It rejects a
      configuration where bootstrap and migration roles are the same.
@@ -78,14 +79,15 @@ To help us triage and resolve the issue quickly, please include:
    - Because a non-owner role cannot run DDL, the engine must be started with
      `SYNAPSE_APPLY_DB_SCHEMA=false`. It then refuses to start if `memories` is missing
      rather than silently falling back to in-memory storage.
-   - **Row-Level Security (RLS) Policy Mechanics (v1.3.1):**
-     The PostgreSQL RLS policy `tenant_isolation_policy` on `memories` enforces strict tenant isolation:
-     `tenant_id = NULLIF(current_setting('app.current_tenant', true), '') AND tenant_id IS NOT NULL`
-     with identical `USING` and `WITH CHECK` clauses.
-     - **Reads (`SELECT`):** Rows belonging to other tenants (or all rows if `app.current_tenant` is empty/unset) are filtered out by the `USING` clause, returning zero unauthorized rows.
-     - **Writes (`INSERT`/`UPDATE`):** Any attempt to insert or update a row with a mismatched `tenant_id` violates the `WITH CHECK` clause and fails closed by raising SQLSTATE `42501` (`InsufficientPrivilege`).
-     - **Administrative Cross-Tenant Access:** Intentional cross-tenant administrative operations (e.g. maintenance `clear_memories()`, corpus re-embedding) require both that the database session user is the configured admin role (`current_user = '<admin_role>'`) AND that an explicit bypass setting is enabled (`current_setting('app.admin_bypass_rls', true) = 'on'`). A non-empty tenant GUC alone never grants cross-tenant access. Runtime roles (`synapse_app`) are structurally denied from using this bypass.
-     - **Limitations:** RLS enforcement relies on the runtime connection having `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, and not owning the `memories` table. The engine validates these structural invariants on startup when `apply_schema=false`.
+   - **Signed tenant-context RLS (schema migration v13):**
+     Every tenant-scoped table (`memories`, agent-run summaries/events, receipt heads/receipts, and subject-erasure tombstones) uses the database verifier `public.synapse_tenant_context_valid(tenant_id)` in both `USING` and `WITH CHECK`. A raw `app.current_tenant` GUC is not an identity and cannot grant access.
+     - **Assertion construction:** The application signs a canonical message containing the database name, authenticated PostgreSQL login, backend PID, current transaction ID, and tenant ID using HMAC-SHA256.
+     - **Database verification:** A `SECURITY DEFINER` function with a fixed `search_path` recomputes the signature using a 32-byte key stored in `synapse_private.tenant_context_keys`. The runtime role can execute the verifier but has no schema or table access to the key.
+     - **Forgery and replay resistance:** Changing the tenant GUC invalidates the signature. Reusing a captured signature on another backend or in a later transaction also fails. Missing, malformed, unavailable, or mismatched context returns false (fail closed).
+     - **Administrative cross-tenant access:** The verifier grants unscoped access only when the authenticated PostgreSQL session login is the configured migration/admin role and the explicit admin-bypass setting is enabled. A runtime login cannot assume that role; provisioning removes direct role memberships.
+     - **Required secret:** Set `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` to exactly 64 hexadecimal characters (32 random bytes), generated for example with `openssl rand -hex 32`. The same value must be injected into every engine replica and the schema-migration process. Never commit it. The database stores a protected copy; startup fails if the configured value does not match. Do not rotate it without a coordinated maintenance migration and simultaneous application rollout.
+     - **Required extension:** Install PostgreSQL `pgcrypto` as part of bootstrap provisioning alongside `vector` and `pg_trgm`.
+     - **Structural controls:** The runtime role must still have `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, no table ownership, and no privileged role memberships. The engine and provisioning script verify these properties.
    - Isolation is regression-tested with the **actual runtime role** (not an admin/DBA), over raw
      SQL and through the engine store: cross-tenant reads, missing context, cross-tenant
      writes, DDL/`TRUNCATE` denial, and tenant-scoped delete. See
