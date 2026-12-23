@@ -160,3 +160,16 @@ Do not store subject identifiers, personal data, confidential customer records, 
 ## 9. Decision rule
 
 Continue with this wedge only if multiple qualified teams independently describe the same painful operational problem and at least two agree to a concrete technical evaluation. Prioritize the most repeated supported-scope failure. Do not broaden into consent management, legal advisory, generic compliance dashboards, or universal backup/replica deletion without validated demand and a technically credible coverage plan.
+
+
+## 10. Initial outreach message
+
+Use a short, research-led invitation. Personalize the first sentence to the recipient's actual AI product or engineering role; do not imply that they have a compliance problem.
+
+> Hi — I'm researching how teams operating AI applications handle user-level deletion across memory, embeddings, retrieval traces, and related storage.
+>
+> I'm speaking with engineers and technical founders who have owned a real deletion workflow. The goal is to understand the operational process and failure points, not to pitch a compliance service.
+>
+> Would you be open to a 20-minute conversation about how your team currently handles this? No customer data or confidential details are needed.
+
+If they agree, qualify that they personally know the workflow and ask for a recent example. Do not send repeated follow-ups to people who decline.
