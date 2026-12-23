@@ -175,7 +175,10 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpq-dev
+          sudo apt-get install -y libpq-dev postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          pg_dump --version
+          pg_restore --version
 
       - name: Install Python Package
         run: |
@@ -291,6 +294,15 @@ jobs:
             echo "/readiness never became READY under the production (migrate-then-run) topology"
             exit 1
           fi
+      - name: Verify PostgreSQL backup and erasure recovery
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+        run: python scripts/backup_restore_drill.py --postgres --allow-source-clone
+
 
   split-image-build:
     name: Split Docker Images + Compose Smoke
