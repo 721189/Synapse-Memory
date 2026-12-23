@@ -379,13 +379,14 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
 
 
 def test_subject_write_key_binding_mismatch_is_fail_closed(monkeypatch):
-    class FakeErasureService:
-        def verify_tombstone_key_continuity(self, tenant_id):
+    class FakeManager:
+        def verify_subject_key_binding(self, tenant_id):
             assert tenant_id == "tenant-key-rotated"
             from synapse_memory.compliance.erasure_service import ErasureOperationError
             raise ErasureOperationError("tombstone_key_mismatch")
 
-    monkeypatch.setattr(server, "erasure_service", FakeErasureService())
+    monkeypatch.setattr(server, "manager", FakeManager())
+    monkeypatch.setattr(server, "erasure_service", object())
     with pytest.raises(HTTPException) as raised:
         server._verify_subject_erasure_key_binding("tenant-key-rotated")
     assert raised.value.status_code == 503
