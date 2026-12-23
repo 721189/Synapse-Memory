@@ -24,6 +24,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 # Operator-run drill: the subprocess calls below are intentional and reviewed.
@@ -332,6 +333,24 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
     return safe_source_dsn, target_dsn, pg_env
 
 
+def _postgres_clone_access_sql(target_db, owner_role_identifier):
+    """Restrict a full-source-data clone to the database role running this drill."""
+    if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
+        raise ValueError("refusing an invalid PostgreSQL drill target database name")
+    if (
+        not isinstance(owner_role_identifier, str)
+        or not owner_role_identifier
+        or any(character in owner_role_identifier for character in ("\\x00", "\\n", "\\r"))
+    ):
+        raise ValueError("PostgreSQL drill owner role identifier is invalid")
+    # owner_role_identifier is produced by PostgreSQL quote_ident(current_user),
+    # not by concatenating a DSN/user-supplied role string.
+    return (
+        f'REVOKE CONNECT ON DATABASE "{target_db}" FROM PUBLIC; '
+        f'GRANT CONNECT ON DATABASE "{target_db}" TO {owner_role_identifier};'
+    )
+
+
 def postgres_drill(database_url):
     """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
 
@@ -382,6 +401,20 @@ def postgres_drill(database_url):
         )
         source_rows = int(source_count_result.stdout.strip())
         print("[postgres] source memories=" + str(source_rows))
+        source_role_result = subprocess.run(
+            [
+                "psql", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",
+                "-c", "SELECT quote_ident(current_user)",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=pg_env,
+        )
+        source_role_identifier = source_role_result.stdout.strip()
+        if not source_role_identifier:
+            raise AssertionError("could not determine the PostgreSQL drill connection role")
+
         dump = os.path.join(tmp, "synapse-source.dump")
         subprocess.run(
             ["pg_dump", "-w", "-Fc", "-d", source_dsn, "-f", dump],
@@ -396,6 +429,17 @@ def postgres_drill(database_url):
             check=True, env=pg_env,
         )  # nosec B603, B607
         target_created = True
+        # A new PostgreSQL database grants CONNECT to PUBLIC by default.
+        # Revoke that default before restoring the source dump, then allow only
+        # the role running this drill to connect if cleanup is interrupted.
+        clone_acl_sql = _postgres_clone_access_sql(
+            target_db, source_role_identifier
+        )
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", clone_acl_sql],
+            check=True,
+            env=pg_env,
+        )  # nosec B603, B607
 
         print("[postgres] restoring source snapshot into isolated target")
         subprocess.run(["pg_restore", "-w", "-d", target_dsn, dump], check=True, env=pg_env)  # nosec B603, B607
