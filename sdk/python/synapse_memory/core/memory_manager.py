@@ -5,6 +5,7 @@ import asyncio
 import uuid
 import math
 import re
+import threading
 from typing import Dict, Any, Tuple, Optional, Union
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
@@ -85,6 +86,7 @@ class MemoryManager:
         category_thresholds: Optional[Dict[str, float]] = None,
         max_record_limit: int = DEFAULT_MAX_RECORD_LIMIT,
         require_subject_attribution: Optional[bool] = None,
+        subject_erasure_service: Optional[Any] = None,
     ):
         self.store = store
         self.embedder = embedder
@@ -94,10 +96,29 @@ class MemoryManager:
             if require_subject_attribution is None
             else bool(require_subject_attribution)
         )
+        self.subject_erasure_service = subject_erasure_service
+        self._subject_key_guard_lock = threading.Lock()
+        self._subject_key_verified_tenants: set[str] = set()
         self.deduplicator = Deduplicator(category_thresholds or {})
         self.max_record_limit = int(max_record_limit)
         self.decay_engine = DecayEngine({})
         self.pruner = PruningEngine([CapacityPruningPolicy(max_record_limit, self.decay_engine)])
+
+    def verify_subject_key_binding(self, tenant_id: str) -> None:
+        """Verify the tenant's stable tombstone-key binding once per process lifetime."""
+        if self.subject_erasure_service is None:
+            if self.require_subject_attribution:
+                raise ValueError(
+                    "subject erasure key continuity verifier is required for attributed ingestion"
+                )
+            return
+        with self._subject_key_guard_lock:
+            if tenant_id in self._subject_key_verified_tenants:
+                return
+            self.subject_erasure_service.verify_tombstone_key_continuity(tenant_id)
+            # The configured keyring is immutable for this manager's lifetime.
+            # A process restart after changing secrets re-runs the database check.
+            self._subject_key_verified_tenants.add(tenant_id)
 
     @instrument_operation("ingest_memory")
     def ingest_with_deduplication(
@@ -154,6 +175,8 @@ class MemoryManager:
             raise ValueError("subject_ref and tombstone_ref must be supplied together")
         if tombstone_ref is not None and not SubjectReferenceKeyring.is_tombstone_reference(tombstone_ref):
             raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
+        if subject_ref is not None:
+            self.verify_subject_key_binding(tenant_id)
         if source_id is not None and (
             not isinstance(source_id, str)
             or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", source_id)
