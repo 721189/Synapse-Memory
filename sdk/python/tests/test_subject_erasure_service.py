@@ -204,7 +204,7 @@ def test_first_attributed_use_persists_tenant_tombstone_key_binding():
                 "SELECT tenant_ref, last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
                 (tenant_id,),
             ).fetchone()
-        assert row == (keyring.derive_tenant_ref(tenant_id), None)
+        assert tuple(row) == (keyring.derive_tenant_ref(tenant_id), None)
 
         replacement_keyring = SubjectReferenceKeyring(
             {"v1": b"subject-ref-key-material-32bytes"},
