@@ -45,6 +45,11 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
+    def test_postgres_requires_explicit_source_clone_opt_in(self):
+        with self.assertRaises(SystemExit) as raised:
+            drill.main(["--postgres", "--database-url", "postgresql://localhost/sanitized_test"])
+        self.assertEqual(raised.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
