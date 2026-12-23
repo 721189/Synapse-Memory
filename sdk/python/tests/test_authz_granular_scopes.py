@@ -245,6 +245,46 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertIsNone(record)
             self.assertIn("Insufficient scopes", reason)
 
+    def test_organization_admin_can_manage_keys_across_own_workspaces(self):
+        revoke_token, revoke_target = self.mint(
+            project="proj_issue118_other",
+            tenant="tenant_issue118_b",
+            role="workspace_admin",
+            scopes=["memories:read"],
+        )
+        rotate_token, rotate_target = self.mint(
+            project="proj_issue118_other",
+            tenant="tenant_issue118_b",
+            role="workspace_admin",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": revoke_target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(revoke.status_code, 200, revoke.text)
+        self.assertEqual(revoke.json()["data"]["status"], "REVOKED")
+
+        rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": rotate_target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(rotate.status_code, 200, rotate.text)
+        self.assertEqual(rotate.json()["data"]["status"], "ROTATED")
+        new_key_id = rotate.json()["data"]["key_id"]
+        security_manager.revoke_api_key(
+            new_key_id, organization_id="org_issue118"
+        )
+
     def test_lower_role_cannot_revoke_or_rotate_higher_privilege_key(self):
         target_token, target = self.mint(
             tenant="tenant_issue118_a",
