@@ -182,3 +182,53 @@ def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
     assert data["reingestion_blocked"] is False
     assert data["signed_receipt_issued"] is False
     assert audit.calls[0]["action"] == "LEGACY_TENANT_MEMORY_CLEAR"
+
+
+
+def test_strict_bulk_ingestion_requires_subject_id_for_each_item(monkeypatch):
+    monkeypatch.setattr(server, "REQUIRE_SUBJECT_ATTRIBUTION", True)
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    payload = server.BulkIngestRequest(items=[{"content": "synthetic bulk item"}])
+    with pytest.raises(HTTPException) as raised:
+        server.bulk_ingest(None, payload, SimpleNamespace(key_id="test-key"))
+    assert raised.value.status_code == 422
+    assert "subject_id is required for every bulk item" in raised.value.detail
+
+
+def test_bulk_ingestion_derives_subject_refs_per_item(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeKeyring:
+        def derive(self, tenant_id, subject_id):
+            return f"v1:{tenant_id}:{subject_id}"
+
+        def derive_tombstone_ref(self, tenant_id, subject_id):
+            return f"t1:{tenant_id}:{subject_id}"
+
+    class FakeManager:
+        def __init__(self):
+            self.calls = []
+
+        def ingest_with_deduplication(self, **kwargs):
+            self.calls.append(kwargs)
+            return f"mem_{len(self.calls)}", "CREATED", 4
+
+    manager = FakeManager()
+    monkeypatch.setattr(server, "REQUIRE_SUBJECT_ATTRIBUTION", False)
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    monkeypatch.setattr(server, "subject_ref_keyring", FakeKeyring())
+    monkeypatch.setattr(server, "manager", manager)
+    payload = server.BulkIngestRequest(items=[
+        {"content": "subject one", "subject_id": "opaque-one"},
+        {"content": "subject two", "subject_id": "opaque-two"},
+    ])
+    response = server.bulk_ingest(None, payload, SimpleNamespace(key_id="test-key"))
+    assert response["data"]["ingested"] == 2
+    assert [call["subject_ref"] for call in manager.calls] == [
+        "v1:tenant-test:opaque-one",
+        "v1:tenant-test:opaque-two",
+    ]
+    assert [call["tombstone_ref"] for call in manager.calls] == [
+        "t1:tenant-test:opaque-one",
+        "t1:tenant-test:opaque-two",
+    ]
