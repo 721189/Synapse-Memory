@@ -26,11 +26,13 @@ from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 _SIGNING_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
-_PAYLOAD_KEYS = {
+_PAYLOAD_KEYS_V1 = {
     "schema_version", "receipt_id", "subject_ref", "requested_at",
     "completed_at", "status", "targets", "exclusions", "error_codes",
     "previous_receipt_hash",
 }
+_PAYLOAD_KEYS_V2 = _PAYLOAD_KEYS_V1 | {"tenant_ref"}
+_TENANT_REF_RE = re.compile(r"^tr1:[a-f0-9]{64}$")
 _MEMORY_TARGET_KEYS = {
     "target", "status", "attempted_count", "deleted_count", "remaining_count",
 }
@@ -133,9 +135,18 @@ def _validate_timestamp(value: Any, field: str) -> None:
 
 def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
     """Validate the complete fixed receipt schema before canonicalization."""
-    _require_exact_keys(payload, _PAYLOAD_KEYS, "receipt payload")
-    if payload["schema_version"] != 1 or isinstance(payload["schema_version"], bool):
+    if not isinstance(payload, Mapping):
+        raise ValueError("receipt payload must be an object")
+    version = payload.get("schema_version")
+    expected_keys = _PAYLOAD_KEYS_V1 if version == 1 else _PAYLOAD_KEYS_V2 if version == 2 else None
+    if expected_keys is None or isinstance(version, bool):
         raise ValueError("unsupported receipt schema_version")
+    _require_exact_keys(payload, expected_keys, "receipt payload")
+    if version == 2 and (
+        not isinstance(payload["tenant_ref"], str)
+        or not _TENANT_REF_RE.fullmatch(payload["tenant_ref"])
+    ):
+        raise ValueError("tenant_ref must be a versioned pseudonymous tenant binding")
     receipt_id = payload["receipt_id"]
     if not isinstance(receipt_id, str) or not re.fullmatch(r"ers_[a-f0-9]{32}", receipt_id):
         raise ValueError("receipt_id must be a generated erasure receipt identifier")
@@ -244,6 +255,7 @@ def canonicalize_receipt_payload(payload: Mapping[str, Any]) -> bytes:
 
 def build_receipt_payload(
     *,
+    tenant_ref: str,
     subject_ref: str,
     status: str,
     memory_target: Mapping[str, Any],
@@ -268,8 +280,9 @@ def build_receipt_payload(
         return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "receipt_id": "ers_" + uuid.uuid4().hex,
+        "tenant_ref": tenant_ref,
         "subject_ref": subject_ref,
         "requested_at": timestamp(requested),
         "completed_at": timestamp(completed),
