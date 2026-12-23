@@ -450,38 +450,14 @@ class PGVectorMemoryStore:
         Matching USING and WITH CHECK clauses ensure cross-tenant writes/updates are rejected (SQLSTATE 42501).
         Intentional cross-tenant administrative operations require the admin role and explicit bypass flag.
         """
-        cur.execute("ALTER TABLE memories ENABLE ROW LEVEL SECURITY;")
-        cur.execute("ALTER TABLE memories FORCE ROW LEVEL SECURITY;")
-        admin_quoted = self.admin_role.replace("'", "''")
-        rls_sql = f"""
-        DO $$
-        BEGIN
-            DROP POLICY IF EXISTS tenant_isolation_policy ON memories;
-            CREATE POLICY tenant_isolation_policy ON memories
-            FOR ALL
-            USING (
-                (
-                    tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
-                    AND tenant_id IS NOT NULL
-                )
-                OR (
-                    current_user = '{admin_quoted}'
-                    AND current_setting('app.admin_bypass_rls', true) = 'on'
-                )
-            )
-            WITH CHECK (
-                (
-                    tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
-                    AND tenant_id IS NOT NULL
-                )
-                OR (
-                    current_user = '{admin_quoted}'
-                    AND current_setting('app.admin_bypass_rls', true) = 'on'
-                )
-            );
-        END $$;
-        """
-        cur.execute(rls_sql)
+        cur.execute("ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;")
+        cur.execute("ALTER TABLE public.memories FORCE ROW LEVEL SECURITY;")
+        cur.execute("DROP POLICY IF EXISTS tenant_isolation_policy ON public.memories;")
+        cur.execute(
+            "CREATE POLICY tenant_isolation_policy ON public.memories FOR ALL "
+            "USING (public.synapse_tenant_context_valid(tenant_id)) "
+            "WITH CHECK (public.synapse_tenant_context_valid(tenant_id))"
+        )
 
     def _vector_distance_sql(self, placeholder: str = "%s") -> str:
         """Return cosine-distance SQL that matches the configured HNSW index.
@@ -523,10 +499,11 @@ class PGVectorMemoryStore:
                 try:
                     cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
                     cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
+                    cur.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
                 except Exception as ext_err:
                     logger.warning(
-                        "Extension initialization deferred (install `vector` and "
-                        "`pg_trgm` as a DBA if this role lacks CREATE EXTENSION): %s",
+                        "Extension initialization deferred (install `vector`, `pg_trgm` "
+                        "and `pgcrypto` as a DBA if this role lacks CREATE EXTENSION): %s",
                         ext_err,
                     )
                     conn.rollback()
@@ -805,17 +782,6 @@ class PGVectorMemoryStore:
                 conn.close()
             except Exception:
                 pass
-
-    def _set_tenant_context(self, cur: Any, tenant_id: Optional[str]) -> None:
-        # None / "*" means admin (unscoped) access: the RLS policy gates the
-        # admin bypass on current_user = <admin_role>, not on a settable GUC
-        # sentinel. Empty string means "no tenant" and must see zero rows
-        # (fail-closed isolation).
-        if tenant_id is None or tenant_id == "*":
-            ctx = ""
-        else:
-            ctx = tenant_id
-        cur.execute("SET LOCAL app.current_tenant = %s;", (ctx,))
 
     @staticmethod
     def _tenant_context_hmac_key() -> bytes:
