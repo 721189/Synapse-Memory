@@ -940,7 +940,10 @@ class SecurityManager:
             finally:
                 self._return_connection(conn)
         except Exception as e:
-            logger.warning(f"Env-master revocation check failed (fail-open to DB auth): {e}")
+            if self._is_postgres and self.fail_closed:
+                logger.error("Env-master revocation check failed closed: %s", e)
+                return "DENIED_AUTH_LOOKUP_UNAVAILABLE"
+            logger.warning(f"Env-master revocation check failed (legacy fail-open): {e}")
             return None
 
     def validate_api_key(
@@ -1076,7 +1079,8 @@ class SecurityManager:
                 is_active=bool(data["is_active"]),
                 expires_at=data["expires_at"],
                 created_at=data["created_at"],
-                last_used_at=data["last_used_at"]
+                last_used_at=data["last_used_at"],
+                owner_id=data.get("owner_id"),
             )
 
             # Check revocation
