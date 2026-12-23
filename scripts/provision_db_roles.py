@@ -813,7 +813,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     " FROM pg_attribute a "
                     "WHERE a.attrelid = %s::regclass "
                     "AND a.attnum > 0 AND NOT a.attisdropped",
-                    tuple([runtime_role] * len(column_privileges) + [f"public.{table}"]),
+                    tuple(
+                        value
+                        for _ in column_privileges
+                        for value in (runtime_role, f"public.{table}")
+                    ) + (f"public.{table}",),
                 )
                 for column_row in cur.fetchall():
                     if any(bool(value) for value in column_row[1:]):
