@@ -15,6 +15,8 @@ Never edit an already-released migration — add a new one.
 
 import json
 import logging
+import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional
@@ -23,7 +25,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 
 
 @dataclass
@@ -778,6 +780,275 @@ def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
         # commit. On failure, run_migrations rolls back the entire transaction.
         for table in tables:
             cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+
+
+def _m13_signed_tenant_context_sqlite(cur: Any) -> None:
+    """v13: PostgreSQL-only signed tenant context; SQLite has no RLS surface."""
+    return
+
+
+def _m13_signed_tenant_context_postgres(cur: Any) -> None:
+    """v13: Replace caller-controlled tenant GUC policies with signed assertions."""
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not isinstance(migration_role, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role):
+        raise RuntimeError("cannot resolve a safe migration role for signed tenant context")
+
+    runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
+        raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
+
+    cur.execute(
+        "SELECT n.nspname FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
+    )
+    extension_row = cur.fetchone()
+    extension_schema = extension_row[0] if extension_row else None
+    if not isinstance(extension_schema, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema
+    ):
+        raise RuntimeError("PostgreSQL pgcrypto extension is required for signed tenant RLS")
+    crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
+    role_ident = '"' + migration_role.replace('"', '""') + '"'
+
+    cur.execute(
+        "SELECT n.nspowner = r.oid FROM pg_namespace n "
+        "JOIN pg_roles r ON r.rolname = %s WHERE n.nspname = 'synapse_private'",
+        (migration_role,),
+    )
+    schema_owner = cur.fetchone()
+    if not schema_owner or not bool(schema_owner[0]):
+        raise RuntimeError("synapse_private must be owned by the migration role; rerun DB provisioning")
+
+    cur.execute(
+        "SELECT pg_get_userbyid(c.relowner) FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' AND c.relkind = 'r'"
+    )
+    key_owner = cur.fetchone()
+    if not key_owner or key_owner[0] != migration_role:
+        raise RuntimeError("synapse_private.tenant_context_keys must be migration-role owned")
+    cur.execute(
+        "SELECT octet_length(hmac_key) FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+    )
+    key_row = cur.fetchone()
+    if not key_row or key_row[0] != 32:
+        raise RuntimeError(
+            "signed tenant context key is missing; provision a 32-byte "
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY before applying migration v13"
+        )
+
+    admin_literal = migration_role.replace("'", "''")
+    cur.execute(
+        f"""
+        CREATE OR REPLACE FUNCTION public.synapse_tenant_context_valid(p_tenant_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_tenant_context$
+        DECLARE
+            v_tenant text;
+            v_signature text;
+            v_key bytea;
+            v_message text;
+            v_expected text;
+        BEGIN
+            IF session_user = '{admin_literal}'
+               AND pg_catalog.current_setting('app.admin_bypass_rls', true) = 'on' THEN
+                RETURN TRUE;
+            END IF;
+            v_tenant := NULLIF(pg_catalog.current_setting('app.current_tenant', true), '');
+            v_signature := pg_catalog.current_setting('app.tenant_context_signature', true);
+            IF v_tenant IS NULL OR p_tenant_id IS DISTINCT FROM v_tenant
+               OR v_signature !~ '^[0-9a-f]{{64}}
+    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
+    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
+    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
+    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
+    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
+    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
+    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
+    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
+]
+
+
+def _applied_versions(cur: Any) -> set:
+    try:
+        cur.execute("SELECT version FROM schema_migrations;")
+        rows = cur.fetchall()
+        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
+    except Exception:
+        # Ledger table doesn't exist yet -> nothing applied.
+        return set()
+
+
+def run_migrations(
+    get_connection: Callable[[], Any],
+    is_postgres: bool,
+    fail_closed: bool = False,
+    close_on_exit: bool = True,
+    owns_connection: bool = True,
+) -> int:
+    """Apply all pending forward migrations. Returns count applied. Idempotent.
+
+    Args:
+        get_connection: Callable returning a fresh connection for this run.
+        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
+        fail_closed: Raise on migration failure instead of skipping.
+        close_on_exit: If True (default), the connection is released when the run
+            finishes. Set False only when the caller keeps the connection alive
+            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
+            schema-init ':memory:' connection.
+        owns_connection: If True (default), treat the returned connection as
+            freshly-owned (non-pooled) and close it in the finally block. Set
+            False when the connection belongs to an external pool that must be
+            returned, not closed. Existing callers can rely on the default True
+            (fresh connection). PGVectorMemoryStore passes a pooled connection
+            and sets this False.
+
+        The connection is closed only when ``owns_connection`` AND
+        ``close_on_exit`` are both True. Otherwise it is handed back through the
+        factory owner's ``_return_connection`` hook (when present) or closed as
+        a last-resort fallback.
+    """
+    applied_total = 0
+    conn = get_connection()
+    should_close = owns_connection and close_on_exit
+    try:
+        cur = conn.cursor()
+        # The ledger (v2) must exist before we can read it; bootstrap directly.
+        _m2_migration_ledger(cur)
+        conn.commit()
+
+        done = _applied_versions(cur)
+        for migration in MIGRATIONS:
+            if migration.version in done:
+                continue
+            fn = migration.postgres if is_postgres else migration.sqlite
+            if fn is None:
+                continue
+            try:
+                fn(cur)
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
+                    if is_postgres
+                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
+                    (migration.version, migration.name, time.time()),
+                )
+                conn.commit()
+                applied_total += 1
+                logger.info("Applied migration v%d: %s", migration.version, migration.name)
+            except Exception as e:
+                conn.rollback()
+                if fail_closed:
+                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
+                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
+    finally:
+        try:
+            if should_close:
+                conn.close()
+            else:
+                # Return pooled connections to the pool instead of closing.
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    owner = getattr(get_connection, "__self__", None)
+                    if owner is not None:
+                        owner._return_connection(conn)
+                    else:
+                        conn.close()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return applied_total
+ THEN
+                RETURN FALSE;
+            END IF;
+            SELECT hmac_key INTO v_key FROM synapse_private.tenant_context_keys
+            WHERE singleton = TRUE;
+            IF v_key IS NULL OR pg_catalog.octet_length(v_key) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            v_message :=
+                'synapse-memory-tenant-v1' || pg_catalog.chr(10)
+                || pg_catalog.current_database() || pg_catalog.chr(10)
+                || session_user || pg_catalog.chr(10)
+                || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
+                || v_tenant;
+            v_expected := pg_catalog.encode(
+                {crypto_schema}.hmac(pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'),
+                'hex'
+            );
+            RETURN v_signature = v_expected;
+        EXCEPTION WHEN OTHERS THEN
+            RETURN FALSE;
+        END;
+        $synapse_tenant_context$;
+        """
+    )
+    cur.execute("ALTER FUNCTION public.synapse_tenant_context_valid(text) OWNER TO " + role_ident)
+    cur.execute("REVOKE ALL ON FUNCTION public.synapse_tenant_context_valid(text) FROM PUBLIC")
+    cur.execute("GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO " + role_ident)
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
+    runtime_exists = cur.fetchone() is not None
+    if runtime_exists:
+        runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
+        cur.execute("GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO " + runtime_ident)
+        cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM " + runtime_ident)
+        cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM " + runtime_ident)
+    cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+    cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+
+    for table, policy in (
+        ("memories", "tenant_isolation_policy"),
+        ("agent_runs", "agent_runs_tenant_policy"),
+        ("agent_run_events", "agent_run_events_tenant_policy"),
+        ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+        ("erasure_receipts", "erasure_receipts_tenant_policy"),
+        ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+    ):
+        cur.execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+        cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+        cur.execute(f"DROP POLICY IF EXISTS {policy} ON public.{table}")
+        cur.execute(
+            f"CREATE POLICY {policy} ON public.{table} FOR ALL "
+            "USING (public.synapse_tenant_context_valid(tenant_id)) "
+            "WITH CHECK (public.synapse_tenant_context_valid(tenant_id))"
+        )
+
+    if runtime_exists:
+        cur.execute(
+            "SELECT p.prosecdef, pg_get_userbyid(p.proowner), "
+            "has_schema_privilege(%s, 'synapse_private', 'USAGE'), "
+            "has_table_privilege(%s, 'synapse_private.tenant_context_keys', 'SELECT') "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+            "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
+            (runtime_role, runtime_role),
+        )
+        verification = cur.fetchone()
+        if (
+            not verification or not bool(verification[0])
+            or verification[1] != migration_role
+            or bool(verification[2]) or bool(verification[3])
+        ):
+            raise RuntimeError("signed tenant-context verifier/private-key privileges are invalid")
+
+
 
 
 MIGRATIONS: List[Migration] = [
