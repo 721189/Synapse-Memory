@@ -45,6 +45,8 @@ Envelope: successes `{success: true, data, request_id}`; failures
    `SYNAPSE_ENCRYPTION_KEY`, bootstrap-superuser `POSTGRES_PASSWORD`,
    migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, and runtime-role
    `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
+   `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (64 hex characters from 32 random bytes,
+   shared by the migration process and every engine replica).
    (`GEMINI_API_KEY` for gemini or `OPENAI_API_KEY` for openai). In Kubernetes,
    the runtime Secret contains only the API key, encryption key, runtime DB
    password, optional Redis password and selected provider key. Never put
@@ -59,6 +61,7 @@ Envelope: successes `{success: true, data, request_id}`; failures
    export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+    export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
    export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
    export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
    python scripts/provision_db_roles.py \
