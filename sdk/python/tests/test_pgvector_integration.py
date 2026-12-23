@@ -1253,6 +1253,22 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 route=route,
                 force_flush=True,
             ))
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=None,
+                tenant_id="*",
+                action="AUTH_ISOLATION_TEST_SYSTEM",
+                resource="tests",
+                route=route + "/system",
+                force_flush=True,
+            ))
+            system_logs = runtime_auth.get_audit_logs(
+                limit=1000, system_scope=True
+            )
+            self.assertTrue(any(
+                row["route"] == route + "/system"
+                and row["tenant_id"] == "*"
+                for row in system_logs
+            ))
             logs_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
             logs_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
             self.assertTrue(any(row["route"] == route for row in logs_a))
