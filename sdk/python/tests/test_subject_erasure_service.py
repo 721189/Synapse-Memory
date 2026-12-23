@@ -85,6 +85,7 @@ def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomica
         assert result["status"] == "COMPLETED"
         assert verify_signed_receipt(result["receipt"], signer._private_key.public_key())
         payload = result["receipt"]["payload"]
+        assert payload["tenant_ref"] == keyring.derive_tenant_ref("tenant-a")
         assert payload["targets"][0]["deleted_count"] == 1
         assert payload["targets"][0]["remaining_count"] == 0
         assert payload["targets"][1]["evidence_removed"] == 1
