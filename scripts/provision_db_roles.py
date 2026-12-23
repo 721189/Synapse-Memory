@@ -179,7 +179,8 @@ def membership_revocation_statements(runtime_role, memberships):
 
 
 def privilege_statements(runtime_role, admin_role, has_memories_table,
-                         auth_tables=None, trace_tables=(), append_only_tables=()):
+                         auth_tables=None, trace_tables=(), append_only_tables=(),
+                         database_name=None):
     """Least-privilege grants for the runtime role.
 
     Runtime gets schema USAGE, DML on ``memories``, and nothing else: no schema
@@ -210,6 +211,13 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
         ("runtime: ensure it is NOT a member of the admin role",
          "REVOKE " + adm + " FROM " + rt, ()),
     ]
+    if database_name:
+        database_ident = quote_ident(database_name)
+        stmts.append((
+            "admin: database CREATE for private tenant-context schema",
+            "GRANT CREATE ON DATABASE " + database_ident + " TO " + adm,
+            (),
+        ))
     if has_memories_table:
         stmts += [
             ("runtime: strip every existing table privilege",
@@ -416,7 +424,7 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
                auth_tables=None, trace_tables=(), append_only_tables=(),
-               table_owners=None, function_owners=None):
+               table_owners=None, function_owners=None, database_name=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -426,7 +434,8 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
     plan += role_statements(runtime_role, runtime_password, runtime_exists)
     plan += privilege_statements(runtime_role, admin_role, has_memories_table,
                                  auth_tables=auth_tables, trace_tables=trace_tables,
-                                 append_only_tables=append_only_tables)
+                                 append_only_tables=append_only_tables,
+                                 database_name=database_name)
     plan += ownership_statements(
         runtime_role, admin_role, current_owner, table_owners=table_owners,
         function_owners=function_owners,
@@ -577,13 +586,20 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             if receipt_function_owner_row else {}
         )
 
+        database_row = _fetchone(cur, "SELECT current_database()", ())
+        database_name = database_row[0] if database_row else None
+        if not isinstance(database_name, str) or not database_name:
+            failures.append("could not resolve current PostgreSQL database name")
+            return failures, advisories
+
         plan = build_plan(runtime_role, admin_role, runtime_password, admin_password,
                           runtime_exists, admin_exists, has_table, current_owner,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
                           append_only_tables=existing_append_only_tables,
                           table_owners=security_table_owners,
-                          function_owners=receipt_function_owners)
+                          function_owners=receipt_function_owners,
+                          database_name=database_name)
         # NOINHERIT does not block SET ROLE. Remove every direct membership,
         # not merely the configured migration-role membership.
         cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
@@ -689,6 +705,17 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         elif verify_only:
             failures.append(
                 "signed tenant-context key store is missing; apply schema migration v13 before verification"
+            )
+
+        admin_create_database = _fetchone(
+            cur,
+            "SELECT has_database_privilege(%s, %s, 'CREATE')",
+            (admin_role, database_name),
+        )
+        if not admin_create_database or not bool(admin_create_database[0]):
+            failures.append(
+                "migration role " + admin_role + " must have CREATE on database "
+                + database_name + " to provision the private tenant-context schema"
             )
 
         if skip_verify:
