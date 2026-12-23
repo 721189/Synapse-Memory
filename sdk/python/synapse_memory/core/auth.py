@@ -1411,8 +1411,8 @@ class SecurityManager:
         requested value must equal the binding (admins with tenant "*" bypass
         the tenant leg only). Returns (allowed, reason).
         """
-        if self.is_system_principal(record):
-            return True, "System principal bypass"
+        if is_platform_admin(record):
+            return True, "Platform administrator hierarchy bypass"
         if requested_org and record.organization_id not in ("*", "", "org_system"):
             if requested_org != record.organization_id:
                 return False, f"Organization boundary violation. Key bound to: {record.organization_id}"
@@ -1435,6 +1435,15 @@ class SecurityManager:
             record.key_id == "key_env_master"
             or record.organization_id == "org_system"
         )
+
+    def can_manage_global_api_keys(self, record: APIKeyRecord) -> bool:
+        """Whether the principal may perform cross-organization API-key administration.
+
+        This includes canonical platform administrators (including the
+        org_root/proj_root bootstrap principal), but does not grant global
+        audit access. Audit-wide operations remain system-principal-only.
+        """
+        return is_platform_admin(record)
 
     def list_api_keys(
         self, organization_id: Optional[str] = None, *, system_scope: bool = False
