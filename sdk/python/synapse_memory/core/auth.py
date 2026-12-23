@@ -371,7 +371,10 @@ class SecurityManager:
         # periodic revalidation that bounds cross-replica revocation delay (F-10).
         self._key_cache: Dict[str, Tuple[float, APIKeyRecord, float]] = {}
         self._audit_buffer: List[
-            Tuple[str, float, Optional[str], Optional[str], str, str, str, Optional[str]]
+            Tuple[
+                str, float, Optional[str], Optional[str], str, str, str,
+                Optional[str], Optional[str],
+            ]
         ] = []
         self._auth_lock = threading.Lock()
         self._last_audit_flush = 0.0
@@ -1135,7 +1138,8 @@ class SecurityManager:
         route: str,
         action: str,
         outcome: str,
-        client_ip: Optional[str]
+        client_ip: Optional[str],
+        metadata_json: Optional[str] = None,
     ) -> None:
         """Buffer an audit row. Rows are flushed in batches (one connection,
         one transaction) so the auth hot path never opens a dedicated
@@ -1149,6 +1153,7 @@ class SecurityManager:
             action,
             outcome,
             client_ip,
+            metadata_json,
         )
         with self._auth_lock:
             self._audit_buffer.append(record)
@@ -1174,8 +1179,9 @@ class SecurityManager:
         try:
             cur = conn.cursor()
             sql = self._format_sql(
-                "INSERT INTO auth_audit_logs (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             cur.executemany(sql, batch)
             conn.commit()
@@ -1204,9 +1210,28 @@ class SecurityManager:
         break the data path it observes.
         """
         outcome = f"{action}:{status}" if resource == "memories" else f"{action}:{status}:{resource}"
+        # Persist only the receipt digest for subject-erasure events. Other
+        # action metadata may contain free-form/user-derived values and remains
+        # out of the structured audit table unless a future schema explicitly
+        # classifies it as safe to persist.
+        persisted_metadata_json = None
+        if action == "SUBJECT_ERASURE" and isinstance(metadata, dict):
+            receipt_hash = metadata.get("receipt_hash")
+            if (
+                isinstance(receipt_hash, str)
+                and len(receipt_hash) == 64
+                and all(character in "0123456789abcdef" for character in receipt_hash)
+            ):
+                persisted_metadata_json = json.dumps(
+                    {"receipt_hash": receipt_hash},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
         try:
             self._log_audit(
                 actor_key_id, tenant_id, route, action, outcome, client_ip,
+                metadata_json=persisted_metadata_json,
             )
             if metadata:
                 logger.info("audit action=%s actor=%s tenant=%s meta=%s", action, actor_key_id, tenant_id, metadata)
