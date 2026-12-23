@@ -1910,6 +1910,15 @@ class BulkIngestItem(SynapseAPIModel):
     content: str = Field(..., min_length=1, max_length=32000)
     category: str = Field("interaction", min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$")
     confidence: float = Field(0.95, ge=0.0, le=1.0)
+    subject_id: Optional[str] = Field(
+        None, min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; never persisted",
+    )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
 
 
 class BulkIngestRequest(SynapseAPIModel):
@@ -1932,12 +1941,44 @@ def bulk_ingest(
     for item in payload.items:
         if not item.content.strip():
             continue
-        mid, action, cost = manager.ingest_with_deduplication(
-            content=item.content,
-            category=item.category,
-            confidence=max(0.0, min(1.0, item.confidence)),
-            tenant_id=effective_tenant,
-        )
+        if REQUIRE_SUBJECT_ATTRIBUTION and item.subject_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="subject_id is required for every bulk item because subject attribution is enforced.",
+            )
+        subject_ref = None
+        tombstone_ref = None
+        if item.subject_id is not None:
+            if subject_ref_keyring is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Subject-level association is not configured.",
+                )
+            subject_ref = subject_ref_keyring.derive(effective_tenant, item.subject_id)
+            tombstone_ref = subject_ref_keyring.derive_tombstone_ref(
+                effective_tenant, item.subject_id
+            )
+        try:
+            mid, action, cost = manager.ingest_with_deduplication(
+                content=item.content,
+                category=item.category,
+                confidence=max(0.0, min(1.0, item.confidence)),
+                tenant_id=effective_tenant,
+                subject_ref=subject_ref,
+                tombstone_ref=tombstone_ref,
+            )
+        except RuntimeError as exc:
+            if str(exc) == "subject_erased":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A bulk item belongs to a subject with an active erasure block.",
+                ) from exc
+            if str(exc) == "subject_erasure_check_unavailable":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="The durable subject-erasure check is unavailable; bulk ingestion was rejected.",
+                ) from exc
+            raise
         results.append({"id": mid, "status": action, "token_cost": cost})
     return envelope({"tenant_id": effective_tenant, "ingested": len(results), "results": results}, request)
 
