@@ -293,6 +293,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
             self._one = None
             self._many_pending = False
             self.rowcount = -1
+            self.updated_rows = 0
 
         def execute(self, sql, params=None):
             self.commands.append((sql, params))
@@ -310,6 +311,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
                 self._one = None
             elif sql.startswith("UPDATE erasure_receipt_heads"):
                 self.rowcount = 1
+                self.updated_rows += 1
                 self._one = None
             elif "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL" in sql:
                 self._one = None
@@ -352,7 +354,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
         ]
         self.assertLess(max(no_force), receipt_scan)
         self.assertGreater(min(force), receipt_scan)
-        self.assertEqual(cur.rowcount, 1)
+        self.assertEqual(cur.updated_rows, 1)
 
     def test_v12_backfill_restores_force_rls_when_history_is_unbound(self):
         import json
