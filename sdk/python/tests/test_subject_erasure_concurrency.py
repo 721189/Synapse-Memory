@@ -136,7 +136,7 @@ def test_stale_trace_evidence_cannot_be_appended_after_erasure(tmp_path, include
     subject_ref = keyring.derive("tenant-a", subject_id)
     tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
     store.insert_memory(_memory("erased-before-trace", "tenant-a", subject_ref, tombstone_ref))
-    traces = RunTraceStore(store)
+    traces = RunTraceStore(store, require_subject_attribution=True)
     traces.create_run("tenant-a", "stale-trace-run")
     traces.append_event("tenant-a", "stale-trace-run", {
         "schema_version": 1,
