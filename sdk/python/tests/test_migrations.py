@@ -66,6 +66,7 @@ class TestMigrations(unittest.TestCase):
             "trust_level", "supersession_reason", "retracted_at", "retraction_reason",
             "subject_ref", "tombstone_ref",
         } <= cols)
+        self.assertIn("tenant_ref", self._columns("erasure_receipt_heads"))
         conn = self._get_conn()
         try:
             tables = {
@@ -145,7 +146,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 11)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 12)
 
 
 if __name__ == "__main__":
