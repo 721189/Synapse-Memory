@@ -67,7 +67,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             passfile = env["PGPASSFILE"]
             self.assertEqual(os.stat(passfile).st_mode & 0o777, 0o600)
             with open(passfile, encoding="utf-8") as handle:
-                self.assertEqual(handle.read(), "*:*:*:*:pa\\:ss\\\\word\\n")
+                self.assertEqual(handle.read(), "*:*:*:*:pa\\:ss\\\\word\n")
 
     def test_postgres_dsns_decode_source_database_before_guard(self):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
