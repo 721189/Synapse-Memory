@@ -1749,8 +1749,26 @@ def run_migrations(
     # UPDATE/DELETE are not part of the runtime contract.
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM PUBLIC")
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM PUBLIC")
+    cur.execute(
+        "REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, "
+        "scopes, \"role\", is_active, expires_at, created_at, last_used_at, owner_id) "
+        "ON TABLE public.api_keys FROM PUBLIC"
+    )
+    cur.execute(
+        "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+        "ON TABLE public.auth_audit_logs FROM PUBLIC"
+    )
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
+    cur.execute(
+        "REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, "
+        "scopes, \"role\", is_active, expires_at, created_at, last_used_at, owner_id) "
+        "ON TABLE public.api_keys FROM " + runtime_ident
+    )
+    cur.execute(
+        "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+        "ON TABLE public.auth_audit_logs FROM " + runtime_ident
+    )
     cur.execute("GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO " + runtime_ident)
 
 
