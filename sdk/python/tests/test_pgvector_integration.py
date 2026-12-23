@@ -1259,7 +1259,7 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         }
 
     def test_runtime_role_rejects_subject_key_bytes_reused_under_existing_version(self):
-        from synapse_memory.compliance.erasure_service import ErasureOperationError
+        from synapse_memory.compliance.erasure_service import ErasureOperationError, SubjectErasureService
         from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
         self.service.verify_tombstone_key_continuity(self.tenant_id)
