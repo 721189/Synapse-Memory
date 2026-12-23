@@ -1527,11 +1527,17 @@ class SecurityManager:
                         if not inserted or not bool(inserted[0]):
                             raise RuntimeError("database rejected an unattributed authentication audit event")
                     else:
-                        if not isinstance(tenant_id, str) or not tenant_id:
+                        if tenant_id == "*":
+                            # System-level operations are recorded under the
+                            # explicit signed wildcard scope. The stored "*" is
+                            # a system audit partition, not a tenant selector.
+                            self._set_auth_context(cur, None, system_scope=True)
+                        elif isinstance(tenant_id, str) and tenant_id:
+                            self._set_auth_context(cur, tenant_id)
+                        else:
                             raise RuntimeError(
                                 "tenant-attributed PostgreSQL audit events require a concrete tenant_id"
                             )
-                        self._set_auth_context(cur, tenant_id)
                         cur.execute(insert_sql, (
                             record_id, timestamp, key_id, tenant_id, route, action,
                             outcome, client_ip, metadata_json,
