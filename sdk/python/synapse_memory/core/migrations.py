@@ -580,7 +580,7 @@ def _m12_tombstone_tenant_key_binding_sqlite(cur: Any) -> None:
         "SELECT tenant_id, payload_json FROM erasure_receipts "
         "ORDER BY tenant_id, created_at DESC"
     )
-    bindings: Dict[str, str] = {}
+    bindings: dict[str, str] = {}
     while True:
         rows = cur.fetchmany(1000)
         if not rows:
@@ -619,7 +619,7 @@ def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
         "SELECT tenant_id, payload_json FROM erasure_receipts "
         "ORDER BY tenant_id, created_at DESC"
     )
-    bindings = {}
+    bindings: dict[str, str] = {}
     while True:
         rows = cur.fetchmany(1000)
         if not rows:
