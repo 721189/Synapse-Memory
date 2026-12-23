@@ -111,7 +111,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -147,7 +147,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 13)
+            self.assertEqual(version, 14)
         finally:
             conn.close()
 
@@ -156,7 +156,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -232,7 +232,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -269,7 +269,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
