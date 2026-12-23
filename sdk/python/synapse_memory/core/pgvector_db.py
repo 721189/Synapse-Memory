@@ -258,15 +258,10 @@ class PGVectorMemoryStore:
                 expected_opclass = (
                     "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
                 )
-                expected_expression = (
-                    f"halfvec({self.dimension})"
-                    if self.dimension > 2000
-                    else "vector_cosine_ops"
-                )
                 if (
                     not index_def
                     or expected_opclass not in index_def
-                    or expected_expression not in index_def
+                    or "embedding" not in index_def
                 ):
                     raise RuntimeError(
                         "Schema HNSW index is missing or incompatible with "
@@ -585,12 +580,10 @@ class PGVectorMemoryStore:
                 current_dim = int(type_match.group(2)) if type_match.group(2) else None
                 expected_kind = "halfvec" if self.dimension > 2000 else "vector"
                 if current_dim != self.dimension or current_kind != expected_kind:
-                    dimension_function = (
-                        "halfvec_dims" if current_kind == "halfvec" else "vector_dims"
-                    )
+                    # pgvector exposes vector_dims() for both vector and halfvec.
                     cur.execute(
-                        f"SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
-                        f"AND {dimension_function}(embedding) <> %s;",
+                        "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
+                        "AND vector_dims(embedding) <> %s;",
                         (self.dimension,),
                     )
                     incompatible = int(cur.fetchone()[0])
@@ -620,12 +613,9 @@ class PGVectorMemoryStore:
                     existing_index = index_row[0] if isinstance(index_row, (tuple, list)) else index_row.get("indexdef")
                 expected_halfvec = self.dimension > 2000
                 existing_halfvec = bool(existing_index and "halfvec_cosine_ops" in existing_index)
-                expected_index_expression = (
-                    f"halfvec({self.dimension})" if expected_halfvec else "vector_cosine_ops"
-                )
                 if existing_index and (
                     existing_halfvec != expected_halfvec
-                    or expected_index_expression not in existing_index
+                    or "embedding" not in existing_index
                 ):
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
                     existing_index = None
