@@ -386,11 +386,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="SynapseMemory backup/restore drill")
     parser.add_argument("--postgres", action="store_true",
                         help="also run the PostgreSQL drill (needs pg_dump/pg_restore/psql)")
+    parser.add_argument("--allow-source-clone", action="store_true",
+                        help="required: explicitly allow cloning the entire DATABASE_URL database into synapse_drill_restore")
     parser.add_argument("--keep", action="store_true",
                         help="keep the SQLite drill working directory for inspection")
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""),
                         help="Postgres DSN (defaults to $DATABASE_URL)")
     args = parser.parse_args(argv)
+    if args.postgres and not args.allow_source_clone:
+        parser.error("--postgres clones the entire source database into synapse_drill_restore; use a sanitized test database and pass --allow-source-clone explicitly")
 
     ran = 0
     print("== SynapseMemory backup/restore drill ==")
