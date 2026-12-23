@@ -13,6 +13,8 @@ from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+from synapse_memory.core.run_trace_store import RunConflictError, RunTraceStore
+from synapse_memory.runtime import RunEventType, RunStatus
 
 
 def _setup_store(tmp_path):
@@ -124,6 +126,49 @@ def test_concurrent_insert_cannot_resurrect_subject_during_erasure(tmp_path, mon
         release_transaction.set()
         erasure_thread.join(timeout=1)
         insert_thread.join(timeout=1)
+        store.close()
+
+
+def test_subject_attributed_trace_cannot_be_appended_after_erasure(tmp_path):
+    store, keyring, signer, service = _setup_store(tmp_path)
+    subject_id = "synthetic-subject-stale-trace"
+    subject_ref = keyring.derive("tenant-a", subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
+    store.insert_memory(_memory("erased-before-trace", "tenant-a", subject_ref, tombstone_ref))
+    traces = RunTraceStore(store)
+    traces.create_run("tenant-a", "stale-trace-run")
+    traces.append_event("tenant-a", "stale-trace-run", {
+        "schema_version": 1,
+        "event_id": "stale-trace-start",
+        "run_id": "stale-trace-run",
+        "event_type": RunEventType.RUN_STARTED.value,
+        "timestamp": 100.0,
+        "run_status": RunStatus.RUNNING.value,
+    })
+
+    result = service.erase_subject("tenant-a", subject_id)
+    assert result["status"] == "COMPLETED"
+
+    stale_retrieval = {
+        "schema_version": 1,
+        "event_id": "stale-retrieval-after-erasure",
+        "run_id": "stale-trace-run",
+        "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+        "timestamp": 101.0,
+        "run_status": RunStatus.RUNNING.value,
+        "retrieval_id": "stale-retrieval",
+        "memory_evidence": [{
+            "memory_id": "erased-before-trace",
+            "subject_ref": subject_ref,
+            "rank": 1,
+        }],
+    }
+    try:
+        with pytest.raises(RunConflictError, match="missing memory or mismatched subject"):
+            traces.append_event("tenant-a", "stale-trace-run", stale_retrieval)
+        events = traces.list_events("tenant-a", "stale-trace-run")
+        assert all(event["event_type"] != RunEventType.MEMORY_RETRIEVAL.value for event in events)
+    finally:
         store.close()
 
 
