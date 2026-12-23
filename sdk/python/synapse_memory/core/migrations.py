@@ -1076,120 +1076,7 @@ def _m14_subject_ref_key_bindings_postgres(cur: Any) -> None:
             tenant_id VARCHAR(128) NOT NULL,
             key_version VARCHAR(32) NOT NULL,
             key_fingerprint VARCHAR(68) NOT NULL
-                CHECK (key_fingerprint ~ '^kf1:[0-9a-f]{64}
-    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
-    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
-    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
-    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
-    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
-    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
-    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
-    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
-    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
-    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
-    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
-    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
-    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
-    Migration(14, "subject_ref_key_bindings", _m14_subject_ref_key_bindings_sqlite, _m14_subject_ref_key_bindings_postgres),
-]
-
-
-def _applied_versions(cur: Any) -> set:
-    try:
-        cur.execute("SELECT version FROM schema_migrations;")
-        rows = cur.fetchall()
-        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
-    except Exception:
-        # Ledger table doesn't exist yet -> nothing applied.
-        return set()
-
-
-def run_migrations(
-    get_connection: Callable[[], Any],
-    is_postgres: bool,
-    fail_closed: bool = False,
-    close_on_exit: bool = True,
-    owns_connection: bool = True,
-) -> int:
-    """Apply all pending forward migrations. Returns count applied. Idempotent.
-
-    Args:
-        get_connection: Callable returning a fresh connection for this run.
-        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
-        fail_closed: Raise on migration failure instead of skipping.
-        close_on_exit: If True (default), the connection is released when the run
-            finishes. Set False only when the caller keeps the connection alive
-            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
-            schema-init ':memory:' connection.
-        owns_connection: If True (default), treat the returned connection as
-            freshly-owned (non-pooled) and close it in the finally block. Set
-            False when the connection belongs to an external pool that must be
-            returned, not closed. Existing callers can rely on the default True
-            (fresh connection). PGVectorMemoryStore passes a pooled connection
-            and sets this False.
-
-        The connection is closed only when ``owns_connection`` AND
-        ``close_on_exit`` are both True. Otherwise it is handed back through the
-        factory owner's ``_return_connection`` hook (when present) or closed as
-        a last-resort fallback.
-    """
-    applied_total = 0
-    conn = get_connection()
-    should_close = owns_connection and close_on_exit
-    try:
-        cur = conn.cursor()
-        # The ledger (v2) must exist before we can read it; bootstrap directly.
-        _m2_migration_ledger(cur)
-        conn.commit()
-
-        done = _applied_versions(cur)
-        for migration in MIGRATIONS:
-            if migration.version in done:
-                continue
-            fn = migration.postgres if is_postgres else migration.sqlite
-            if fn is None:
-                continue
-            try:
-                fn(cur)
-                cur.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
-                    if is_postgres
-                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
-                    (migration.version, migration.name, time.time()),
-                )
-                conn.commit()
-                applied_total += 1
-                logger.info("Applied migration v%d: %s", migration.version, migration.name)
-            except Exception as e:
-                conn.rollback()
-                if fail_closed:
-                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
-                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
-    finally:
-        try:
-            if should_close:
-                conn.close()
-            else:
-                # Return pooled connections to the pool instead of closing.
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                try:
-                    owner = getattr(get_connection, "__self__", None)
-                    if owner is not None:
-                        owner._return_connection(conn)
-                    else:
-                        conn.close()
-                except Exception:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-    return applied_total
-),
+                CHECK (length(key_fingerprint) = 68 AND left(key_fingerprint, 4) = 'kf1:'),
             created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (tenant_id, key_version)
         );
@@ -1210,7 +1097,6 @@ def run_migrations(
         """
     )
 
-
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -1225,6 +1111,7 @@ MIGRATIONS: List[Migration] = [
     Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
     Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
     Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
+    Migration(14, "subject_ref_key_bindings", _m14_subject_ref_key_bindings_sqlite, _m14_subject_ref_key_bindings_postgres),
 ]
 
 
