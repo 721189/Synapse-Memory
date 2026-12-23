@@ -618,7 +618,7 @@ class SecurityManager:
                     "AND c.relname IN ('api_keys', 'auth_audit_logs')"
                 )
                 policies = cur.fetchall()
-                by_table = {
+                by_table: Dict[str, List[Any]] = {
                     "api_keys": [],
                     "auth_audit_logs": [],
                 }
@@ -1686,7 +1686,20 @@ class SecurityManager:
             else:
                 sql = self._format_sql("SELECT * FROM auth_audit_logs ORDER BY timestamp DESC LIMIT ?")
                 cur.execute(sql, (limit,))
-            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
+            return [
+                dict(row) if not isinstance(row, (tuple, list)) else {
+                    "id": row[0],
+                    "timestamp": row[1],
+                    "key_id": row[2],
+                    "tenant_id": row[3],
+                    "route": row[4],
+                    "action": row[5],
+                    "outcome": row[6],
+                    "client_ip": row[7],
+                    "metadata_json": row[8],
+                }
+                for row in cur.fetchall()
+            ]
         finally:
             self._return_connection(conn)
 
@@ -1727,7 +1740,20 @@ class SecurityManager:
             )
             params.append(min(limit, 50000))
             cur.execute(sql, tuple(params))
-            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
+            return [
+                dict(row) if not isinstance(row, (tuple, list)) else {
+                    "id": row[0],
+                    "timestamp": row[1],
+                    "key_id": row[2],
+                    "tenant_id": row[3],
+                    "route": row[4],
+                    "action": row[5],
+                    "outcome": row[6],
+                    "client_ip": row[7],
+                    "metadata_json": row[8],
+                }
+                for row in cur.fetchall()
+            ]
         finally:
             self._return_connection(conn)
 
