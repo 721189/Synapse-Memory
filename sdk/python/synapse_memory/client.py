@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import time
 import re
+import ipaddress
+from urllib.parse import urlparse
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -19,6 +21,30 @@ __all__ = ["SynapseClient", "SynapseError", "CreateResult", "QueryResult"]
 
 SDK_VERSION = "1.5.3"
 API_COMPAT_VERSION = "v1"
+
+
+def _validated_base_url(value: str) -> str:
+    """Require TLS for remote endpoints; allow plaintext only on loopback."""
+    if not isinstance(value, str):
+        raise ValueError("base_url must be an absolute HTTP(S) URL")
+    parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("base_url must be an absolute HTTP(S) URL")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("base_url must not contain credentials, query, or fragment")
+    try:
+        parsed.port  # Force urllib to validate the port syntax/range.
+    except ValueError as exc:
+        raise ValueError("base_url contains an invalid port") from exc
+    host = parsed.hostname.lower()
+    is_loopback = host == "localhost"
+    try:
+        is_loopback = is_loopback or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    if parsed.scheme != "https" and not is_loopback:
+        raise ValueError("HTTPS is required for non-loopback Synapse endpoints")
+    return value.rstrip("/")
 
 
 class SynapseError(Exception):
@@ -63,7 +89,7 @@ class SynapseClient:
             raise ValueError("timeout must be greater than zero")
         if max_retries < 0:
             raise ValueError("max_retries must be zero or greater")
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _validated_base_url(base_url)
         self.api_key = api_key
         self.tenant_id = tenant_id
         self.timeout = timeout
@@ -111,7 +137,8 @@ class SynapseClient:
             retry_after: Optional[float] = None
             try:
                 resp = self._session.request(
-                    method, url, json=payload, headers=self._headers(), timeout=self.timeout
+                    method, url, json=payload, headers=self._headers(),
+                    timeout=self.timeout, allow_redirects=False,
                 )
             except requests.RequestException as exc:
                 if not safe:
@@ -122,6 +149,12 @@ class SynapseClient:
                     ) from exc
                 last_error = SynapseError(f"Connection failed: {exc}", retryable=True)
             else:
+                if 300 <= resp.status_code < 400:
+                    raise SynapseError(
+                        f"Redirect refused for authenticated {method} {path}; "
+                        "configure the final HTTPS endpoint directly.",
+                        status=resp.status_code,
+                    )
                 if resp.status_code in (429, 502, 503, 504):
                     if not safe:
                         raise SynapseError(
