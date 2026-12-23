@@ -1033,40 +1033,24 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
 
 
 def _m14_auth_table_isolation_sqlite(cur: Any) -> None:
-    """v14: PostgreSQL runtime isolation is enforced with RLS; SQLite has no RLS."""
+    """v14: PostgreSQL-only auth table isolation; SQLite has no RLS."""
     return
 
 
 def _m14_auth_table_isolation_postgres(cur: Any) -> None:
-    """v14: isolate API keys and audit rows from raw runtime-role SQL.
-
-    API-key reads are exposed through an exact-hash authentication lookup and a
-    signed-scope listing function. Mutations are exposed through narrowly scoped
-    SECURITY DEFINER functions. Audit reads/appends remain tenant-RLS protected;
-    delete/retention and unattributed failed-auth appends use dedicated functions.
-    """
+    """v14: isolate API keys and audit records from raw runtime SQL."""
     cur.execute("SELECT current_user")
     role_row = cur.fetchone()
     migration_role = role_row[0] if role_row else None
-    if not isinstance(migration_role, str) or not re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role
-    ):
+    if not isinstance(migration_role, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role):
         raise RuntimeError("cannot resolve a safe migration role for auth-table isolation")
-
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
         raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
-
     raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
-        raise RuntimeError(
-            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
-            "before applying migration v14."
-        )
+        raise RuntimeError("SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters before applying migration v14.")
 
-    # Create the auth tables as migration-owned objects. This also makes the
-    # migration safe on a clean database where auth provisioning follows engine
-    # schema provisioning in the same deployment workflow.
     cur.execute("""
         CREATE TABLE IF NOT EXISTS public.api_keys (
             key_id VARCHAR(128) PRIMARY KEY,
@@ -1102,19 +1086,13 @@ def _m14_auth_table_isolation_postgres(cur: Any) -> None:
     cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON public.auth_audit_logs(timestamp DESC)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant_time ON public.auth_audit_logs(tenant_id, timestamp DESC)")
 
-    # The auth-specific signed scope is separate from memory RLS GUCs. The
-    # wildcard scope is accepted only with a fresh HMAC bound to this login,
-    # backend and transaction; a raw SET app.auth_scope='*' grants nothing.
-    crypto_row = None
     cur.execute(
-        "SELECT n.nspname FROM pg_extension e "
-        "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
+        "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+        "WHERE e.extname = 'pgcrypto'"
     )
-    crypto_row = cur.fetchone()
-    extension_schema = crypto_row[0] if crypto_row else None
-    if not isinstance(extension_schema, str) or not re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema
-    ):
+    extension_row = cur.fetchone()
+    extension_schema = extension_row[0] if extension_row else None
+    if not isinstance(extension_schema, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema):
         raise RuntimeError("PostgreSQL pgcrypto extension is required for auth-table isolation")
     crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
     role_ident = '"' + migration_role.replace('"', '""') + '"'
@@ -1275,7 +1253,7 @@ def run_migrations(
                 || pg_catalog.pg_current_xact_id_if_assigned()::text || pg_catalog.chr(10)
                 || v_scope;
             v_signature_bytes := pg_catalog.decode(v_signature, 'hex');
-            v_expected := {crypto_schema}.hmac(
+            v_expected := ${crypto_schema}.hmac(
                 pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'
             );
             IF pg_catalog.octet_length(v_signature_bytes) <> 32
@@ -1294,8 +1272,6 @@ def run_migrations(
         $synapse_auth_context$;
     """)
 
-    # API-key table access is mediated by these functions. The lookup function
-    # matches one 64-hex SHA-256 digest and never returns the stored digest.
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.synapse_auth_lookup_key(p_key_hash text)
         RETURNS TABLE (
@@ -1439,7 +1415,7 @@ def run_migrations(
         RETURNS TABLE (
             key_id varchar(128), name varchar(256), organization_id varchar(128),
             project_id varchar(128), tenant_id varchar(128), scopes text,
-            role varchar(64), is_active integer, expires_at double precision,
+            "role" varchar(64), is_active integer, expires_at double precision,
             created_at double precision, last_used_at double precision, owner_id text
         )
         LANGUAGE sql
@@ -1459,16 +1435,20 @@ def run_migrations(
         CREATE OR REPLACE FUNCTION public.synapse_auth_create_key(
             p_key_id text, p_key_hash text, p_name text, p_organization_id text,
             p_project_id text, p_tenant_id text, p_scopes text, p_role text,
-            p_expires_at double precision, p_created_at double precision,
-            p_owner_id text
+            p_expires_at double precision, p_created_at double precision, p_owner_id text
         )
         RETURNS boolean
         LANGUAGE plpgsql
         SECURITY DEFINER
         SET search_path = pg_catalog
         AS $synapse_auth_create$
+        DECLARE
+            v_scope text;
+            v_scopes jsonb;
         BEGIN
-            IF p_key_hash IS NULL OR p_key_hash !~ '^[0-9a-f]{64}
+            v_scope := NULLIF(pg_catalog.current_setting('app.auth_scope', true), '');
+            IF p_key_id IS NULL OR length(p_key_id) > 128
+               OR p_key_hash IS NULL OR p_key_hash !~ '^[0-9a-f]{64}
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
     Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
@@ -1581,9 +1561,41 @@ def run_migrations(
             pass
     return applied_total
 
-               OR p_organization_id IS NULL OR p_project_id IS NULL
-               OR p_tenant_id IS NULL
+               OR p_name IS NULL OR length(p_name) > 256
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
+               OR p_project_id IS NULL OR length(p_project_id) > 128
+               OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR p_role NOT IN (
+                   'platform_admin', 'organization_admin', 'workspace_admin',
+                   'developer', 'service', 'viewer'
+               )
+               OR p_scopes IS NULL
                OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN FALSE;
+            END IF;
+            BEGIN
+                v_scopes := p_scopes::jsonb;
+            EXCEPTION WHEN OTHERS THEN
+                RETURN FALSE;
+            END;
+            IF pg_catalog.jsonb_typeof(v_scopes) <> 'array'
+               OR EXISTS (
+                   SELECT 1
+                   FROM pg_catalog.jsonb_array_elements_text(v_scopes) AS scope(value)
+                   WHERE scope.value NOT IN (
+                       'admin', 'security:audit', 'auth:keys:create',
+                       'auth:keys:rotate', 'auth:keys:revoke', 'memories:read',
+                       'memories:write', 'memories:delete', 'memories:list',
+                       'memories:trust', 'agent-runs:read', 'agent-runs:write',
+                       'agent-runs:delete'
+                   )
+               ) THEN
+                RETURN FALSE;
+            END IF;
+            IF (
+                p_role = 'platform_admin'
+                OR v_scopes ?| ARRAY['admin', 'security:audit', 'memories:trust']
+            ) AND v_scope <> '*' THEN
                 RETURN FALSE;
             END IF;
             INSERT INTO public.api_keys (
@@ -1591,17 +1603,14 @@ def run_migrations(
                 scopes, role, is_active, expires_at, created_at, last_used_at, owner_id
             ) VALUES (
                 p_key_id, p_key_hash, p_name, p_organization_id, p_project_id,
-                p_tenant_id, p_scopes, p_role, 1, p_expires_at, p_created_at,
-                NULL, p_owner_id
+                p_tenant_id, p_scopes, p_role, 1, p_expires_at, p_created_at, NULL, p_owner_id
             );
             RETURN TRUE;
         END;
         $synapse_auth_create$;
     """)
     cur.execute("""
-        CREATE OR REPLACE FUNCTION public.synapse_auth_touch_key(
-            p_key_hash text, p_last_used_at double precision
-        )
+        CREATE OR REPLACE FUNCTION public.synapse_auth_touch_key(p_key_hash text, p_last_used_at double precision)
         RETURNS boolean
         LANGUAGE plpgsql
         SECURITY DEFINER
@@ -1634,10 +1643,6 @@ def run_migrations(
         END;
         $synapse_auth_revoke$;
     """)
-
-    # Unauthenticated failures have no trustworthy tenant. They are recorded as
-    # NULL-tenant operational events through a function that cannot attach a
-    # caller-supplied tenant or metadata. Tenant-attributed events use RLS.
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.synapse_auth_append_unattributed(
             p_id text, p_timestamp double precision, p_route text,
@@ -1649,19 +1654,18 @@ def run_migrations(
         SET search_path = pg_catalog
         AS $synapse_auth_unattributed$
         BEGIN
-            IF p_outcome IS NULL OR p_outcome NOT IN ('DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN')
-               OR p_id IS NULL OR length(p_id) > 128
+            IF p_outcome IS NULL OR p_outcome NOT IN (
+                'DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN'
+            ) OR p_id IS NULL OR length(p_id) > 128
                OR p_route IS NULL OR length(p_route) > 256
                OR p_action IS NULL OR length(p_action) > 64
                OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64) THEN
                 RETURN FALSE;
             END IF;
             INSERT INTO public.auth_audit_logs (
-                id, timestamp, key_id, tenant_id, route, action, outcome,
-                client_ip, metadata_json
+                id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json
             ) VALUES (
-                p_id, p_timestamp, NULL, NULL, p_route, p_action, p_outcome,
-                p_client_ip, NULL
+                p_id, p_timestamp, NULL, NULL, p_route, p_action, p_outcome, p_client_ip, NULL
             );
             RETURN TRUE;
         END;
@@ -1692,10 +1696,6 @@ def run_migrations(
         $synapse_auth_prune$;
     """)
 
-    # Runtime connections are not table owners. RLS is enabled (but not forced)
-    # so only SECURITY DEFINER functions owned by the migration role can perform
-    # the deliberately narrow pre-auth/global operations. Every tenant-facing
-    # function still checks the signed context explicitly.
     cur.execute("ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY")
     cur.execute("ALTER TABLE public.api_keys NO FORCE ROW LEVEL SECURITY")
     cur.execute("DROP POLICY IF EXISTS auth_api_keys_org_policy ON public.api_keys")
@@ -1718,8 +1718,6 @@ def run_migrations(
         WITH CHECK (tenant_id IS NOT NULL AND public.synapse_auth_context_valid(tenant_id))
     """)
 
-    # Explicitly retain ownership with the migration role: SECURITY DEFINER
-    # functions must operate past RLS only as this non-runtime owner.
     cur.execute("ALTER TABLE public.api_keys OWNER TO " + role_ident)
     cur.execute("ALTER TABLE public.auth_audit_logs OWNER TO " + role_ident)
 
@@ -1734,25 +1732,16 @@ def run_migrations(
         ("synapse_auth_prune_audit_logs", "text, double precision"),
     )
     for function_name, identity_args in function_specs:
-        cur.execute(
-            f"ALTER FUNCTION public.{function_name}({identity_args}) OWNER TO {role_ident}"
-        )
-        cur.execute(
-            f"REVOKE ALL ON FUNCTION public.{function_name}({identity_args}) FROM PUBLIC"
-        )
-        cur.execute(
-            f"GRANT EXECUTE ON FUNCTION public.{function_name}({identity_args}) TO {runtime_ident}"
-        )
+        cur.execute(f"ALTER FUNCTION public.{function_name}({identity_args}) OWNER TO {role_ident}")
+        cur.execute(f"REVOKE ALL ON FUNCTION public.{function_name}({identity_args}) FROM PUBLIC")
+        cur.execute(f"GRANT EXECUTE ON FUNCTION public.{function_name}({identity_args}) TO {runtime_ident}")
 
-    # Remove all direct API-key table access. Audit SELECT/INSERT remain safe
-    # because the signed tenant policy filters rows and rejects unsigned writes;
-    # UPDATE/DELETE are not part of the runtime contract.
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM PUBLIC")
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM PUBLIC")
     cur.execute(
-        "REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, "
-        "scopes, \"role\", is_active, expires_at, created_at, last_used_at, owner_id) "
-        "ON TABLE public.api_keys FROM PUBLIC"
+        'REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, '
+        'scopes, "role", is_active, expires_at, created_at, last_used_at, owner_id) '
+        'ON TABLE public.api_keys FROM PUBLIC'
     )
     cur.execute(
         "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
@@ -1761,9 +1750,9 @@ def run_migrations(
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
     cur.execute(
-        "REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, "
-        "scopes, \"role\", is_active, expires_at, created_at, last_used_at, owner_id) "
-        "ON TABLE public.api_keys FROM " + runtime_ident
+        'REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, '
+        'scopes, "role", is_active, expires_at, created_at, last_used_at, owner_id) '
+        'ON TABLE public.api_keys FROM ' + runtime_ident
     )
     cur.execute(
         "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
