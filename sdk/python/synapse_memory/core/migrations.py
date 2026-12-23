@@ -610,13 +610,52 @@ def _m12_tombstone_tenant_key_binding_sqlite(cur: Any) -> None:
         )
         if cur.rowcount != 1:
             raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+    # A pre-v12 first-use check could create an empty receipt-chain head
+    # before any erasure existed. Such a row carries no historical binding;
+    # remove it so the first post-migration subject write can bind it safely.
+    # Never remove a head with a receipt hash, receipt row, or tombstone.
+    cur.execute(
+        """
+        DELETE FROM erasure_receipt_heads
+        WHERE tenant_ref IS NULL
+          AND last_receipt_hash IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM erasure_receipts r
+              WHERE r.tenant_id = erasure_receipt_heads.tenant_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM subject_erasure_tombstones t
+              WHERE t.tenant_id = erasure_receipt_heads.tenant_id
+          )
+        """
+    )
     cur.execute(
         "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
     )
     if cur.fetchone() is not None:
         raise RuntimeError(
-            "receipt chain head has no tenant-bound receipt from which to recover its stable key binding"
+            "receipt chain head has history but no tenant-bound receipt from which to recover its stable key binding"
         )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipt_heads_tenant_ref_insert
+        BEFORE INSERT ON erasure_receipt_heads
+        WHEN NEW.tenant_ref IS NULL
+        BEGIN
+            SELECT RAISE(ABORT, 'receipt chain head requires a tenant-key binding');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipt_heads_tenant_ref_update
+        BEFORE UPDATE OF tenant_ref ON erasure_receipt_heads
+        WHEN NEW.tenant_ref IS NULL
+        BEGIN
+            SELECT RAISE(ABORT, 'receipt chain head requires a tenant-key binding');
+        END;
+        """
+    )
 
 
 def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
@@ -701,13 +740,35 @@ def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
                     "receipt chain head is missing during tenant-key binding migration"
                 )
 
+        # Empty, never-erased heads created by a pre-v12 first-use check
+        # have no receipt history and no tombstones. Remove only those rows;
+        # all heads with any erasure history must be backfilled or fail closed.
+        cur.execute(
+            """
+            DELETE FROM erasure_receipt_heads h
+            WHERE h.tenant_ref IS NULL
+              AND h.last_receipt_hash IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM erasure_receipts r
+                  WHERE r.tenant_id = h.tenant_id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM subject_erasure_tombstones t
+                  WHERE t.tenant_id = h.tenant_id
+              )
+            """
+        )
         cur.execute(
             "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
         )
         if cur.fetchone() is not None:
             raise RuntimeError(
-                "receipt chain head has no tenant-bound receipt from which to recover its stable key binding"
+                "receipt chain head has history but no tenant-bound receipt from which to recover its stable key binding"
             )
+        cur.execute(
+            "ALTER TABLE public.erasure_receipt_heads "
+            "ALTER COLUMN tenant_ref SET NOT NULL"
+        )
     finally:
         # Restore forced RLS before the surrounding migration transaction can
         # commit. On failure, run_migrations rolls back the entire transaction.
