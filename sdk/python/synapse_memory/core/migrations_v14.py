@@ -80,6 +80,15 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema
     ):
         raise RuntimeError("PostgreSQL pgcrypto extension is required for auth-table isolation")
+    cur.execute(
+        "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+    )
+    stored_context_key = cur.fetchone()
+    if not stored_context_key or bytes(stored_context_key[0]) != bytes.fromhex(context_key):
+        raise RuntimeError(
+            "database tenant-context HMAC key does not match configured secret; "
+            "coordinate rotation across all application instances before migration v14."
+        )
     crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
     role_ident = '"' + migration_role.replace('"', '""') + '"'
     runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
