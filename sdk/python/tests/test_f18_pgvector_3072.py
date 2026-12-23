@@ -152,6 +152,20 @@ class TestSignedTenantRLSPolicyContract(unittest.TestCase):
             )
         )
 
+    def test_signed_policy_rejects_name_cast_that_can_truncate_tenant_ids(self) -> None:
+        expression = "public.synapse_tenant_context_valid((tenant_id)::name)"
+        row = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
     def test_memories_policy_requires_signed_verifier_not_raw_guc(self) -> None:
         valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
         valid = (
