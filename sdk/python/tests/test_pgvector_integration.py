@@ -651,16 +651,30 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                         (self.TENANT_A, "forged_" + uuid.uuid4().hex, "0" * 64),
                     )
                 self.assertEqual(caught.exception.pgcode, "42501")
-                with self.assertRaises(psycopg2.Error) as caught:
-                    cur.execute(
-                        "INSERT INTO memories (id, tenant_id, content, content_plain, "
-                        "category, confidence, created_at, last_accessed_at, "
-                        "access_count, token_cost, feedback_multiplier) "
-                        "VALUES ('rt_forged', %s, 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
-                        (self.TENANT_A, time.time(), time.time()),
-                    )
-                self.assertEqual(caught.exception.pgcode, "42501")
+
+            # Each expected database error aborts its transaction. Roll back,
+            # assign a fresh transaction ID, and retry a forged memories write.
             conn.rollback()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_current_xact_id()")
+                    cur.execute(
+                        "SELECT set_config('app.current_tenant', %s, true), "
+                        "set_config('app.tenant_context_signature', %s, true), "
+                        "set_config('app.admin_bypass_rls', 'off', true)",
+                        (self.TENANT_A, "0" * 64),
+                    )
+                    with self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(
+                            "INSERT INTO memories (id, tenant_id, content, content_plain, "
+                            "category, confidence, created_at, last_accessed_at, "
+                            "access_count, token_cost, feedback_multiplier) "
+                            "VALUES ('rt_forged', %s, 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
+                            (self.TENANT_A, time.time(), time.time()),
+                        )
+                    self.assertEqual(caught.exception.pgcode, "42501")
+            finally:
+                conn.rollback()
         finally:
             conn.close()
 
