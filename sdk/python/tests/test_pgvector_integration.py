@@ -692,6 +692,32 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             original.close()
             replay.close()
 
+    def test_signed_tenant_context_cannot_be_replayed_in_a_later_transaction(self):
+        """A transaction-local assertion expires at commit, even on the same backend."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT current_setting('app.current_tenant'), "
+                    "current_setting('app.tenant_context_signature')"
+                )
+                tenant, signature = cur.fetchone()
+            conn.commit()
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (tenant, signature),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            conn.rollback()
+        finally:
+            conn.close()
+
     def test_runtime_role_cannot_read_private_tenant_context_key(self):
         conn = psycopg2.connect(self.app_url)
         try:
