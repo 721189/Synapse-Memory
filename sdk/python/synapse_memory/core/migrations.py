@@ -620,18 +620,27 @@ def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
         "ORDER BY tenant_id, created_at DESC"
     )
     bindings = {}
-    for row in cur.fetchall():
-        tenant_id, raw_payload = row[0], row[1]
-        try:
-            payload = json.loads(raw_payload)
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
-        tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
-        if not isinstance(tenant_ref, str) or len(tenant_ref) != 68 or not tenant_ref.startswith("tr1:"):
-            raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
-        previous = bindings.setdefault(tenant_id, tenant_ref)
-        if previous != tenant_ref:
-            raise RuntimeError("receipt history contains multiple tenant-key bindings")
+    while True:
+        rows = cur.fetchmany(1000)
+        if not rows:
+            break
+        for row in rows:
+            tenant_id, raw_payload = row[0], row[1]
+            try:
+                payload = json.loads(raw_payload)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
+            tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+            if (
+                not isinstance(tenant_ref, str)
+                or len(tenant_ref) != 68
+                or not tenant_ref.startswith("tr1:")
+                or any(character not in "0123456789abcdef" for character in tenant_ref[4:])
+            ):
+                raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
+            previous = bindings.setdefault(tenant_id, tenant_ref)
+            if previous != tenant_ref:
+                raise RuntimeError("receipt history contains multiple tenant-key bindings")
     for tenant_id, tenant_ref in bindings.items():
         cur.execute(
             "UPDATE erasure_receipt_heads SET tenant_ref = %s "
