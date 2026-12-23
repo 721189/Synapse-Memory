@@ -619,6 +619,35 @@ class SecurityManager:
                         "the v14 no-direct-key-access / append-only-audit contract."
                     )
 
+                cur.execute(
+                    "SELECT a.attname, "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'SELECT'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'INSERT'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'UPDATE'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'REFERENCES') "
+                    "FROM pg_attribute a "
+                    "WHERE a.attrelid = 'public.api_keys'::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if any(any(bool(value) for value in row[1:]) for row in cur.fetchall()):
+                    raise RuntimeError(
+                        "Security violation: runtime role has column-level privileges "
+                        "on public.api_keys."
+                    )
+                cur.execute(
+                    "SELECT a.attname, "
+                    "has_column_privilege(current_user, 'public.auth_audit_logs', a.attname, 'UPDATE'), "
+                    "has_column_privilege(current_user, 'public.auth_audit_logs', a.attname, 'REFERENCES') "
+                    "FROM pg_attribute a "
+                    "WHERE a.attrelid = 'public.auth_audit_logs'::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if any(bool(value) for row in cur.fetchall() for value in row[1:]):
+                    raise RuntimeError(
+                        "Security violation: runtime role has column-level UPDATE/REFERENCES "
+                        "on public.auth_audit_logs."
+                    )
+
                 expected_functions = (
                     "public.synapse_auth_context_valid(text)",
                     "public.synapse_auth_lookup_key(text)",
