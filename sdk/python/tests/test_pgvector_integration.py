@@ -1069,6 +1069,27 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_unscoped_store_access_is_gated_by_authenticated_database_role(self):
+        """The runtime store's internal admin-bypass GUC must not grant all-tenant access."""
+        runtime = self._runtime_store()
+
+        # The migration/admin connection may intentionally enumerate the corpus.
+        self.assertEqual(self.admin.count_memories(), 3)
+
+        # The runtime setter sets app.admin_bypass_rls='on' for an unscoped
+        # call, but the verifier must still reject it because session_user is
+        # synapse_app rather than the configured migration/admin login.
+        self.assertEqual(runtime.count_memories(), 0)
+        self.assertEqual(runtime.get_all_memories(), [])
+        self.assertIsNone(runtime.get_memory_by_id("rt_a1"))
+        self.assertEqual(runtime.clear_memories(), 0)
+
+        # A subsequent tenant-scoped request remains functional and the
+        # attempted unscoped clear must not have modified either tenant.
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_A), 2)
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
+        self.assertEqual(self.admin.count_memories(), 3)
+
     def test_runtime_start_refuses_to_run_without_provisioned_schema(self):
         """apply_schema=False with a missing schema must fail closed rather than
         silently degrading to the in-memory cache (which would fake write
