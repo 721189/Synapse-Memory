@@ -34,7 +34,7 @@ def _set_signed_tenant_context(cur, tenant_id):
         raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
     cur.execute("SELECT pg_backend_pid(), session_user, current_database()")
     backend_pid, session_user, database_name = cur.fetchone()
-    message = "\\n".join((
+    message = "\n".join((
         "synapse-memory-tenant-v1",
         str(database_name),
         str(session_user),
