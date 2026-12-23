@@ -171,12 +171,16 @@ class TestProvisioningContract(unittest.TestCase):
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
             has_memories_table=True, current_owner=ADMIN,
-            auth_tables=("erasure_receipt_heads",),
-            append_only_tables=("erasure_receipts", "subject_erasure_tombstones"),
+            auth_tables=(),
+            append_only_tables=("erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"),
         )
         statements = [sql for _label, sql, _params in plan]
         self.assertIn(
-            'GRANT SELECT, INSERT, UPDATE ON TABLE public.erasure_receipt_heads TO "synapse_app"',
+            'GRANT SELECT, INSERT ON TABLE public.erasure_receipt_heads TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.erasure_receipt_heads FROM "synapse_app"',
             statements,
         )
         self.assertIn(
