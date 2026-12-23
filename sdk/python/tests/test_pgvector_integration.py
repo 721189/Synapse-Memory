@@ -603,6 +603,20 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         # Empty-string context -> zero rows (never "everything").
         self.assertEqual(self._raw_rows(""), [])
 
+    def test_signed_tenant_context_rejects_delimiter_tenant_ids(self):
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = conn.cursor()
+        try:
+            for invalid_tenant in ("tenant\\nother", "tenant\\rother", "tenant\\x00other"):
+                with self.subTest(tenant=invalid_tenant):
+                    with self.assertRaisesRegex(ValueError, "tenant_id must match"):
+                        store._set_tenant_context(cur, invalid_tenant)
+        finally:
+            cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
     def test_runtime_store_signed_context_round_trip_with_real_dict_cursor(self):
         """Production CRUD paths use RealDictCursor; signing must read row values, not keys."""
         store = self._runtime_store()
