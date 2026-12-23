@@ -1014,9 +1014,17 @@ class PGVectorMemoryStore:
             (tenant_id, signature),
         )
 
+    @staticmethod
+    def _fallback_tenant_matches(memory: Dict[str, Any], tenant_id: Optional[str]) -> bool:
+        """Apply the same explicit tenant filter to offline cache operations."""
+        return tenant_id is None or tenant_id == "*" or memory.get("tenant_id") == tenant_id
+
     def _cache_fallback(self, memory: Dict[str, Any]) -> None:
-        """Bounded insert into the offline fallback cache (F-15)."""
-        if len(self._fallback_cache) >= _FALLBACK_CACHE_MAX:
+        """Bounded insert into the offline fallback cache without cross-tenant ID replacement."""
+        existing = self._fallback_cache.get(memory["id"])
+        if existing is not None and existing.get("tenant_id") != memory.get("tenant_id"):
+            raise RuntimeError("memory_id_conflict")
+        if len(self._fallback_cache) >= _FALLBACK_CACHE_MAX and existing is None:
             overflow = len(self._fallback_cache) - _FALLBACK_CACHE_MAX + 1
             for key in list(self._fallback_cache.keys())[:overflow]:
                 del self._fallback_cache[key]
@@ -1116,7 +1124,6 @@ class PGVectorMemoryStore:
                         retracted_at, retraction_reason
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE SET
-                        tenant_id = EXCLUDED.tenant_id,
                         subject_ref = EXCLUDED.subject_ref,
                         tombstone_ref = EXCLUDED.tombstone_ref,
                         content = EXCLUDED.content,
@@ -1140,7 +1147,8 @@ class PGVectorMemoryStore:
                         trust_level = EXCLUDED.trust_level,
                         supersession_reason = EXCLUDED.supersession_reason,
                         retracted_at = EXCLUDED.retracted_at,
-                        retraction_reason = EXCLUDED.retraction_reason;
+                        retraction_reason = EXCLUDED.retraction_reason
+                    WHERE memories.tenant_id = EXCLUDED.tenant_id;
                 """, (
                     memory["id"],
                     tenant_id,
@@ -1170,6 +1178,8 @@ class PGVectorMemoryStore:
                     memory.get("retracted_at"),
                     memory.get("retraction_reason")
                 ))
+                if cur.rowcount == 0:
+                    raise RuntimeError("memory_id_conflict")
                 conn.commit()
         except Exception as e:
             conn.rollback()
@@ -1190,7 +1200,7 @@ class PGVectorMemoryStore:
         but DB errors still flow through _handle_db_error for observability.
         """
         cached = self._fallback_cache.get(memory_id)
-        if cached is not None:
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
             cached["superseded_by"] = superseded_by
 
         if not self._connected or not HAS_PSYCOPG2:
@@ -1200,10 +1210,16 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                cur.execute(
-                    "UPDATE memories SET superseded_by = %s WHERE id = %s;",
-                    (superseded_by, memory_id),
-                )
+                if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "UPDATE memories SET superseded_by = %s WHERE id = %s AND tenant_id = %s;",
+                        (superseded_by, memory_id, tenant_id),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE memories SET superseded_by = %s WHERE id = %s;",
+                        (superseded_by, memory_id),
+                    )
                 conn.commit()
         except Exception as e:
             conn.rollback()
@@ -1214,7 +1230,7 @@ class PGVectorMemoryStore:
     def get_memory_by_id(self, memory_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if not self._connected or not HAS_PSYCOPG2:
             mem = self._fallback_cache.get(memory_id)
-            if mem and tenant_id and mem.get("tenant_id") != tenant_id:
+            if mem is not None and not self._fallback_tenant_matches(mem, tenant_id):
                 return None
             return mem
 
@@ -1222,7 +1238,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("SELECT * FROM memories WHERE id = %s AND tenant_id = %s", (memory_id, tenant_id))
                 else:
                     cur.execute("SELECT * FROM memories WHERE id = %s", (memory_id,))
@@ -1244,7 +1260,7 @@ class PGVectorMemoryStore:
             return [
                 m for m in self._fallback_cache.values()
                 if m.get("category") == category
-                and (tenant_id is None or m.get("tenant_id") == tenant_id)
+                and self._fallback_tenant_matches(m, tenant_id)
                 and (include_superseded or not m.get("superseded_by"))
             ]
 
@@ -1253,7 +1269,7 @@ class PGVectorMemoryStore:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 self._set_tenant_context(cur, tenant_id)
                 supersession = "" if include_superseded else " AND superseded_by IS NULL"
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT * FROM memories WHERE category = %s AND tenant_id = %s" + supersession,
                         (category, tenant_id),
@@ -1275,11 +1291,10 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def update_access_count(self, memory_id: str, count_increment: int = 1, tenant_id: Optional[str] = None) -> None:
-        if memory_id in self._fallback_cache:
-            self._fallback_cache[memory_id]["access_count"] = (
-                self._fallback_cache[memory_id].get("access_count", 0) + count_increment
-            )
-            self._fallback_cache[memory_id]["last_accessed_at"] = time.time()
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            cached["access_count"] = cached.get("access_count", 0) + count_increment
+            cached["last_accessed_at"] = time.time()
 
         if not self._connected or not HAS_PSYCOPG2:
             return
@@ -1288,7 +1303,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("""
                         UPDATE memories
                         SET access_count = access_count + %s, last_accessed_at = %s
@@ -1308,8 +1323,9 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def update_confidence(self, memory_id: str, new_confidence: float, tenant_id: Optional[str] = None) -> None:
-        if memory_id in self._fallback_cache:
-            self._fallback_cache[memory_id]["confidence"] = new_confidence
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            cached["confidence"] = new_confidence
 
         if not self._connected or not HAS_PSYCOPG2:
             return
@@ -1318,7 +1334,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("UPDATE memories SET confidence = %s WHERE id = %s AND tenant_id = %s", (new_confidence, memory_id, tenant_id))
                 else:
                     cur.execute("UPDATE memories SET confidence = %s WHERE id = %s", (new_confidence, memory_id))
@@ -1347,7 +1363,7 @@ class PGVectorMemoryStore:
         if not self._connected or not HAS_PSYCOPG2:
             results = []
             for mem in self._fallback_cache.values():
-                if tenant_id and mem.get("tenant_id") != tenant_id:
+                if not self._fallback_tenant_matches(mem, tenant_id):
                     continue
                 if category and mem.get("category") != category:
                     continue
@@ -1384,7 +1400,7 @@ class PGVectorMemoryStore:
                     "(valid_until IS NULL OR valid_until > %s)",
                 ]
                 params: List[Any] = [emb_str, as_of, as_of, as_of]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1454,7 +1470,7 @@ class PGVectorMemoryStore:
             for mem in self._fallback_cache.values():
                 if not is_retrieval_eligible(mem, as_of):
                     continue
-                if tenant_id and mem.get("tenant_id") != tenant_id:
+                if not self._fallback_tenant_matches(mem, tenant_id):
                     continue
                 if category and mem.get("category") != category:
                     continue
@@ -1488,7 +1504,7 @@ class PGVectorMemoryStore:
                     "(valid_until IS NULL OR valid_until > %s)",
                 ]
                 params: List[Any] = [query, query, as_of, as_of, as_of]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1661,17 +1677,17 @@ class PGVectorMemoryStore:
 
     def count_memories(self, tenant_id: Optional[str] = None) -> int:
         if not self._connected or not HAS_PSYCOPG2:
-            if tenant_id:
-                return len([m for m in self._fallback_cache.values() if m.get("tenant_id") == tenant_id])
-            return len(self._fallback_cache)
+            return sum(
+                1 for memory in self._fallback_cache.values()
+                if self._fallback_tenant_matches(memory, tenant_id)
+            )
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("SELECT count(*) FROM memories WHERE tenant_id = %s;", (tenant_id,))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("SELECT count(*) FROM memories;")
                 return int(cur.fetchone()[0])
         except Exception as e:
@@ -1684,14 +1700,16 @@ class PGVectorMemoryStore:
         """Count of retrieval-visible (non-superseded) memories."""
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             return sum(1 for m in values if not m.get("superseded_by"))
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT count(*) FROM memories WHERE tenant_id = %s AND superseded_by IS NULL;",
                         (tenant_id,),
@@ -1711,8 +1729,10 @@ class PGVectorMemoryStore:
         """Active-only by default: superseded rows are lineage/audit records."""
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             if not include_superseded:
                 values = [m for m in values if not m.get("superseded_by")]
             return list(values)
@@ -1720,14 +1740,13 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 supersession = "" if include_superseded else " AND superseded_by IS NULL"
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT * FROM memories WHERE tenant_id = %s" + supersession + " ORDER BY created_at DESC;",
                         (tenant_id,),
                     )
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("SELECT * FROM memories WHERE TRUE" + supersession + " ORDER BY created_at DESC;")
                 rows = cur.fetchall()
                 return [self._decrypt_row(dict(r)) for r in rows]
@@ -1751,8 +1770,10 @@ class PGVectorMemoryStore:
         """
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             return [m for m in values if not m.get("superseded_by")][:limit]
 
         conn = self._get_connection()
@@ -1762,7 +1783,7 @@ class PGVectorMemoryStore:
 
                 conditions = ["confidence >= %s", "superseded_by IS NULL"]
                 params: List[Any] = [min_confidence]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1893,17 +1914,18 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
-        self._fallback_cache.pop(memory_id, None)
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            self._fallback_cache.pop(memory_id, None)
         if not self._connected or not HAS_PSYCOPG2:
             return
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("DELETE FROM memories WHERE id = %s AND tenant_id = %s;", (memory_id, tenant_id))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("DELETE FROM memories WHERE id = %s;", (memory_id,))
                 conn.commit()
         except Exception as e:
@@ -1914,9 +1936,12 @@ class PGVectorMemoryStore:
 
     def clear_memories(self, tenant_id: Optional[str] = None) -> int:
         deleted_count = 0
-        if tenant_id:
+        if tenant_id is not None and tenant_id != "*":
             before_len = len(self._fallback_cache)
-            self._fallback_cache = {k: v for k, v in self._fallback_cache.items() if v.get("tenant_id") != tenant_id}
+            self._fallback_cache = {
+                key: value for key, value in self._fallback_cache.items()
+                if value.get("tenant_id") != tenant_id
+            }
             deleted_count = before_len - len(self._fallback_cache)
         else:
             deleted_count = len(self._fallback_cache)
@@ -1928,11 +1953,10 @@ class PGVectorMemoryStore:
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("DELETE FROM memories WHERE tenant_id = %s;", (tenant_id,))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("DELETE FROM memories;")
                 deleted_count = cur.rowcount
                 conn.commit()
