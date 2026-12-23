@@ -102,10 +102,25 @@ def _epoch_timestamp(value: Any) -> float:
 class RunTraceStore:
     """SQLite/PostgreSQL trace store layered over an initialized Synapse store."""
 
-    def __init__(self, backend: Any, *, require_subject_attribution: bool = False):
+    def __init__(
+        self,
+        backend: Any,
+        *,
+        require_subject_attribution: bool = False,
+        validate_retrieval_evidence: Optional[bool] = None,
+    ):
         self.backend = backend
         self.is_postgres = callable(getattr(backend, "_set_tenant_context", None))
         self.require_subject_attribution = bool(require_subject_attribution)
+        # Evidence liveness checks are required whenever subject erasure is
+        # enabled, even if ingestion does not globally require subject IDs.
+        # Preserve legacy trace-only behavior for callers that do not enable
+        # either strict attribution or explicit erasure validation.
+        self.validate_retrieval_evidence = (
+            self.require_subject_attribution
+            if validate_retrieval_evidence is None
+            else bool(validate_retrieval_evidence)
+        )
 
     def _validate_tenant(self, tenant_id: str) -> str:
         if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
@@ -539,7 +554,7 @@ class RunTraceStore:
             # The tenant trace-write lock is already held by _session(): erasure
             # cannot scrub/post-check and then have stale evidence land behind it.
             if (
-                self.require_subject_attribution
+                self.validate_retrieval_evidence
                 and event_type == RunEventType.MEMORY_RETRIEVAL.value
             ):
                 metadata = json.loads(metadata_json)
