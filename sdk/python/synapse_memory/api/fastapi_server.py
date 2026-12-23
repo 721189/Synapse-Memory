@@ -1860,7 +1860,9 @@ def revoke_api_key(
     )
     if not ok:
         raise HTTPException(status_code=403, detail=reason)
-    success = security_manager.revoke_api_key(payload.key_id)
+    success = security_manager.revoke_api_key(
+        payload.key_id, organization_id=target.get("organization_id")
+    )
     return envelope({"status": "REVOKED" if success else "NOT_FOUND", "key_id": payload.key_id}, request)
 
 
@@ -1976,7 +1978,9 @@ def rotate_api_key(
         role=old.get("role", "developer"),
         ttl_days=365,
     )
-    security_manager.revoke_api_key(payload.key_id)
+    security_manager.revoke_api_key(
+        payload.key_id, organization_id=old.get("organization_id")
+    )
     return envelope(
         {
             "status": "ROTATED",
