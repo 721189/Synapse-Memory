@@ -944,13 +944,21 @@ class PGVectorMemoryStore:
 
         key = self._tenant_context_hmac_key()
         cur.execute(
-            "SELECT pg_backend_pid(), session_user, current_database(), "
-            "pg_current_xact_id()::text"
+            "SELECT pg_backend_pid() AS backend_pid, "
+            "session_user AS session_user, "
+            "current_database() AS database_name, "
+            "pg_current_xact_id()::text AS transaction_id"
         )
         row = cur.fetchone()
         if not row:
             raise RuntimeError("could not resolve PostgreSQL backend identity for tenant context")
-        backend_pid, session_user, database_name, transaction_id = row
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
         message = "\n".join((
             "synapse-memory-tenant-v2",
             str(database_name),
