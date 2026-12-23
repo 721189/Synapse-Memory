@@ -114,6 +114,7 @@ To help us triage and resolve the issue quickly, please include:
       - Startup verifies migration-role ownership, RLS enablement with the expected owner-bypass mode, exactly one expected policy per table, fixed-search-path SECURITY DEFINER function ownership/grants, no PUBLIC function execution, and no table/column privileges (including TRUNCATE, REFERENCES, or TRIGGER) that widen runtime access.
       - PostgreSQL schema creation and root-key bootstrap are admin-only: a non-validation startup must connect directly as the configured migration role. The runtime role must use validate_schema_only mode after migration.
       - The v14 migration verifies that `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` matches the key already held in `synapse_private.tenant_context_keys`; changing that value requires coordinated rotation.
+      - This database-role/RLS boundary is PostgreSQL-specific. SQLite retains application-level authorization and relies on strict OS file permissions, encrypted backups, and protection of the database file; SQLite does not provide equivalent per-role SQL isolation.
      - **Structural controls:** The runtime role must still have `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, no table ownership, and no privileged role memberships. The engine and provisioning script verify these properties.
    - Isolation is regression-tested with the **actual runtime role** (not an admin/DBA), over raw
      SQL and through the engine store: cross-tenant reads/writes, missing/forged/replayed
