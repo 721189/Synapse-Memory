@@ -52,6 +52,35 @@ def test_signed_receipt_binds_tenant_reference():
         verify_signed_receipt(receipt, signer._private_key.public_key())
 
 
+def test_verifier_checks_expected_tenant_reference():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload())
+    expected = "tr1:" + "b" * 64
+    verify_signed_receipt(
+        receipt, signer._private_key.public_key(), expected_tenant_ref=expected
+    )
+    with pytest.raises(ReceiptVerificationError, match="expected tenant"):
+        verify_signed_receipt(
+            receipt,
+            signer._private_key.public_key(),
+            expected_tenant_ref="tr1:" + "c" * 64,
+        )
+
+
+def test_verifier_rejects_expected_tenant_for_legacy_v1_receipt():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    payload = _payload()
+    payload["schema_version"] = 1
+    payload.pop("tenant_ref")
+    receipt = signer.sign(payload)
+    with pytest.raises(ReceiptVerificationError, match="schema-v1"):
+        verify_signed_receipt(
+            receipt,
+            signer._private_key.public_key(),
+            expected_tenant_ref="tr1:" + "b" * 64,
+        )
+
+
 def test_signature_verification_detects_payload_tampering():
     signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
     receipt = signer.sign(_payload())
