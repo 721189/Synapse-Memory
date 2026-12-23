@@ -102,6 +102,31 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("REVOKE CREATE ON SCHEMA public", joined)
         self.assertIn("GRANT USAGE ON SCHEMA public", joined)
 
+    def test_auth_audit_logs_cannot_be_rewritten_but_can_be_retention_pruned(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("api_keys", "auth_audit_logs"),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT, DELETE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            statements,
+        )
+
     def test_trace_tables_get_explicit_dml_grants_when_present(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
