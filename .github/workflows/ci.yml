@@ -40,7 +40,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpq-dev
+          sudo apt-get install -y libpq-dev postgresql-client-16
 
       - name: Install Python Package (lean, no heavy ML)
         run: |
@@ -251,7 +251,10 @@ jobs:
           PYTHONPATH: sdk/python
           DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
-        run: python scripts/backup_restore_drill.py --postgres
+        run: |
+          pg_dump --version
+          pg_restore --version
+          python scripts/backup_restore_drill.py --postgres
 
       - name: Production topology /readiness smoke (migrate-then-run, DML-only runtime role)
         env:
