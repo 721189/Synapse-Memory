@@ -325,6 +325,13 @@ class TestPGVectorIntegration(unittest.TestCase):
         self.assertEqual(stored_a["content"], "tenant A original")
         self.assertIsNone(stored_b)
 
+        same_tenant_update = dict(original)
+        same_tenant_update["content"] = "tenant A valid update"
+        self.store.insert_memory(same_tenant_update)
+        stored_updated = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        self.assertIsNotNone(stored_updated)
+        self.assertEqual(stored_updated["content"], "tenant A valid update")
+
     def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
         tenant_a = "empty_scope_a_" + uuid.uuid4().hex
         tenant_b = "empty_scope_b_" + uuid.uuid4().hex
