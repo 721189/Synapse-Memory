@@ -175,6 +175,67 @@ class PGVectorMemoryStore:
                 f"PostgreSQL/pgvector connection unviable ({e}); operating in fallback mode."
             )
 
+    @staticmethod
+    def _rls_policy_row_matches(row: Any, expected_policy_name: str, admin_role: Optional[str] = None) -> bool:
+        """Validate the sole tenant policy's command, audience and exact predicates."""
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = {
+                "policyname": row[0],
+                "cmd": row[1],
+                "permissive": row[2],
+                "roles": row[3],
+                "qual": row[4],
+                "with_check": row[5],
+            }
+        roles_value = values.get("roles") or []
+        if isinstance(roles_value, str):
+            roles = [value.strip().strip('"').lower() for value in roles_value.strip("{}").split(",") if value]
+        else:
+            roles = [str(value).strip('"').lower() for value in roles_value]
+
+        def normalize(expression: Any) -> str:
+            value = re.sub(r"::(?:text|name)\b", "", str(expression or ""), flags=re.IGNORECASE)
+            return re.sub(r"[\s()]+", "", value).lower()
+
+        tenant_predicate = (
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '') "
+            "AND tenant_id IS NOT NULL"
+        )
+        expected_expression = tenant_predicate
+        if admin_role is not None:
+            expected_expression += (
+                f" OR (current_user = '{admin_role}' "
+                "AND current_setting('app.admin_bypass_rls', true) = 'on')"
+            )
+        expected = normalize(expected_expression)
+        return bool(
+            values.get("policyname") == expected_policy_name
+            and str(values.get("cmd", "")).upper() == "ALL"
+            and str(values.get("permissive", "")).upper() == "PERMISSIVE"
+            and roles == ["public"]
+            and normalize(values.get("qual")) == expected
+            and normalize(values.get("with_check")) == expected
+        )
+
+    def _tenant_rls_policy_is_valid(
+        self, cur: Any, table: str, policy_name: str, admin_bypass: bool = False
+    ) -> bool:
+        """Require exactly one correctly-scoped, PUBLIC FOR ALL policy on a table."""
+        cur.execute(
+            "SELECT policyname, cmd, permissive, roles, qual, with_check "
+            "FROM pg_policies WHERE schemaname = 'public' AND tablename = %s "
+            "ORDER BY policyname",
+            (table,),
+        )
+        rows = cur.fetchall()
+        if len(rows) != 1:
+            return False
+        return self._rls_policy_row_matches(
+            rows[0], policy_name, self.admin_role if admin_bypass else None,
+        )
+
     def _verify_schema_present(self) -> None:
         """Read-only guard for the ``apply_schema=False`` (runtime-role) topology.
 
@@ -266,13 +327,12 @@ class PGVectorMemoryStore:
                     raise RuntimeError(
                         "Security violation: public.memories must have ENABLE and FORCE ROW LEVEL SECURITY."
                     )
-                cur.execute(
-                    "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                    "AND tablename = 'memories' AND policyname = 'tenant_isolation_policy';"
-                )
-                if not cur.fetchone():
+                if not self._tenant_rls_policy_is_valid(
+                    cur, "memories", "tenant_isolation_policy", admin_bypass=True
+                ):
                     raise RuntimeError(
-                        "Security violation: tenant_isolation_policy is missing from public.memories."
+                        "Security violation: public.memories must have exactly one valid "
+                        "tenant_isolation_policy with the configured, explicit admin bypass."
                     )
 
                 # Agent traces and erasure receipt tables are required schema surfaces.
@@ -321,14 +381,12 @@ class PGVectorMemoryStore:
                             f"Security violation: runtime connection user '{trace_current_user}' "
                             f"owns public.{trace_table}."
                         )
-                    cur.execute(
-                        "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                        "AND tablename = %s AND policyname = %s;",
-                        (trace_table, trace_policy),
-                    )
-                    if not cur.fetchone():
+                    if not self._tenant_rls_policy_is_valid(
+                        cur, trace_table, trace_policy
+                    ):
                         raise RuntimeError(
-                            f"Security violation: {trace_policy} is missing from public.{trace_table}."
+                            f"Security violation: public.{trace_table} must have exactly one "
+                            f"valid tenant policy ({trace_policy}) with no additional permissive policies."
                         )
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
