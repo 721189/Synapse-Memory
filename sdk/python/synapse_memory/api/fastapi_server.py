@@ -199,11 +199,15 @@ manager = MemoryManager(
     max_record_limit=DEFAULT_MAX_RECORD_LIMIT,
     require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
 )
-run_trace_store = RunTraceStore(store, require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION)
 erasure_service = (
     SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
     if subject_ref_keyring is not None and erasure_receipt_signer is not None
     else None
+)
+run_trace_store = RunTraceStore(
+    store,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+    validate_retrieval_evidence=erasure_service is not None,
 )
 logger.info(
     f"MemoryManager capacity limit: {manager.max_record_limit} records "
