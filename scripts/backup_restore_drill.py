@@ -337,10 +337,15 @@ def _postgres_clone_access_sql(target_db, owner_role_identifier):
     """Restrict a full-source-data clone to the database role running this drill."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
         raise ValueError("refusing an invalid PostgreSQL drill target database name")
+    valid_unquoted_role = isinstance(owner_role_identifier, str) and bool(
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", owner_role_identifier)
+    )
+    valid_quoted_role = isinstance(owner_role_identifier, str) and bool(
+        re.fullmatch(r'"(?:[^"]|"")*"', owner_role_identifier)
+    )
     if (
-        not isinstance(owner_role_identifier, str)
-        or not owner_role_identifier
-        or any(character in owner_role_identifier for character in ("\\x00", "\\n", "\\r"))
+        not (valid_unquoted_role or valid_quoted_role)
+        or any(ord(character) < 32 for character in owner_role_identifier)
     ):
         raise ValueError("PostgreSQL drill owner role identifier is invalid")
     # owner_role_identifier is produced by PostgreSQL quote_ident(current_user),
