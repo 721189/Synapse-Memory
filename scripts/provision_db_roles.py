@@ -111,6 +111,15 @@ VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
     "JOIN pg_roles granted ON granted.oid = membership.roleid "
     "WHERE member.rolname = %s ORDER BY granted.rolname"
 )
+VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
+    "SELECT owner.rolname "
+    "FROM pg_proc p "
+    "JOIN pg_namespace n ON n.oid = p.pronamespace "
+    "JOIN pg_roles owner ON owner.oid = p.proowner "
+    "WHERE n.nspname = 'public' "
+    "AND p.proname = 'advance_erasure_receipt_head' "
+    "AND pg_get_function_identity_arguments(p.oid) = ''"
+)
 
 
 class IdentifierError(ValueError):
@@ -265,12 +274,13 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
     return stmts
 
 
-def ownership_statements(runtime_role, admin_role, current_owner, table_owners=None):
-    """Move security-sensitive table ownership to the migration role.
+def ownership_statements(runtime_role, admin_role, current_owner, table_owners=None,
+                         function_owners=None):
+    """Move security-sensitive tables and SECURITY DEFINER functions to admin.
 
-    Table owners can alter schemas, triggers and RLS policies even when ordinary
-    GRANTs deny mutation. The executing bootstrap role must be the current owner
-    or a superuser for each ALTER TABLE OWNER operation.
+    Table/function owners can alter schemas, triggers and protected data even
+    when ordinary GRANTs deny mutation. The executing bootstrap role must own
+    each object or be a superuser to transfer its ownership.
     """
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -289,6 +299,16 @@ def ownership_statements(runtime_role, admin_role, current_owner, table_owners=N
                     f"transfer public.{table} ownership to the migration role",
                     "ALTER TABLE public." + quote_ident(table)
                     + " OWNER TO " + quote_ident(admin_role),
+                    (),
+                ))
+    if function_owners:
+        for function, owner in sorted(function_owners.items()):
+            validate_identifier(function, "function")
+            if owner and owner != admin_role:
+                statements.append((
+                    f"transfer public.{function}() ownership to the migration role",
+                    "ALTER FUNCTION public." + quote_ident(function)
+                    + "() OWNER TO " + quote_ident(admin_role),
                     (),
                 ))
     return statements
@@ -396,7 +416,7 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
                auth_tables=None, trace_tables=(), append_only_tables=(),
-               table_owners=None):
+               table_owners=None, function_owners=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -408,7 +428,8 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                                  auth_tables=auth_tables, trace_tables=trace_tables,
                                  append_only_tables=append_only_tables)
     plan += ownership_statements(
-        runtime_role, admin_role, current_owner, table_owners=table_owners
+        runtime_role, admin_role, current_owner, table_owners=table_owners,
+        function_owners=function_owners,
     )
     return plan
 
@@ -548,12 +569,21 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             if owner_row:
                 security_table_owners[table] = owner_row[0]
 
+        receipt_function_owner_row = _fetchone(
+            cur, VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL, ()
+        )
+        receipt_function_owners = (
+            {"advance_erasure_receipt_head": receipt_function_owner_row[0]}
+            if receipt_function_owner_row else {}
+        )
+
         plan = build_plan(runtime_role, admin_role, runtime_password, admin_password,
                           runtime_exists, admin_exists, has_table, current_owner,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
                           append_only_tables=existing_append_only_tables,
-                          table_owners=security_table_owners)
+                          table_owners=security_table_owners,
+                          function_owners=receipt_function_owners)
         # NOINHERIT does not block SET ROLE. Remove every direct membership,
         # not merely the configured migration-role membership.
         cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
@@ -573,6 +603,20 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         advisories.append(label + ": " + str(exc).strip())
                         continue
                     failures.append(label + ": " + str(exc).strip())
+
+        if receipt_function_owners:
+            receipt_function_owner_row = _fetchone(
+                cur, VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL, ()
+            )
+            actual_function_owner = (
+                receipt_function_owner_row[0] if receipt_function_owner_row else None
+            )
+            if actual_function_owner != admin_role:
+                failures.append(
+                    "public.advance_erasure_receipt_head() owner is "
+                    + str(actual_function_owner)
+                    + ", expected migration role " + admin_role
+                )
 
         if skip_verify:
             return failures, advisories
