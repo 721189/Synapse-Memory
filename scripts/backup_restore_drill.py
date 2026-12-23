@@ -276,9 +276,10 @@ def postgres_drill(database_url):
     """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
 
     The source is never modified. A random target database is created, verified,
-    and removed in a finally block. Passwords from URI userinfo are moved to a
-    temporary mode-0600 pgpass file; sanitized DSNs preserve TLS and other URI
-    query options and are the only DSNs passed through process arguments.
+    and removed in a finally block. Passwords from URI userinfo or the libpq
+    password query option are moved to a temporary mode-0600 pgpass file;
+    sanitized DSNs preserve TLS and other URI options. sslpassword is rejected
+    in a URI because it would otherwise be exposed through process arguments.
     """
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
