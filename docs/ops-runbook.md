@@ -109,10 +109,13 @@ Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere).
 For PostgreSQL, use a sanitized, disposable source database only:
 `python scripts/backup_restore_drill.py --postgres --allow-source-clone`
-(+ PostgreSQL client tools). **This clones the entire source database into
-`synapse_drill_restore` and leaves that target database in place.** The
-explicit opt-in is not a sanitization check; never point it at production or
-data you are not prepared to duplicate.
+(+ PostgreSQL client tools). The drill clones the entire source database
+into a uniquely named temporary target and removes it during cleanup. It
+preserves URI TLS options and uses a temporary owner-only password file so
+URI passwords do not appear in subprocess arguments. A host crash or failed
+cleanup may leave the printed target name behind. The explicit opt-in is not a
+sanitization check; never point it at production or data you are not prepared
+to duplicate.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
 pass). Retention: `clear_memories(tenant_id)` / GDPR delete
 (`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
