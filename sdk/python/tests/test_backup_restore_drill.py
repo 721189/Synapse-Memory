@@ -159,6 +159,8 @@ class TestBackupRestoreDrill(unittest.TestCase):
             )
             from urllib.parse import urlsplit
 
+            self.assertTrue(source.startswith("postgresql:///customer?"))
+            self.assertTrue(target.startswith("postgresql:///synapse_drill_restore_"))
             self.assertIsNone(urlsplit(source).hostname)
             self.assertEqual(urlsplit(source).path, "/customer")
             self.assertEqual(urlsplit(target).path, "/synapse_drill_restore_abcdef123456")
