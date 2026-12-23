@@ -71,19 +71,18 @@ AUTH_TABLE_PRIVILEGES = {
         "required": ("SELECT", "INSERT", "DELETE"),
         "forbidden": ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
-    # The receipt chain head is mutable by design; receipt and tombstone rows are not.
-    "erasure_receipt_heads": {
-        "required": ("SELECT", "INSERT", "UPDATE"),
-        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
-    },
 }
 RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
 FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
 AUTH_TABLES = ("api_keys", "auth_audit_logs")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
-MUTABLE_STATE_TABLES = ("erasure_receipt_heads",)
-APPEND_ONLY_TABLES = ("erasure_receipts", "subject_erasure_tombstones")
+# Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
+# insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
+MUTABLE_STATE_TABLES = ()
+APPEND_ONLY_TABLES = (
+    "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"
+)
 
 VERIFY_ROLE_ATTRS_SQL = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin "
@@ -211,8 +210,9 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
             ("runtime: revoke TRUNCATE",
              "REVOKE TRUNCATE ON TABLE public.memories FROM " + rt, ()),
         ]
-    # Auth tables: runtime needs SELECT (key lookup), UPDATE (last_used_at),
-    # INSERT (audit log). No DELETE/TRUNCATE/REFERENCES/TRIGGER. Only tables
+    # Auth tables: per-table policies below grant only the operations used
+    # by key management, audit insertion, and explicit audit-retention pruning.
+    # Only tables
     # that exist are touched (see ``auth_tables`` in the docstring).
     for table in auth_tables:
         table_policy = AUTH_TABLE_PRIVILEGES.get(table)
