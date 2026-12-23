@@ -969,10 +969,9 @@ class PGVectorMemoryStore:
             return
         if not isinstance(tenant_id, str):
             raise ValueError("tenant_id must be a string")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
-            raise ValueError(
-                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
-            )
+        # An empty tenant is an intentionally unscoped-to-nothing request. Set
+        # an unsigned empty context with bypass disabled before applying the
+        # normal tenant identifier validator; this makes the safe path reachable.
         if tenant_id == "":
             cur.execute(
                 "SELECT set_config('app.current_tenant', '', true), "
@@ -980,6 +979,10 @@ class PGVectorMemoryStore:
                 "set_config('app.admin_bypass_rls', 'off', true)"
             )
             return
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError(
+                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
+            )
 
         key = self._tenant_context_hmac_key()
         cur.execute(
@@ -1216,7 +1219,11 @@ class PGVectorMemoryStore:
         if (
             cached is not None
             and self._fallback_tenant_matches(cached, tenant_id)
-            and (successor is None or successor.get("tenant_id") == cached.get("tenant_id"))
+            # Fail closed when the successor is absent from this tenant's
+            # visible cache. A foreign-tenant successor is also invisible, so
+            # treating None as "not foreign" would reintroduce cross-tenant links.
+            and successor is not None
+            and successor.get("tenant_id") == cached.get("tenant_id")
             and superseded_by != memory_id
         ):
             cached["superseded_by"] = superseded_by
@@ -1234,10 +1241,10 @@ class PGVectorMemoryStore:
                         UPDATE memories AS original
                         SET superseded_by = %s
                         WHERE original.id = %s AND original.tenant_id = %s
-                          AND NOT EXISTS (
+                          AND EXISTS (
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
-                                AND successor.tenant_id <> original.tenant_id
+                                AND successor.tenant_id = original.tenant_id
                           );
                         """,
                         (superseded_by, memory_id, tenant_id, superseded_by),
