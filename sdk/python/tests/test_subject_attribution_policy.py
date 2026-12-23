@@ -409,3 +409,26 @@ def test_strict_memory_manager_requires_tombstone_key_continuity_verifier():
             subject_ref="v1:" + ("a" * 64),
             tombstone_ref="t1:" + ("b" * 64),
         )
+
+
+
+def test_memory_manager_caches_successful_tenant_key_binding_check():
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    class FakeErasureService:
+        def __init__(self):
+            self.tenants = []
+
+        def verify_tombstone_key_continuity(self, tenant_id):
+            self.tenants.append(tenant_id)
+
+    service = FakeErasureService()
+    manager = MemoryManager(
+        store=None,
+        embedder=None,
+        require_subject_attribution=True,
+        subject_erasure_service=service,
+    )
+    manager.verify_subject_key_binding("tenant-cache-test")
+    manager.verify_subject_key_binding("tenant-cache-test")
+    assert service.tenants == ["tenant-cache-test"]
