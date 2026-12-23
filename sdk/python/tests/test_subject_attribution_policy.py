@@ -339,3 +339,38 @@ def test_agent_run_delete_discloses_trace_only_scope(monkeypatch):
     assert response["data"]["scope"] == "agent_run_trace_only"
     assert response["data"]["subject_erasure_completed"] is False
     assert response["data"]["signed_receipt_issued"] is False
+
+
+
+def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_path):
+    import json
+
+    from synapse_memory.core.auth import SecurityManager
+
+    manager = SecurityManager(
+        db_path=str(tmp_path / "subject-erasure-audit.sqlite3"),
+        fail_closed=True,
+    )
+    receipt_hash = "a" * 64
+    try:
+        manager.log_audit_action(
+            actor_key_id="key-audit-test",
+            tenant_id="tenant-audit-test",
+            action="SUBJECT_ERASURE",
+            resource="receipt-audit-test",
+            status="COMPLETED",
+            metadata={
+                "receipt_hash": receipt_hash,
+                "subject_id": "raw-subject-must-not-be-persisted",
+            },
+            route="/api/memories/erase-subject",
+            client_ip="127.0.0.1",
+        )
+        rows = manager.get_audit_logs(limit=10, tenant_id="tenant-audit-test")
+        assert len(rows) == 1
+        assert rows[0]["action"] == "SUBJECT_ERASURE"
+        assert rows[0]["outcome"] == "SUBJECT_ERASURE:COMPLETED:receipt-audit-test"
+        assert json.loads(rows[0]["metadata_json"]) == {"receipt_hash": receipt_hash}
+        assert "raw-subject-must-not-be-persisted" not in rows[0]["metadata_json"]
+    finally:
+        manager.close()
