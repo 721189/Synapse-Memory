@@ -251,7 +251,11 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
     if (
         is_platform_admin(principal)
         and "security:audit" in scopes
-        and required_scope.startswith("security:audit:")
+        and required_scope in {
+            "security:audit:read",
+            "security:audit:export",
+            "security:audit:prune",
+        }
     ):
         return True
     # Legacy admin is a memory-domain superuser, but trust elevation remains
