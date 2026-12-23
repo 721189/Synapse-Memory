@@ -234,10 +234,10 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
             ("runtime: revoke TRUNCATE",
              "REVOKE TRUNCATE ON TABLE public.memories FROM " + rt, ()),
         ]
-    # Auth tables: per-table policies below grant only the operations used
-    # by key management, audit insertion, and explicit audit-retention pruning.
-    # Only tables
-    # that exist are touched (see ``auth_tables`` in the docstring).
+    # Auth tables: direct API-key access is removed; audit reads/appends are
+    # tenant-RLS protected. Retention and key lifecycle mutations use the
+    # migration-owned SECURITY DEFINER functions. Only existing tables are
+    # touched (see ``auth_tables`` in the docstring).
     for table in auth_tables:
         table_policy = AUTH_TABLE_PRIVILEGES.get(table)
         if table_policy is None:
