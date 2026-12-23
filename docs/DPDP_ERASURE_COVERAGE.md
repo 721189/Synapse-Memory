@@ -22,6 +22,16 @@ This is an engineering coverage statement, not a legal conclusion or certificati
 | Application logs, external processors, analytics stores and model weights | Not purged by v0. | The integrating controller must inventory and operate those systems separately. |
 | Custom storage writers / external vector stores | Not automatically covered. | Custom writers must enforce subject attribution and tombstone checks; external stores need a separately implemented and verified adapter. |
 
+## Operations that are not subject erasure
+
+The following compatibility/lifecycle endpoints have narrower semantics and do not produce a subject-erasure receipt:
+
+- `DELETE /api/memories/{memory_id}` deletes one memory row only. It does not scrub matching agent-run evidence or create a subject tombstone.
+- `POST /api/memories/clear` and legacy `POST /api/security/gdpr-delete` clear the authenticated tenant's memory rows only. They do not establish per-subject erasure or re-ingestion blocks.
+- `DELETE /api/agent-runs/{run_id}` deletes that run's trace history only; it does not erase associated memory records.
+
+These endpoints now identify their narrower scope in their responses. Do not treat them as substitutes for `POST /api/memories/erase-subject`. Deleting a memory row before subject-scoped erasure can leave legacy trace evidence without a surviving owner; the later subject-erasure operation deliberately returns PARTIAL rather than guessing which subject owned that orphan.
+
 ## Completion semantics
 
 A COMPLETED receipt means the configured in-scope memory-store deletion and built-in trace-evidence cleanup completed and their implemented post-checks found no remaining matching rows or evidence references in those targets.
