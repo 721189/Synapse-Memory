@@ -1247,11 +1247,14 @@ class SecurityManager:
             if self._is_postgres:
                 self._set_auth_context(cur, record.organization_id)
                 cur.execute(
-                    "SELECT public.synapse_auth_touch_key(%s, %s)",
+                    "SELECT public.synapse_auth_touch_key(%s, %s) AS touched",
                     (token_hash, now),
                 )
                 touch_row = cur.fetchone()
-                touched = bool(touch_row[0]) if touch_row else False
+                if touch_row and hasattr(touch_row, "keys"):
+                    touched = bool(touch_row.get("touched"))
+                else:
+                    touched = bool(touch_row[0]) if touch_row else False
             else:
                 upd_sql = self._format_sql(
                     "UPDATE api_keys SET last_used_at = ? WHERE key_id = ? AND is_active = 1"
