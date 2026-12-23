@@ -741,17 +741,17 @@ class SecurityManager:
                 "to access PostgreSQL auth tables."
             )
         cur.execute(
-            "SELECT pg_backend_pid(), session_user, current_database(), "
-            "pg_current_xact_id()::text"
+            "SELECT pg_backend_pid() AS backend_pid, session_user AS session_user, "
+            "current_database() AS database_name, pg_current_xact_id()::text AS transaction_id"
         )
         row = cur.fetchone()
         if not row:
             raise RuntimeError("could not resolve PostgreSQL identity for auth context")
         if hasattr(row, "keys"):
-            backend_pid = row["pg_backend_pid"]
+            backend_pid = row["backend_pid"]
             session_user = row["session_user"]
-            database_name = row["current_database"]
-            transaction_id = row["text"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
         else:
             backend_pid, session_user, database_name, transaction_id = row
         message = "\n".join((
@@ -1385,12 +1385,39 @@ class SecurityManager:
         try:
             conn = self._get_connection()
             cur = conn.cursor()
-            sql = self._format_sql(
-                "INSERT INTO auth_audit_logs "
-                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            cur.executemany(sql, batch)
+            if self._is_postgres:
+                insert_sql = (
+                    "INSERT INTO auth_audit_logs "
+                    "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                )
+                for record in batch:
+                    record_id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json = record
+                    if outcome in ("DENIED_INVALID_KEY", "DENIED_MISSING_TOKEN"):
+                        cur.execute(
+                            "SELECT public.synapse_auth_append_unattributed(%s, %s, %s, %s, %s, %s)",
+                            (record_id, timestamp, route, action, outcome, client_ip),
+                        )
+                        inserted = cur.fetchone()
+                        if not inserted or not bool(inserted[0]):
+                            raise RuntimeError("database rejected an unattributed authentication audit event")
+                    else:
+                        if not isinstance(tenant_id, str) or not tenant_id:
+                            raise RuntimeError(
+                                "tenant-attributed PostgreSQL audit events require a concrete tenant_id"
+                            )
+                        self._set_auth_context(cur, tenant_id)
+                        cur.execute(insert_sql, (
+                            record_id, timestamp, key_id, tenant_id, route, action,
+                            outcome, client_ip, metadata_json,
+                        ))
+            else:
+                sql = self._format_sql(
+                    "INSERT INTO auth_audit_logs "
+                    "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                )
+                cur.executemany(sql, batch)
             conn.commit()
             committed = True
         except Exception as e:
@@ -1480,7 +1507,20 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            if tenant_id:
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id)
+                if tenant_id:
+                    cur.execute(
+                        "SELECT * FROM auth_audit_logs WHERE tenant_id = %s "
+                        "ORDER BY timestamp DESC LIMIT %s",
+                        (tenant_id, limit),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM auth_audit_logs ORDER BY timestamp DESC LIMIT %s",
+                        (limit,),
+                    )
+            elif tenant_id:
                 sql = self._format_sql(
                     "SELECT * FROM auth_audit_logs WHERE tenant_id = ? ORDER BY timestamp DESC LIMIT ?"
                 )
@@ -1488,7 +1528,7 @@ class SecurityManager:
             else:
                 sql = self._format_sql("SELECT * FROM auth_audit_logs ORDER BY timestamp DESC LIMIT ?")
                 cur.execute(sql, (limit,))
-            return [dict(r) for r in cur.fetchall()]
+            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
         finally:
             self._return_connection(conn)
 
@@ -1520,10 +1560,14 @@ class SecurityManager:
                 clauses.append("timestamp >= ?")
                 params.append(since)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            sql = self._format_sql(f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?")
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id)
+            sql = self._format_sql(
+                f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?"
+            )
             params.append(min(limit, 50000))
             cur.execute(sql, tuple(params))
-            return [dict(r) for r in cur.fetchall()]
+            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
         finally:
             self._return_connection(conn)
 
@@ -1542,15 +1586,24 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            if tenant_id is not None:
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_prune_audit_logs(%s, %s)",
+                    (tenant_id, cutoff),
+                )
+                row = cur.fetchone()
+                deleted = row[0] if row else 0
+            elif tenant_id is not None:
                 sql = self._format_sql(
                     "DELETE FROM auth_audit_logs WHERE timestamp < ? AND tenant_id = ?"
                 )
                 cur.execute(sql, (cutoff, tenant_id))
+                deleted = cur.rowcount if cur.rowcount is not None else 0
             else:
                 sql = self._format_sql("DELETE FROM auth_audit_logs WHERE timestamp < ?")
                 cur.execute(sql, (cutoff,))
-            deleted = cur.rowcount if cur.rowcount is not None else 0
+                deleted = cur.rowcount if cur.rowcount is not None else 0
             conn.commit()
             return int(deleted)
         finally:
