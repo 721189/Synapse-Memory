@@ -631,7 +631,8 @@ class SecurityManager:
             if self._is_postgres:
                 expected_owner = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
                 cur.execute(
-                    "SELECT c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) "
+                    "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
+                    "pg_get_userbyid(c.relowner) "
                     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                     "WHERE n.nspname = 'public' AND c.relname IN ('api_keys', 'auth_audit_logs') "
                     "AND c.relkind = 'r'"
@@ -639,10 +640,13 @@ class SecurityManager:
                 relations = {row[0]: row for row in cur.fetchall()}
                 for table in required_tables:
                     row = relations.get(table)
-                    if not row or not bool(row[1]) or row[2] != expected_owner:
+                    if (
+                        not row or not bool(row[1]) or bool(row[2])
+                        or row[3] != expected_owner
+                    ):
                         raise RuntimeError(
-                            f"Security violation: public.{table} must have RLS enabled "
-                            f"and be owned by {expected_owner}."
+                            f"Security violation: public.{table} must have RLS enabled, "
+                            f"NO FORCE RLS, and be owned by {expected_owner}."
                         )
 
                 cur.execute(
@@ -703,7 +707,13 @@ class SecurityManager:
                     "has_table_privilege(current_user, 'public.auth_audit_logs', 'SELECT'), "
                     "has_table_privilege(current_user, 'public.auth_audit_logs', 'INSERT'), "
                     "has_table_privilege(current_user, 'public.auth_audit_logs', 'UPDATE'), "
-                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'DELETE')"
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'DELETE'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'TRUNCATE'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'REFERENCES'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'TRIGGER'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'TRUNCATE'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'REFERENCES'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'TRIGGER')"
                 )
                 privileges = cur.fetchone()
                 if (
@@ -713,6 +723,7 @@ class SecurityManager:
                     or not bool(privileges[5])
                     or bool(privileges[6])
                     or bool(privileges[7])
+                    or any(bool(value) for value in privileges[8:])
                 ):
                     raise RuntimeError(
                         "Security violation: runtime auth-table privileges do not match "
@@ -762,7 +773,10 @@ class SecurityManager:
                 for signature in expected_functions:
                     cur.execute(
                         "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                        "has_function_privilege(current_user, p.oid, 'EXECUTE') "
+                        "has_function_privilege(current_user, p.oid, 'EXECUTE'), "
+                        "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+                        "acldefault('f', p.proowner))) acl "
+                        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
                         "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
                         (signature,),
                     )
@@ -774,6 +788,7 @@ class SecurityManager:
                         or function_row[1] != expected_owner
                         or "search_path=pg_catalog" not in str(config)
                         or not bool(function_row[3])
+                        or bool(function_row[4])
                     ):
                         raise RuntimeError(
                             f"Security violation: {signature} must be SECURITY DEFINER, "
