@@ -552,11 +552,10 @@ class RunTraceStore:
                         f"WHERE tenant_id = {p} AND id IN ({marks})",
                         (tenant, *evidence_ids),
                     )
-                    live_refs = {
-                        str(self._row_value(memory_row, 0, "id")):
-                        self._row_value(memory_row, 1, "subject_ref")
-                        for memory_row in cur.fetchall()
-                    }
+                    live_refs = {}
+                    for memory_row in cur.fetchall():
+                        memory_record = _as_dict(cur, memory_row)
+                        live_refs[str(memory_record["id"])] = memory_record["subject_ref"]
                     if any(
                         live_refs.get(item["memory_id"]) != item["subject_ref"]
                         for item in attributed
