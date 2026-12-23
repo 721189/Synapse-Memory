@@ -261,6 +261,42 @@ def test_subject_erasure_scrubs_trace_after_memory_row_was_hard_deleted():
         store.close()
 
 
+def test_erasure_enabled_trace_store_rejects_stale_evidence_without_strict_attribution():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store, validate_retrieval_evidence=True)
+    try:
+        subject_id = "subject-erased-with-nonstrict-ingestion"
+        subject_ref = keyring.derive("tenant-a", subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref("tenant-a", subject_id)
+        store.insert_memory(_memory("mem_nonstrict_erasure", "tenant-a", subject_ref, tombstone_ref))
+        _retrieval_trace(traces, "tenant-a", "run-nonstrict-erasure", "mem_nonstrict_erasure")
+        result = service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "COMPLETED"
+
+        # A post-erasure append cannot reintroduce a deleted ID, even when
+        # strict subject attribution is not required for ordinary ingestion.
+        traces.create_run("tenant-a", "run-stale-after-erasure")
+        with pytest.raises(Exception, match="missing memory"):
+            traces.append_event("tenant-a", "run-stale-after-erasure", {
+                "schema_version": 1,
+                "event_id": "evt_stale_after_erasure",
+                "run_id": "run-stale-after-erasure",
+                "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+                "timestamp": datetime.now(timezone.utc),
+                "run_status": RunStatus.RUNNING.value,
+                "retrieval_id": "ret_stale_after_erasure",
+                "memory_evidence": [
+                    {"memory_id": "mem_nonstrict_erasure", "rank": 1}
+                ],
+            })
+    finally:
+        store.close()
+
+
 def test_legacy_orphan_trace_evidence_produces_partial_not_completed_receipt():
     store = SQLiteMemoryStore(
         ":memory:",
