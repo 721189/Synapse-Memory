@@ -32,6 +32,8 @@ spec:
               value: {{ .Values.config.storageBackend | quote }}
             - name: SYNAPSE_DB_ADMIN_ROLE
               value: {{ .Values.config.dbAdminRole | quote }}
+            - name: SYNAPSE_DB_RUNTIME_ROLE
+              value: {{ .Values.config.dbUser | quote }}
             - name: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
               valueFrom:
                 secretKeyRef:
