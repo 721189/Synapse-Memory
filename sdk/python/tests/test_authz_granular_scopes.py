@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from synapse_memory.api.fastapi_server import app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
+    can_create_api_key,
     scope_satisfied,
     tenant_selection_allowed,
 )
@@ -127,6 +128,54 @@ class TestGranularAuthzScopes(unittest.TestCase):
             "/api/auth/audit", headers=self.headers(token, "*")
         )
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_only_platform_admin_can_delegate_granular_privileged_scopes(self):
+        workspace_admin = APIKeyRecord(
+            key_id="workspace-admin",
+            key_hash="",
+            name="workspace",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["auth:keys:create"],
+            role="workspace_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            workspace_admin,
+            target_org="org_issue118",
+            target_workspace="tenant_issue118_a",
+            requested_role="developer",
+            requested_scopes=["auth:keys:list"],
+        )
+        self.assertFalse(allowed)
+        self.assertIn("require platform_admin", reason)
+
+        platform_admin = APIKeyRecord(
+            key_id="platform-admin",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["auth:keys:create"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            platform_admin,
+            target_org="org_issue118",
+            target_workspace="tenant_issue118_a",
+            requested_role="workspace_admin",
+            requested_scopes=["auth:keys:list", "security:audit:read"],
+        )
+        self.assertTrue(allowed, reason)
 
     def test_environment_master_supports_only_explicit_granular_privileges(self):
         token = "test-env-master-token"
