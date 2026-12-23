@@ -186,6 +186,8 @@ def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
 
 
 def test_strict_bulk_ingestion_requires_subject_id_for_each_item(monkeypatch):
+    from types import SimpleNamespace
+
     monkeypatch.setattr(server, "REQUIRE_SUBJECT_ATTRIBUTION", True)
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
     payload = server.BulkIngestRequest(items=[{"content": "synthetic bulk item"}])
