@@ -151,6 +151,43 @@ def test_erasure_fails_closed_when_persisted_subject_key_version_is_missing():
         store.close()
 
 
+def test_missing_tenant_chain_head_is_not_recreated_over_existing_erasure_history():
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    tenant_id = "tenant-missing-chain-head"
+    try:
+        result = service.erase_subject(tenant_id, "subject-head-loss")
+        assert result["status"] == "COMPLETED"
+        with store._get_connection() as conn:
+            conn.execute(
+                "DELETE FROM erasure_receipt_heads WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            conn.commit()
+
+        with pytest.raises(ErasureOperationError) as raised:
+            service.erase_subject(tenant_id, "subject-head-loss")
+        assert raised.value.code == "tombstone_key_mismatch"
+        with store._get_connection() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()[0]
+            head_count = conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipt_heads WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()[0]
+        assert count == 1
+        assert head_count == 0
+    finally:
+        store.close()
+
+
 def test_first_attributed_use_persists_tenant_tombstone_key_binding():
     from synapse_memory.compliance.erasure_service import ErasureOperationError
 
