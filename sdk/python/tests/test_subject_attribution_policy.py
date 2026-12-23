@@ -146,3 +146,39 @@ def test_subject_identifier_validation_rejects_nul_and_oversized_utf8_values():
         for value in invalid_values:
             with pytest.raises(ValidationError, match="subject_id"):
                 model(**build_input(value))
+
+
+
+def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeStore:
+        def clear_memories(self, tenant_id):
+            assert tenant_id == "tenant-test"
+            return 7
+
+    class FakeSecurityManager:
+        def __init__(self):
+            self.calls = []
+
+        def log_audit_action(self, **kwargs):
+            self.calls.append(kwargs)
+
+    audit = FakeSecurityManager()
+    monkeypatch.setattr(server, "store", FakeStore())
+    monkeypatch.setattr(server, "security_manager", audit)
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+
+    response = server.gdpr_delete(
+        None,
+        {},
+        SimpleNamespace(key_id="test-key", tenant_id="tenant-test"),
+    )
+    data = response["data"]
+    assert data["status"] == "MEMORIES_CLEARED"
+    assert data["deleted_count"] == 7
+    assert data["subject_erasure_completed"] is False
+    assert data["trace_evidence_scrubbed"] is False
+    assert data["reingestion_blocked"] is False
+    assert data["signed_receipt_issued"] is False
+    assert audit.calls[0]["action"] == "LEGACY_TENANT_MEMORY_CLEAR"
