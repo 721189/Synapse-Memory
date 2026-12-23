@@ -25,7 +25,7 @@ jobs:
   python-lint-and-type:
     # Static analysis is interpreter-independent; run it once. Runtime compatibility
     # remains covered by the full Python 3.10/3.11/3.12 test matrix below.
-    # Pin to 24.04 while this job installs PostgreSQL 16 client packages.
+    # Keep the static-analysis runner consistent with the tested CI environment.
     name: Python 3.11 Lint & Type Check
     runs-on: ubuntu-24.04
 
@@ -41,8 +41,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpq-dev postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y libpq-dev
 
       - name: Install Python Package (lean, no heavy ML)
         run: |
@@ -167,7 +166,8 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpq-dev
+          sudo apt-get install -y libpq-dev postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
 
       - name: Install Python Package
         run: |
