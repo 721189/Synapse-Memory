@@ -46,6 +46,38 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
+    def test_postgres_dsns_preserve_uri_options_and_keep_password_out_of_argv(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, env = drill._postgres_drill_dsns(
+                "postgresql://ops:pa%3Ass%5Cword@db.example:5432/customer%5Fdata"
+                "?sslmode=require&application_name=erasure-drill",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import urlsplit
+
+            source_parts = urlsplit(source)
+            target_parts = urlsplit(target)
+            self.assertIsNone(source_parts.password)
+            self.assertIsNone(target_parts.password)
+            self.assertEqual(source_parts.path, "/customer%5Fdata")
+            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(source_parts.query, "sslmode=require&application_name=erasure-drill")
+            self.assertEqual(target_parts.query, source_parts.query)
+            passfile = env["PGPASSFILE"]
+            self.assertEqual(os.stat(passfile).st_mode & 0o777, 0o600)
+            with open(passfile, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:pa\\:ss\\\\word\\n")
+
+    def test_postgres_dsns_decode_source_database_before_guard(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with self.assertRaisesRegex(ValueError, "drill target"):
+                drill._postgres_drill_dsns(
+                    "postgresql://db.example/synapse%5Fdrill_restore",
+                    "synapse_drill_restore",
+                    workdir,
+                )
+
     def test_postgres_requires_explicit_source_clone_opt_in(self):
         with self.assertRaises(SystemExit) as raised:
             drill.main(["--postgres", "--database-url", "postgresql://localhost/sanitized_test"])
