@@ -1937,23 +1937,25 @@ def bulk_ingest(
     if total_chars > 500_000:
         raise HTTPException(status_code=413, detail="Bulk payload too large (500KB text limit).")
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    nonempty_items = [item for item in payload.items if item.content.strip()]
+    # Validate the complete batch before writing any item. Otherwise a missing
+    # subject_id late in the request could leave earlier items partially ingested
+    # while the caller receives only a 422 response.
+    if REQUIRE_SUBJECT_ATTRIBUTION and any(item.subject_id is None for item in nonempty_items):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="subject_id is required for every bulk item because subject attribution is enforced.",
+        )
+    if any(item.subject_id is not None for item in nonempty_items) and subject_ref_keyring is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject-level association is not configured.",
+        )
     results = []
-    for item in payload.items:
-        if not item.content.strip():
-            continue
-        if REQUIRE_SUBJECT_ATTRIBUTION and item.subject_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="subject_id is required for every bulk item because subject attribution is enforced.",
-            )
+    for item in nonempty_items:
         subject_ref = None
         tombstone_ref = None
         if item.subject_id is not None:
-            if subject_ref_keyring is None:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Subject-level association is not configured.",
-                )
             subject_ref = subject_ref_keyring.derive(effective_tenant, item.subject_id)
             tombstone_ref = subject_ref_keyring.derive_tombstone_ref(
                 effective_tenant, item.subject_id
