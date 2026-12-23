@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -450,6 +451,20 @@ class SecurityManager:
             except Exception:
                 pass
 
+    def has_api_keys(self) -> bool:
+        """Return only the configured/not-configured bit, never key metadata."""
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if self._is_postgres:
+                cur.execute("SELECT public.synapse_auth_has_any_keys()")
+                row = cur.fetchone()
+                return bool(row[0]) if row else False
+            cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+            return cur.fetchone() is not None
+        finally:
+            self._return_connection(conn)
+
     def pool_stats(self) -> Dict[str, int]:
         """Live pool utilization for /metrics (no secrets)."""
         if not self._is_postgres or self._pool is None:
@@ -547,12 +562,12 @@ class SecurityManager:
             self._return_connection(conn)
 
     def _validate_auth_tables(self) -> None:
-        """Read-only schema validation for least-privilege runtime mode.
+        """Read-only verification of the least-privilege auth schema.
 
-        Confirms that api_keys and auth_audit_logs exist and are readable by the
-        current role. Never issues DDL. Raises RuntimeError (fail-closed) if
-        the schema is missing or unreadable, so production traffic is not served
-        against an incomplete auth schema.
+        PostgreSQL runtime connections deliberately cannot read api_keys
+        directly. Authentication is available only through the exact-hash
+        SECURITY DEFINER function; management functions and audit RLS are
+        checked before serving traffic. SQLite retains direct table reads.
         """
         conn = self._get_connection()
         try:
@@ -560,14 +575,12 @@ class SecurityManager:
             required_tables = ("api_keys", "auth_audit_logs")
             for table in required_tables:
                 if self._is_postgres:
-                    cur.execute(
-                        "SELECT to_regclass(%s)", (f"public.{table}",)
-                    )
-                    if cur.fetchone()[0] is None:
+                    cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+                    row = cur.fetchone()
+                    if not row or row[0] is None:
                         raise RuntimeError(
-                            f"Auth table 'public.{table}' is missing. Run the admin "
-                            "auth-schema migration before starting the engine with "
-                            "SYNAPSE_APPLY_DB_SCHEMA=false."
+                            f"Auth table 'public.{table}' is missing. Apply schema migration v14 "
+                            "before starting the engine with SYNAPSE_APPLY_DB_SCHEMA=false."
                         )
                 else:
                     cur.execute(
@@ -576,13 +589,174 @@ class SecurityManager:
                     )
                     if cur.fetchone() is None:
                         raise RuntimeError(
-                            f"Auth table '{table}' is missing. Run the admin "
-                            "auth-schema migration before starting the engine."
+                            f"Auth table '{table}' is missing. Run the admin auth-schema migration."
                         )
-            # Verify a simple SELECT works (read permission).
-            cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+
+            if self._is_postgres:
+                expected_owner = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+                cur.execute(
+                    "SELECT c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) "
+                    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname IN ('api_keys', 'auth_audit_logs') "
+                    "AND c.relkind = 'r'"
+                )
+                relations = {row[0]: row for row in cur.fetchall()}
+                for table in required_tables:
+                    row = relations.get(table)
+                    if not row or not bool(row[1]) or row[2] != expected_owner:
+                        raise RuntimeError(
+                            f"Security violation: public.{table} must have RLS enabled "
+                            f"and be owned by {expected_owner}."
+                        )
+
+                cur.execute(
+                    "SELECT p.polname, p.polcmd, p.polpermissive, p.polroles, "
+                    "pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid), "
+                    "c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' "
+                    "AND c.relname IN ('api_keys', 'auth_audit_logs')"
+                )
+                policies = cur.fetchall()
+                by_table = {
+                    "api_keys": [],
+                    "auth_audit_logs": [],
+                }
+                for policy in policies:
+                    by_table[policy[6]].append(policy)
+                for table, policy_name in (
+                    ("api_keys", "auth_api_keys_org_policy"),
+                    ("auth_audit_logs", "auth_audit_logs_tenant_policy"),
+                ):
+                    rows = by_table[table]
+                    if len(rows) != 1:
+                        raise RuntimeError(
+                            f"Security violation: public.{table} must have exactly one RLS policy."
+                        )
+                    policy = rows[0]
+                    roles = list(policy[3] or [])
+                    using_expr = str(policy[4] or "").lower()
+                    check_expr = str(policy[5] or "").lower()
+                    if (
+                        policy[0] != policy_name
+                        or policy[1] != "*"
+                        or not bool(policy[2])
+                        or 0 not in roles
+                        or "synapse_auth_context_valid" not in using_expr
+                        or "synapse_auth_context_valid" not in check_expr
+                    ):
+                        raise RuntimeError(
+                            f"Security violation: public.{table} RLS policy does not match "
+                            "the required permissive ALL/PUBLIC signed-context policy."
+                        )
+                    if table == "auth_audit_logs" and (
+                        "tenant_id is null" not in using_expr
+                        or "'*'" not in using_expr
+                        or "tenant_id is not null" not in check_expr
+                    ):
+                        raise RuntimeError(
+                            "Security violation: auth_audit_logs must isolate NULL-tenant "
+                            "events to signed system scope and forbid NULL-tenant caller inserts."
+                        )
+
+                cur.execute(
+                    "SELECT has_table_privilege(current_user, 'public.api_keys', 'SELECT'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'INSERT'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'UPDATE'), "
+                    "has_table_privilege(current_user, 'public.api_keys', 'DELETE'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'SELECT'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'INSERT'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'UPDATE'), "
+                    "has_table_privilege(current_user, 'public.auth_audit_logs', 'DELETE')"
+                )
+                privileges = cur.fetchone()
+                if (
+                    not privileges
+                    or any(bool(value) for value in privileges[:4])
+                    or not bool(privileges[4])
+                    or not bool(privileges[5])
+                    or bool(privileges[6])
+                    or bool(privileges[7])
+                ):
+                    raise RuntimeError(
+                        "Security violation: runtime auth-table privileges do not match "
+                        "the v14 no-direct-key-access / append-only-audit contract."
+                    )
+
+                cur.execute(
+                    "SELECT a.attname, "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'SELECT'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'INSERT'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'UPDATE'), "
+                    "has_column_privilege(current_user, 'public.api_keys', a.attname, 'REFERENCES') "
+                    "FROM pg_attribute a "
+                    "WHERE a.attrelid = 'public.api_keys'::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if any(any(bool(value) for value in row[1:]) for row in cur.fetchall()):
+                    raise RuntimeError(
+                        "Security violation: runtime role has column-level privileges "
+                        "on public.api_keys."
+                    )
+                cur.execute(
+                    "SELECT a.attname, "
+                    "has_column_privilege(current_user, 'public.auth_audit_logs', a.attname, 'UPDATE'), "
+                    "has_column_privilege(current_user, 'public.auth_audit_logs', a.attname, 'REFERENCES') "
+                    "FROM pg_attribute a "
+                    "WHERE a.attrelid = 'public.auth_audit_logs'::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if any(bool(value) for row in cur.fetchall() for value in row[1:]):
+                    raise RuntimeError(
+                        "Security violation: runtime role has column-level UPDATE/REFERENCES "
+                        "on public.auth_audit_logs."
+                    )
+
+                expected_functions = (
+                    "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_has_any_keys()",
+                    "public.synapse_auth_lookup_key(text)",
+                    "public.synapse_auth_list_keys(text)",
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+                    "public.synapse_auth_touch_key(text,double precision)",
+                    "public.synapse_auth_revoke_key(text)",
+                    "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
+                    "public.synapse_auth_prune_audit_logs(text,double precision)",
+                )
+                for signature in expected_functions:
+                    cur.execute(
+                        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                        "has_function_privilege(current_user, p.oid, 'EXECUTE') "
+                        "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+                        (signature,),
+                    )
+                    function_row = cur.fetchone()
+                    config = function_row[2] if function_row else None
+                    if (
+                        not function_row
+                        or not bool(function_row[0])
+                        or function_row[1] != expected_owner
+                        or "search_path=pg_catalog" not in str(config)
+                        or not bool(function_row[3])
+                    ):
+                        raise RuntimeError(
+                            f"Security violation: {signature} must be SECURITY DEFINER, "
+                            "owned by the migration role, fixed-search-path, and executable "
+                            "by the runtime role."
+                        )
+
+                # Function existence and EXECUTE are checked independently of
+                # the row result: this call must succeed even on an empty table.
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_lookup_key(%s)",
+                    ("0" * 64,),
+                )
+                cur.execute("SELECT public.synapse_auth_has_any_keys()")
+            else:
+                cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+
             cur.execute("SELECT 1 FROM auth_audit_logs LIMIT 1")
-            logger.info("Auth schema validation passed: api_keys and auth_audit_logs are readable.")
+            logger.info("Auth schema validation passed: v14 table/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth schema validation failed: {e}") from e
@@ -601,8 +775,15 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
+            expected_runtime = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+            expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
             cur.execute(
-                "SELECT rolsuper, rolcanlogin FROM pg_roles WHERE rolname = current_user;"
+                "SELECT r.rolsuper, r.rolcanlogin, r.rolbypassrls, r.rolinherit, "
+                "r.rolreplication, r.rolcreatedb, r.rolcreaterole, "
+                "session_user = current_user, current_user, "
+                "pg_has_role(current_user, %s, 'MEMBER') "
+                "FROM pg_roles r WHERE r.rolname = current_user",
+                (expected_admin,),
             )
             row = cur.fetchone()
             if row is None:
@@ -610,19 +791,31 @@ class SecurityManager:
                     "Cannot resolve the current PostgreSQL role; authentication "
                     "store is unusable. Run the migration step as a DBA role first."
                 )
-            is_super, can_login = row
-            if is_super:
+            (
+                is_super, can_login, bypass_rls, inherit, replication,
+                create_db, create_role, direct_session, current_role, admin_member
+            ) = row
+            if (
+                is_super or bypass_rls or inherit or replication
+                or create_db or create_role
+            ):
                 raise RuntimeError(
-                    "Authentication store is connected as a superuser. The runtime "
-                    "role must be a least-privilege non-superuser with no "
-                    "BYPASSRLS. Do not run the engine as 'synapse_admin'."
+                    "Authentication store role must be NOSUPERUSER, NOBYPASSRLS, "
+                    "NOINHERIT, NOREPLICATION, NOCREATEDB and NOCREATEROLE."
                 )
-            if not can_login:
+            if not can_login or not direct_session or current_role != expected_runtime:
                 raise RuntimeError(
-                    "Authentication store role is not a login role. "
-                    "Run the migration step as a DBA role first."
+                    f"Authentication store must connect directly as runtime role {expected_runtime}; "
+                    "session_user/current_user role switching is not accepted."
                 )
-            logger.info("Auth store verification passed: non-superuser, login role is usable.")
+            if admin_member:
+                raise RuntimeError(
+                    f"Authentication runtime role must not be a member of migration role {expected_admin}."
+                )
+            logger.info(
+                "Auth store verification passed: direct least-privilege runtime role %s.",
+                current_role,
+            )
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth store verification failed: {e}") from e
@@ -639,6 +832,65 @@ class SecurityManager:
         if self._is_postgres:
             return sql.replace("?", "%s")
         return sql
+
+    def _set_auth_context(
+        self, cur: Any, scope_id: Optional[str], *, system_scope: bool = False
+    ) -> None:
+        """Set a transaction-bound signed organization/tenant scope for auth RLS.
+
+        A wildcard is never inferred from a missing filter or accepted as a
+        caller-supplied identifier. It requires the explicit system_scope path.
+        """
+        if not self._is_postgres:
+            return
+        if scope_id is None:
+            if not system_scope:
+                raise PermissionError(
+                    "unscoped PostgreSQL auth-table access requires explicit system_scope=True"
+                )
+            scope = "*"
+        else:
+            if system_scope:
+                raise ValueError("system_scope cannot be combined with a tenant/org filter")
+            scope = scope_id
+            if scope == "*" or not isinstance(scope, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,128}", scope
+            ):
+                raise ValueError("auth scope must be a concrete organization/tenant identifier")
+        raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+            raise RuntimeError(
+                "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
+                "to access PostgreSQL auth tables."
+            )
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, session_user AS session_user, "
+            "current_database() AS database_name, pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for auth context")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        message = "\n".join((
+            "synapse-memory-auth-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            scope,
+        )).encode("utf-8")
+        signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.auth_scope', %s, true), "
+            "set_config('app.auth_scope_signature', %s, true)",
+            (scope, signature),
+        )
 
     def generate_api_key(
         self,
@@ -697,14 +949,7 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            sql = self._format_sql("""
-                INSERT INTO api_keys (
-                    key_id, key_hash, name, organization_id, project_id,
-                    tenant_id, scopes, role, is_active, expires_at,
-                    created_at, last_used_at, owner_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """)
-            cur.execute(sql, (
+            values = (
                 record.key_id,
                 record.key_hash,
                 record.name,
@@ -713,12 +958,44 @@ class SecurityManager:
                 record.tenant_id,
                 json.dumps(record.scopes),
                 record.role,
-                1 if record.is_active else 0,
                 record.expires_at,
                 record.created_at,
-                record.last_used_at,
                 record.owner_id,
-            ))
+            )
+            if self._is_postgres:
+                requires_system_scope = (
+                    record.role == "platform_admin"
+                    or bool(_ADMIN_ONLY_SCOPES.intersection(record.scopes))
+                )
+                if requires_system_scope:
+                    self._set_auth_context(cur, None, system_scope=True)
+                else:
+                    self._set_auth_context(cur, record.organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    values,
+                )
+                result = cur.fetchone()
+                created = result[0] if result else False
+                if not created:
+                    raise PermissionError(
+                        "database rejected API-key creation outside the signed organization scope"
+                    )
+            else:
+                sql = """
+                    INSERT INTO api_keys (
+                        key_id, key_hash, name, organization_id, project_id,
+                        tenant_id, scopes, role, is_active, expires_at,
+                        created_at, last_used_at, owner_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+                cur.execute(self._format_sql(sql), (
+                    record.key_id, record.key_hash, record.name,
+                    record.organization_id, record.project_id, record.tenant_id,
+                    json.dumps(record.scopes), record.role, 1,
+                    record.expires_at, record.created_at, None, record.owner_id,
+                ))
             conn.commit()
         finally:
             self._return_connection(conn)
@@ -772,8 +1049,15 @@ class SecurityManager:
             conn = self._get_connection()
             try:
                 cur = conn.cursor()
-                sql = self._format_sql("SELECT is_active, expires_at FROM api_keys WHERE key_hash = ?")
-                cur.execute(sql, (self.hash_secret(env_token),))
+                if self._is_postgres:
+                    cur.execute(
+                        "SELECT is_active, expires_at "
+                        "FROM public.synapse_auth_lookup_key(%s)",
+                        (self.hash_secret(env_token),),
+                    )
+                else:
+                    sql = self._format_sql("SELECT is_active, expires_at FROM api_keys WHERE key_hash = ?")
+                    cur.execute(sql, (self.hash_secret(env_token),))
                 row = cur.fetchone()
                 if not row:
                     return None
@@ -786,7 +1070,10 @@ class SecurityManager:
             finally:
                 self._return_connection(conn)
         except Exception as e:
-            logger.warning(f"Env-master revocation check failed (fail-open to DB auth): {e}")
+            if self._is_postgres and self.fail_closed:
+                logger.error("Env-master revocation check failed closed: %s", e)
+                return "DENIED_AUTH_LOOKUP_UNAVAILABLE"
+            logger.warning(f"Env-master revocation check failed (legacy fail-open): {e}")
             return None
 
     def validate_api_key(
@@ -827,10 +1114,10 @@ class SecurityManager:
         if expected_env_key and allow_env_master and hmac.compare_digest(token.encode("utf-8"), expected_env_key.encode("utf-8")):
             revoked_or_expired = self._env_master_revoked_or_expired(expected_env_key)
             if revoked_or_expired is not None:
-                self._log_audit("key_env_master", requested_tenant_id, route, action, revoked_or_expired, client_ip)
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, revoked_or_expired, client_ip)
                 return False, None, "Environment master key is revoked or expired"
             if required_scope and required_scope not in ("admin", "memories:read", "memories:write", "memories:delete", "security:audit"):
-                self._log_audit("key_env_master", requested_tenant_id, route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
                 return False, None, f"Insufficient scopes. Required: {required_scope}"
             admin_record = APIKeyRecord(
                 key_id="key_env_master",
@@ -846,7 +1133,7 @@ class SecurityManager:
                 created_at=time.time(),
                 last_used_at=time.time()
             )
-            self._log_audit(admin_record.key_id, requested_tenant_id, route, action, "ALLOWED", client_ip)
+            self._log_audit(admin_record.key_id, requested_tenant_id or admin_record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, admin_record, "Authenticated"
 
         token_hash = self.hash_secret(token)
@@ -861,12 +1148,12 @@ class SecurityManager:
             record = cached
             if record.expires_at and now > record.expires_at:
                 self._evict_cached_key(record.key_id)
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_EXPIRED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip)
                 return False, record, "API token has expired"
             if required_scope:
                 if not scope_satisfied(record, required_scope):
                     self._log_audit(
-                        record.key_id, requested_tenant_id, route, action,
+                        record.key_id, requested_tenant_id or record.tenant_id, route, action,
                         f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip
                     )
                     return False, record, f"Insufficient scopes. Required: {required_scope}"
@@ -886,8 +1173,14 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            sql = self._format_sql("SELECT * FROM api_keys WHERE key_hash = ?")
-            cur.execute(sql, (token_hash,))
+            if self._is_postgres:
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_lookup_key(%s)",
+                    (token_hash,),
+                )
+            else:
+                sql = self._format_sql("SELECT * FROM api_keys WHERE key_hash = ?")
+                cur.execute(sql, (token_hash,))
             row = cur.fetchone()
             if not row:
                 # Invalid key: count the failure for IP rate limiting and cap
@@ -904,7 +1197,9 @@ class SecurityManager:
             scopes = json.loads(data["scopes"]) if isinstance(data["scopes"], str) else data["scopes"]
             record = APIKeyRecord(
                 key_id=data["key_id"],
-                key_hash=data["key_hash"],
+                # The narrow PostgreSQL lookup intentionally never returns the
+                # stored digest. Reuse the digest computed from the presented token.
+                key_hash=token_hash,
                 name=data["name"],
                 organization_id=data["organization_id"],
                 project_id=data["project_id"],
@@ -914,17 +1209,18 @@ class SecurityManager:
                 is_active=bool(data["is_active"]),
                 expires_at=data["expires_at"],
                 created_at=data["created_at"],
-                last_used_at=data["last_used_at"]
+                last_used_at=data["last_used_at"],
+                owner_id=data.get("owner_id"),
             )
 
             # Check revocation
             if not record.is_active:
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_REVOKED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_REVOKED", client_ip)
                 return False, record, "API token has been revoked"
 
             # Check expiration
             if record.expires_at and now > record.expires_at:
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_EXPIRED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip)
                 return False, record, "API token has expired"
 
             # Check RBAC scopes
@@ -946,12 +1242,31 @@ class SecurityManager:
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
 
-            # Cache the validated record briefly; persist last_used_at once on
-            # this (cache-miss) load. Cache hits skip both the DB and this write.
-            self._cache_key(token_hash, now, record)
-            upd_sql = self._format_sql("UPDATE api_keys SET last_used_at = ? WHERE key_id = ?")
-            cur.execute(upd_sql, (now, record.key_id))
+            # Touch through the scoped database function on PostgreSQL. A key
+            # revoked/expired between lookup and touch must not pass this auth attempt.
+            if self._is_postgres:
+                self._set_auth_context(cur, record.organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_touch_key(%s, %s)",
+                    (token_hash, now),
+                )
+                touch_row = cur.fetchone()
+                touched = bool(touch_row[0]) if touch_row else False
+            else:
+                upd_sql = self._format_sql(
+                    "UPDATE api_keys SET last_used_at = ? WHERE key_id = ? AND is_active = 1"
+                )
+                cur.execute(upd_sql, (now, record.key_id))
+                touched = cur.rowcount > 0
+            if not touched:
+                self._evict_cached_key(record.key_id)
+                self._log_audit(
+                    record.key_id, record.tenant_id, route, action,
+                    "DENIED_REVOKED", client_ip,
+                )
+                return False, record, "API token is no longer active"
             conn.commit()
+            self._cache_key(token_hash, now, record)
 
             self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, record, "Authenticated"
@@ -1055,17 +1370,28 @@ class SecurityManager:
             self._ip_audited_failures[client_ip] += 1
             return True
 
-    def revoke_api_key(self, key_id: str) -> bool:
+    def revoke_api_key(
+        self, key_id: str, organization_id: Optional[str] = None
+    ) -> bool:
+        """Revoke a key only inside the signed organization scope (PostgreSQL)."""
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            sql = self._format_sql("UPDATE api_keys SET is_active = 0 WHERE key_id = ?")
-            cur.execute(sql, (key_id,))
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)", (key_id,)
+                )
+                row = cur.fetchone()
+                revoked = bool(row[0]) if row else False
+            else:
+                sql = self._format_sql(
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ?"
+                )
+                cur.execute(sql, (key_id,))
+                revoked = cur.rowcount > 0
             conn.commit()
-            revoked = cur.rowcount > 0
             if revoked:
-                # Evict from the in-memory key cache so a revoked key is denied
-                # immediately instead of living out its cache TTL.
                 self._evict_cached_key(key_id)
             return revoked
         finally:
@@ -1085,8 +1411,8 @@ class SecurityManager:
         requested value must equal the binding (admins with tenant "*" bypass
         the tenant leg only). Returns (allowed, reason).
         """
-        if self.is_system_principal(record):
-            return True, "System principal bypass"
+        if is_platform_admin(record):
+            return True, "Platform administrator hierarchy bypass"
         if requested_org and record.organization_id not in ("*", "", "org_system"):
             if requested_org != record.organization_id:
                 return False, f"Organization boundary violation. Key bound to: {record.organization_id}"
@@ -1102,12 +1428,26 @@ class SecurityManager:
         """Platform-internal principals (env master key / org_system) are operators.
 
         They predate per-org key bindings and exist to administer the whole
-        deployment; every hierarchy-gated admin endpoint bypasses the org →
+        deployment; every hierarchy-gated admin endpoint bypasses the org → 
         project → tenant legs for them.
         """
-        return record.key_id == "key_env_master" or record.organization_id == "org_system"
+        return (
+            record.key_id == "key_env_master"
+            or record.organization_id == "org_system"
+        )
 
-    def list_api_keys(self, organization_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def can_manage_global_api_keys(self, record: APIKeyRecord) -> bool:
+        """Whether the principal may perform cross-organization API-key administration.
+
+        This includes canonical platform administrators (including the
+        org_root/proj_root bootstrap principal), but does not grant global
+        audit access. Audit-wide operations remain system-principal-only.
+        """
+        return is_platform_admin(record)
+
+    def list_api_keys(
+        self, organization_id: Optional[str] = None, *, system_scope: bool = False
+    ) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1115,16 +1455,29 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            if organization_id:
-                sql = self._format_sql("SELECT * FROM api_keys WHERE organization_id = ? ORDER BY created_at DESC")
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id, system_scope=system_scope)
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_list_keys(%s)",
+                    (organization_id,),
+                )
+            elif organization_id:
+                sql = self._format_sql(
+                    "SELECT * FROM api_keys WHERE organization_id = ? ORDER BY created_at DESC"
+                )
                 cur.execute(sql, (organization_id,))
             else:
                 cur.execute("SELECT * FROM api_keys ORDER BY created_at DESC")
             rows = cur.fetchall()
             results = []
             for r in rows:
-                d = dict(r)
-                d.pop("key_hash", None)  # Never expose hash
+                d = dict(r) if not isinstance(r, (tuple, list)) else {
+                    "key_id": r[0], "name": r[1], "organization_id": r[2],
+                    "project_id": r[3], "tenant_id": r[4], "scopes": r[5],
+                    "role": r[6], "is_active": r[7], "expires_at": r[8],
+                    "created_at": r[9], "last_used_at": r[10], "owner_id": r[11],
+                }
+                d.pop("key_hash", None)
                 d["scopes"] = json.loads(d["scopes"]) if isinstance(d["scopes"], str) else d["scopes"]
                 results.append(d)
             return results
@@ -1180,12 +1533,46 @@ class SecurityManager:
         try:
             conn = self._get_connection()
             cur = conn.cursor()
-            sql = self._format_sql(
-                "INSERT INTO auth_audit_logs "
-                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            cur.executemany(sql, batch)
+            if self._is_postgres:
+                insert_sql = (
+                    "INSERT INTO auth_audit_logs "
+                    "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                )
+                for record in batch:
+                    record_id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json = record
+                    if outcome in ("DENIED_INVALID_KEY", "DENIED_MISSING_TOKEN"):
+                        self._set_auth_context(cur, None, system_scope=True)
+                        cur.execute(
+                            "SELECT public.synapse_auth_append_unattributed(%s, %s, %s, %s, %s, %s)",
+                            (record_id, timestamp, route, action, outcome, client_ip),
+                        )
+                        inserted = cur.fetchone()
+                        if not inserted or not bool(inserted[0]):
+                            raise RuntimeError("database rejected an unattributed authentication audit event")
+                    else:
+                        if tenant_id == "*":
+                            # System-level operations are recorded under the
+                            # explicit signed wildcard scope. The stored "*" is
+                            # a system audit partition, not a tenant selector.
+                            self._set_auth_context(cur, None, system_scope=True)
+                        elif isinstance(tenant_id, str) and tenant_id:
+                            self._set_auth_context(cur, tenant_id)
+                        else:
+                            raise RuntimeError(
+                                "tenant-attributed PostgreSQL audit events require a concrete tenant_id"
+                            )
+                        cur.execute(insert_sql, (
+                            record_id, timestamp, key_id, tenant_id, route, action,
+                            outcome, client_ip, metadata_json,
+                        ))
+            else:
+                sql = self._format_sql(
+                    "INSERT INTO auth_audit_logs "
+                    "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                )
+                cur.executemany(sql, batch)
             conn.commit()
             committed = True
         except Exception as e:
@@ -1267,7 +1654,10 @@ class SecurityManager:
             logger.warning("Failed to record audit action %s: %s", action, e)
             return False
 
-    def get_audit_logs(self, limit: int = 100, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_audit_logs(
+        self, limit: int = 100, tenant_id: Optional[str] = None, *,
+        system_scope: bool = False,
+    ) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1275,7 +1665,20 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            if tenant_id:
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
+                if tenant_id:
+                    cur.execute(
+                        "SELECT * FROM auth_audit_logs WHERE tenant_id = %s "
+                        "ORDER BY timestamp DESC LIMIT %s",
+                        (tenant_id, limit),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM auth_audit_logs ORDER BY timestamp DESC LIMIT %s",
+                        (limit,),
+                    )
+            elif tenant_id:
                 sql = self._format_sql(
                     "SELECT * FROM auth_audit_logs WHERE tenant_id = ? ORDER BY timestamp DESC LIMIT ?"
                 )
@@ -1283,7 +1686,7 @@ class SecurityManager:
             else:
                 sql = self._format_sql("SELECT * FROM auth_audit_logs ORDER BY timestamp DESC LIMIT ?")
                 cur.execute(sql, (limit,))
-            return [dict(r) for r in cur.fetchall()]
+            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
         finally:
             self._return_connection(conn)
 
@@ -1292,6 +1695,8 @@ class SecurityManager:
         tenant_id: Optional[str] = None,
         since: Optional[float] = None,
         limit: int = 10000,
+        *,
+        system_scope: bool = False,
     ) -> List[Dict[str, Any]]:
         """Compliance export of auth audit records for retention/archival.
 
@@ -1315,15 +1720,20 @@ class SecurityManager:
                 clauses.append("timestamp >= ?")
                 params.append(since)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            sql = self._format_sql(f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?")
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
+            sql = self._format_sql(
+                f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?"
+            )
             params.append(min(limit, 50000))
             cur.execute(sql, tuple(params))
-            return [dict(r) for r in cur.fetchall()]
+            return [dict(r) if not isinstance(r, (tuple, list)) else r for r in cur.fetchall()]
         finally:
             self._return_connection(conn)
 
     def prune_audit_logs(
-        self, older_than_seconds: float = 90 * 86400, tenant_id: Optional[str] = None
+        self, older_than_seconds: float = 90 * 86400, tenant_id: Optional[str] = None,
+        *, system_scope: bool = False,
     ) -> int:
         """Delete audit records older than the retention window.
 
@@ -1337,15 +1747,24 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            if tenant_id is not None:
+            if self._is_postgres:
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
+                cur.execute(
+                    "SELECT public.synapse_auth_prune_audit_logs(%s, %s)",
+                    (tenant_id, cutoff),
+                )
+                row = cur.fetchone()
+                deleted = row[0] if row else 0
+            elif tenant_id is not None:
                 sql = self._format_sql(
                     "DELETE FROM auth_audit_logs WHERE timestamp < ? AND tenant_id = ?"
                 )
                 cur.execute(sql, (cutoff, tenant_id))
+                deleted = cur.rowcount if cur.rowcount is not None else 0
             else:
                 sql = self._format_sql("DELETE FROM auth_audit_logs WHERE timestamp < ?")
                 cur.execute(sql, (cutoff,))
-            deleted = cur.rowcount if cur.rowcount is not None else 0
+                deleted = cur.rowcount if cur.rowcount is not None else 0
             conn.commit()
             return int(deleted)
         finally:
