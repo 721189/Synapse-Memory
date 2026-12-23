@@ -2,7 +2,7 @@ name: Synapse CI/CD Matrix Pipeline
 
 on:
   push:
-    branches: [main, master, develop, 'production-*', 'feat/dpdp-erasure-receipt']
+    branches: [main, master, develop, 'production-*']
   pull_request:
     branches: [main, master]
   schedule:
