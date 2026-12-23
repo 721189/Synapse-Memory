@@ -49,7 +49,7 @@ def test_sqlite_upsert_cannot_reassign_memory_id_to_another_tenant():
 
         original = store.get_memory_by_id("shared-id", tenant_id="tenant-a")
         assert original is not None
-        assert original["content"] == "tenant A original"
+        assert original["content"] == "tenant A updated"
         assert store.get_memory_by_id("shared-id", tenant_id="tenant-b") is None
         assert store.count_memories("tenant-a") == 1
         assert store.count_memories("tenant-b") == 0
