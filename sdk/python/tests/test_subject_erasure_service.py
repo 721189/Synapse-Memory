@@ -12,7 +12,7 @@ from synapse_memory.compliance.erasure_receipt import (
 from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
-from synapse_memory.core.run_trace_store import RunTraceStore
+from synapse_memory.core.run_trace_store import RunConflictError, RunTraceStore
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.runtime import RunEventType, RunStatus
 
@@ -280,7 +280,7 @@ def test_erasure_enabled_trace_store_rejects_stale_evidence_without_strict_attri
         # A post-erasure append cannot reintroduce a deleted ID, even when
         # strict subject attribution is not required for ordinary ingestion.
         traces.create_run("tenant-a", "run-stale-after-erasure")
-        with pytest.raises(Exception, match="missing memory"):
+        with pytest.raises(RunConflictError, match="missing memory"):
             traces.append_event("tenant-a", "run-stale-after-erasure", {
                 "schema_version": 1,
                 "event_id": "evt_stale_after_erasure",
