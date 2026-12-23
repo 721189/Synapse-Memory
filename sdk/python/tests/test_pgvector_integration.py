@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 
 try:
     import psycopg2
+    from psycopg2.extras import RealDictCursor
     HAS_PSYCOPG2 = True
 except ImportError:
     HAS_PSYCOPG2 = False
