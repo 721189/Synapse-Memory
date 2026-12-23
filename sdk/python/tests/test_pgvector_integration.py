@@ -365,6 +365,43 @@ class TestPGVectorIntegration(unittest.TestCase):
         self.assertEqual(updated["superseded_by"], new_a_id)
 
 
+    def test_insert_lineage_references_must_be_same_tenant(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_insert_a_" + suffix
+        tenant_b = "lineage_insert_b_" + suffix
+        target_a = "lineage_insert_target_a_" + suffix
+        target_b = "lineage_insert_target_b_" + suffix
+
+        def create(memory_id, tenant_id, **metadata):
+            record = {
+                "id": memory_id,
+                "content": "synthetic lineage insert record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            }
+            record.update(metadata)
+            self.store.insert_memory(record)
+
+        create(target_a, tenant_a)
+        create(target_b, tenant_b)
+
+        for field in ("supersedes", "superseded_by"):
+            with self.assertRaisesRegex(RuntimeError, "memory_lineage_tenant_violation"):
+                create("foreign_" + field + "_" + suffix, tenant_a, **{field: target_b})
+
+            same_tenant_id = "same_" + field + "_" + suffix
+            create(same_tenant_id, tenant_a, **{field: target_a})
+            stored = self.store.get_memory_by_id(same_tenant_id, tenant_id=tenant_a)
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored[field], target_a)
+
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            create("self_reference_" + suffix, tenant_a, supersedes="self_reference_" + suffix)
+
+
     def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
         tenant_a = "empty_scope_a_" + uuid.uuid4().hex
         tenant_b = "empty_scope_b_" + uuid.uuid4().hex
