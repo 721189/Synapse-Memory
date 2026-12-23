@@ -260,10 +260,10 @@ class TestMigrations(unittest.TestCase):
             }
             self.assertNotIn(12, versions)
             row = conn.execute(
-                "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
+                "SELECT tenant_id, last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
                 ("tenant-v12-orphan-head",),
             ).fetchone()
-            self.assertEqual(row, (None,))
+            self.assertEqual(row, ("tenant-v12-orphan-head", None))
         finally:
             conn.close()
 
