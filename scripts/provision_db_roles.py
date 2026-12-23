@@ -265,18 +265,33 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
     return stmts
 
 
-def ownership_statements(runtime_role, admin_role, current_owner):
-    """Move table ownership off the runtime role (owners bypass RLS).
+def ownership_statements(runtime_role, admin_role, current_owner, table_owners=None):
+    """Move security-sensitive table ownership to the migration role.
 
-    Best-effort: requires the executing role to be the owner or a superuser.
+    Table owners can alter schemas, triggers and RLS policies even when ordinary
+    GRANTs deny mutation. The executing bootstrap role must be the current owner
+    or a superuser for each ALTER TABLE OWNER operation.
     """
-    if not current_owner or current_owner == admin_role:
-        return []
     validate_identifier(runtime_role, "runtime role")
+    validate_identifier(admin_role, "admin role")
+    statements = []
     if current_owner == runtime_role:
-        return [("transfer memories ownership to the migration role",
-                 "ALTER TABLE public.memories OWNER TO " + quote_ident(admin_role), ())]
-    return []
+        statements.append((
+            "transfer memories ownership to the migration role",
+            "ALTER TABLE public.memories OWNER TO " + quote_ident(admin_role),
+            (),
+        ))
+    if table_owners:
+        for table, owner in sorted(table_owners.items()):
+            validate_identifier(table, "table")
+            if owner and owner != admin_role:
+                statements.append((
+                    f"transfer public.{table} ownership to the migration role",
+                    "ALTER TABLE public." + quote_ident(table)
+                    + " OWNER TO " + quote_ident(admin_role),
+                    (),
+                ))
+    return statements
 
 
 def evaluate_role_row(role, row):
@@ -380,7 +395,8 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
 
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
-               auth_tables=None, trace_tables=(), append_only_tables=()):
+               auth_tables=None, trace_tables=(), append_only_tables=(),
+               table_owners=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -391,7 +407,9 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
     plan += privilege_statements(runtime_role, admin_role, has_memories_table,
                                  auth_tables=auth_tables, trace_tables=trace_tables,
                                  append_only_tables=append_only_tables)
-    plan += ownership_statements(runtime_role, admin_role, current_owner)
+    plan += ownership_statements(
+        runtime_role, admin_role, current_owner, table_owners=table_owners
+    )
     return plan
 
 
