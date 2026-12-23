@@ -96,119 +96,107 @@ class TestHNSWDimensionContract(unittest.TestCase):
             )
 
 
-    def test_rls_validator_accepts_postgres_deparsed_varchar_casts(self) -> None:
-        tenant = (
-            "(tenant_id)::text = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
-            "AND tenant_id IS NOT NULL"
-        )
-        admin = (
-            "current_user = 'synapse_admin'::name "
-            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
-        )
-        expression = f"({tenant}) OR ({admin})"
+    def test_signed_policy_accepts_postgres_deparsed_argument_casts(self) -> None:
+        expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
         row = (
-            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
-            expression, expression,
-        )
-        self.assertTrue(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                row, "tenant_isolation_policy", admin_role="synapse_admin"
-            )
-        )
-
-@pytest.mark.skipif(
-    not LIVE,
-    reason="set DATABASE_URL and SYNAPSE_LIVE_PGVECTOR_3072=1 for isolated live pgvector validation",
-)
-class TestTenantRLSStartupContract(unittest.TestCase):
-    def test_tenant_table_policy_must_match_exact_tenant_predicate(self) -> None:
-        expression = (
-            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
-            "AND tenant_id IS NOT NULL)"
-        )
-        valid = (
             "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
             expression, expression,
         )
         self.assertTrue(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                valid, "agent_runs_tenant_policy"
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
             )
         )
+
+
+class _FakePolicyCursor:
+    def __init__(self, rows):
+        self.rows = rows
+        self.query = None
+        self.params = None
+
+    def execute(self, query, params=None):
+        self.query = query
+        self.params = params
+
+    def fetchall(self):
+        return self.rows
+
+
+class TestSignedTenantRLSPolicyContract(unittest.TestCase):
+    def test_tenant_table_policy_requires_signed_verifier(self) -> None:
+        valid_expression = "public.synapse_tenant_context_valid(tenant_id)"
+        valid = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression, valid_expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([valid]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
         widened = (
             "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
-            expression + " OR true", expression,
+            valid_expression + " OR true", valid_expression,
         )
         self.assertFalse(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                widened, "agent_runs_tenant_policy"
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([widened]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
             )
         )
 
-    def test_memories_policy_requires_explicit_admin_bypass_guard(self) -> None:
-        expression = (
-            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
-            "AND tenant_id IS NOT NULL) OR (current_user = 'synapse_admin'::name "
-            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text)"
-        )
-        valid = (
-            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
-            expression, expression,
-        )
-        self.assertTrue(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                valid, "tenant_isolation_policy", admin_role="synapse_admin"
-            )
-        )
-        missing_bypass_flag = (
-            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
-            expression.replace("current_setting('app.admin_bypass_rls'::text, true) = 'on'::text", "true"),
-            expression,
-        )
-        self.assertFalse(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                missing_bypass_flag, "tenant_isolation_policy", admin_role="synapse_admin"
-            )
-        )
-
-
-    def test_rls_validator_preserves_boolean_grouping(self) -> None:
-        tenant = (
-            "tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
-            "AND tenant_id IS NOT NULL"
-        )
-        admin = (
-            "current_user = 'synapse_admin'::name "
-            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
-        )
-        valid_expression = f"({tenant}) OR ({admin})"
+    def test_memories_policy_requires_signed_verifier_not_raw_guc(self) -> None:
+        valid_expression = "synapse_tenant_context_valid(tenant_id)"
         valid = (
             "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
             valid_expression, valid_expression,
         )
         self.assertTrue(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                valid, "tenant_isolation_policy", admin_role="synapse_admin"
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([valid]),
+                "memories",
+                "tenant_isolation_policy",
             )
         )
 
-        # Same tokens and same number of AND/OR operators, but different
-        # parentheses change the policy's boolean meaning. A whitespace/
-        # parenthesis-stripping comparison would incorrectly accept this.
-        regrouped_expression = (
-            f"{tenant.split(' AND ')[0]} AND "
-            f"(tenant_id IS NOT NULL OR current_user = 'synapse_admin'::name) AND "
-            "current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
-        )
-        regrouped = (
+        legacy_guc = (
             "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
-            regrouped_expression, regrouped_expression,
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')",
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')",
         )
         self.assertFalse(
-            PGVectorMemoryStore._rls_policy_row_matches(
-                regrouped, "tenant_isolation_policy", admin_role="synapse_admin"
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([legacy_guc]),
+                "memories",
+                "tenant_isolation_policy",
             )
         )
+
+    def test_additional_permissive_policy_is_rejected(self) -> None:
+        expression = "synapse_tenant_context_valid(tenant_id)"
+        row = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        additional = (
+            "extra_allow_all", "SELECT", "PERMISSIVE", ["public"],
+            "true", None,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row, additional]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
 
 @pytest.mark.skipif(
     not LIVE,
