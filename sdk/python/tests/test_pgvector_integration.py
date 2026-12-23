@@ -1258,6 +1258,43 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             "feedback_multiplier": 1.0,
         }
 
+    def test_runtime_role_rejects_subject_key_bytes_reused_under_existing_version(self):
+        from synapse_memory.compliance.erasure_service import ErasureOperationError
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        memory_id = "key_binding_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+
+        replacement = SubjectReferenceKeyring(
+            {"v1": b"replacement-postgres-subject-ref-key"},
+            "v1",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        service = SubjectErasureService(self.store, replacement, self.signer)
+        with self.assertRaises(ErasureOperationError) as raised:
+            service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(raised.exception.code, "subject_reference_key_mismatch")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+
+
     def test_runtime_role_erasure_blocks_reingestion_and_is_tenant_scoped(self):
         from synapse_memory.compliance.erasure_receipt import verify_signed_receipt
 
