@@ -56,6 +56,7 @@ To help us triage and resolve the issue quickly, please include:
      export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+     # Generate once for initial provisioning; persist it and reuse unchanged.
      export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
@@ -85,7 +86,7 @@ To help us triage and resolve the issue quickly, please include:
      - **Database verification:** A `SECURITY DEFINER` function with a fixed `search_path` recomputes the signature using a 32-byte key stored in `synapse_private.tenant_context_keys`. The runtime role can execute the verifier but has no schema or table access to the key.
      - **Forgery and replay resistance:** Changing the tenant GUC invalidates the signature. Reusing a captured signature on another backend or in a later transaction also fails. Missing, malformed, unavailable, or mismatched context returns false (fail closed).
      - **Administrative cross-tenant access:** The verifier grants unscoped access only when the authenticated PostgreSQL session login is the configured migration/admin role and the explicit admin-bypass setting is enabled. A runtime login cannot assume that role; provisioning removes direct role memberships.
-     - **Required secret:** Set `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` to exactly 64 hexadecimal characters (32 random bytes), generated for example with `openssl rand -hex 32`. The same value must be injected into every engine replica and the schema-migration process. Never commit it. The database stores a protected copy; startup fails if the configured value does not match. Do not rotate it without a coordinated maintenance migration and simultaneous application rollout.
+     - **Required secret:** Generate `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` exactly once during initial provisioning as 64 hexadecimal characters (32 random bytes), for example with `openssl rand -hex 32`; persist it in a secret manager and reuse the exact value on every deployment and restore. The same value must be injected into every engine replica and the schema-migration process. Never commit it. The database stores a protected copy; startup fails if the configured value does not match. Do not rotate it without a coordinated maintenance migration and simultaneous application rollout.
      - **Migration-role database privilege:** The bootstrap provisioner grants `CREATE` on the current database to the configured migration/admin role so it can own the private `synapse_private` schema. The runtime role does not receive database-level `CREATE`; provisioning verifies that boundary.
      - **Required extension:** Install PostgreSQL `pgcrypto` as part of bootstrap provisioning alongside `vector` and `pg_trgm`.
      - **Structural controls:** The runtime role must still have `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, no table ownership, and no privileged role memberships. The engine and provisioning script verify these properties.

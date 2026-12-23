@@ -169,7 +169,7 @@ sequenceDiagram
         API->>API: MERGE (confidence update, supersede chain)
     else New memory
         API->>DB: INSERT (ciphertext + embedding + tsvector)
-        DB-->>DB: RLS check via app.current_tenant
+        DB-->>DB: RLS check via transaction-bound signed tenant assertion
     end
     API-->>GW: {success: true, data: {id, status, token_cost}, request_id}
     GW-->>App: 201 Created
@@ -841,7 +841,7 @@ flowchart TD
 
 ### Known limitations (tracked in SECURITY.md)
 
-1. **RLS admin path (fixed in v1.3.0)** â€” the admin connection now bypasses RLS via `current_user = '<admin_role>'` inside the policy, not a settable GUC sentinel. The app layer remains authoritative for tenant binding (`resolve_tenant` requires an explicit tenant for admin principals). Raising `app.current_tenant` or any other `app.*` GUC can no longer bypass RLS.
+1. **Signed tenant-context RLS (schema v13)** — tenant policies call a database-owned HMAC verifier bound to tenant, database, authenticated login, backend PID and transaction ID. A raw `app.current_tenant` GUC is not an identity and cannot grant cross-tenant access. The private verifier key is unavailable to the runtime role. Explicit administrative bypass requires the authenticated migration/admin login plus the bypass flag.
 2. **Readable derivatives** â€” embeddings and `tsvector` are derived from plaintext at query time;
    field encryption covers `content`. Treat backup/volume encryption as mandatory.
 3. **Retention windows are operator policy** â€” no background hard-delete job ships; GDPR delete is

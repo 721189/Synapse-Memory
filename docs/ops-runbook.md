@@ -43,22 +43,39 @@ Envelope: successes `{success: true, data, request_id}`; failures
 
 1. **Secrets.** Compose requires separate root `SYNAPSE_API_KEY`,
    `SYNAPSE_ENCRYPTION_KEY`, bootstrap-superuser `POSTGRES_PASSWORD`,
-   migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, and runtime-role
-   `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
-   (`GEMINI_API_KEY` for gemini or `OPENAI_API_KEY` for openai). In Kubernetes,
-   the runtime Secret contains only the API key, encryption key, runtime DB
-   password, optional Redis password and selected provider key. Never put
-   bootstrap/migration credentials in the app Secret.
-2. **Database.** Provision pgvector PostgreSQL (managed service or `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose uses `POSTGRES_USER=postgres` as bootstrap, `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
-   For 3,072-dimensional Gemini embeddings, the PostgreSQL `vector` extension must be **0.7.0 or newer** for halfvec HNSW support; verify with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
+   migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, runtime-role
+   `SYNAPSE_APP_DB_PASSWORD`, and `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`.
+   The HMAC value is exactly 64 hexadecimal characters (32 random bytes).
+   Generate it once during initial provisioning with `openssl rand -hex 32`,
+   store it in the approved secret manager, and reuse that exact value for
+   every migration process and engine replica. Never generate a fresh value
+   on each deployment or restore. Supply the provider API key
+   (`GEMINI_API_KEY` or `OPENAI_API_KEY`) as configured. In Kubernetes,
+   the runtime Secret must include the HMAC key alongside the API key,
+   encryption key, runtime DB password, optional Redis password and provider
+   key. Never put bootstrap/migration credentials in the app Secret.
+2. **Database.** Provision pgvector PostgreSQL (managed service or
+   `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose
+   uses `POSTGRES_USER=postgres` as bootstrap,
+   `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and
+   `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
+   For 3,072-dimensional embeddings, PostgreSQL `vector` must be **0.7.0
+   or newer** for halfvec support; verify with
+   `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
 
-   **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and `SYNAPSE_ENCRYPTION_KEY` before provisioning. Bootstrap and migration role names must differ.
+   **Existing Compose volumes from before v1.3.1:** do not delete or recreate
+   the PostgreSQL volume to make new defaults work. Preserve the original
+   bootstrap username/password explicitly. Set the migration role to a
+   distinct role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up
+   the database plus all required keys before provisioning. Bootstrap and
+   migration role names must differ.
 3. **Roles — migrate-then-run (once per cluster):**
    ```bash
    export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>"
    export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+   export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-secret-from-secret-manager>"
    export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
    export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
    python scripts/provision_db_roles.py \
@@ -67,9 +84,10 @@ Envelope: successes `{success: true, data, request_id}`; failures
      --admin-password "$SYNAPSE_ADMIN_DB_PASSWORD" --apply-migrations
    python scripts/provision_db_roles.py --verify-only
    ```
-   The bootstrap connection installs extensions and creates roles, schema DDL
+   The bootstrap connection installs extensions and creates roles; schema DDL
    runs as the non-superuser migration role, and only `synapse_app` serves API
    traffic. Set `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
+
 4. **Env parity.** Production must set: `NODE_ENV=production`,
    `SYNAPSE_STORAGE_BACKEND=pgvector`, `SYNAPSE_ALLOW_DB_FALLBACK=false`,
    `ENABLE_DEMO_ROUTES=false`, `REDIS_URL` (cross-replica limits),
@@ -96,17 +114,41 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+Back up PostgreSQL data (`pg_dump -Fc`), the exact `SYNAPSE_ENCRYPTION_KEY`,
+the HMAC secret `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`, all subject-reference key
+versions (`SYNAPSE_SUBJECT_REF_KEYS` and
+`SYNAPSE_SUBJECT_REF_CURRENT_VERSION`), the stable
+`SYNAPSE_SUBJECT_TOMBSTONE_KEY`, and the Ed25519 receipt-signing key material
+(`SYNAPSE_ERASURE_SIGNING_KEY_ID` / `SYNAPSE_ERASURE_SIGNING_KEY`). Keep the
+receipt public key separately for offline verification. The
+`schema_migrations` ledger is inside the dump; this candidate expects
+schema v13: `SELECT version FROM schema_migrations;`. Migration v11 advances
+the receipt-chain head using a database trigger after receipt insertion;
+migration v12 binds each tenant's chain head to the stable tombstone key; and
+migration v13 enforces transaction-bound signed tenant assertions through
+the private HMAC verifier. Restore the exact HMAC secret to the migration
+process and every engine replica before serving traffic. Re-run the role
+provisioner after migrations. Retain retired subject-reference key versions
+and the original tombstone/HMAC keys while their records and erasure blocks
+remain active.
 Drill before every release:
-`python scripts/backup_restore_drill.py` (SQLite, anywhere) and
-`python scripts/backup_restore_drill.py --postgres` (+ client tools).
+`python scripts/backup_restore_drill.py` (SQLite, anywhere).
+For PostgreSQL, use a sanitized, disposable source database only:
+`python scripts/backup_restore_drill.py --postgres --allow-source-clone`
+(+ PostgreSQL client tools). The drill clones the entire source database
+into a uniquely named temporary target and removes it during cleanup. It
+preserves URI TLS options and uses a temporary owner-only password file so
+URI passwords do not appear in subprocess arguments. A host crash or failed
+cleanup may leave the printed target name behind. The explicit opt-in is not a
+sanitization check; never point it at production or data you are not prepared
+to duplicate.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
-(`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
-the real `deleted_count`; no background hard-delete job ships — retention
-windows are operator policy.
+pass). Retention: `clear_memories(tenant_id)` and the legacy
+`POST /api/security/gdpr-delete` clear only the authenticated tenant's memory
+rows. That endpoint does not scrub trace evidence, create subject tombstones,
+block re-ingestion, or issue a signed subject-erasure receipt. Use
+`POST /api/memories/erase-subject` for the configured subject-scoped workflow.
+No background hard-delete job ships — retention windows remain operator policy.
 
 ### 4d. Rate limiting
 

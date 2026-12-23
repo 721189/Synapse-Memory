@@ -125,5 +125,5 @@ compliance. Each item maps to the actual control in this repo.
 - Independent penetration test before storing regulated data (recommended,
   not yet commissioned).
 - Route-vs-doc drift detection in CI (recommended job).
-- Role-gated RLS admin path (implementing v1.3.0 fix recorded in `SECURITY.md`).
+- Independent third-party penetration test of the schema-v13 signed tenant-context boundary remains outstanding; repository CI adversarial tests are not a substitute for an independent assessment.
 - Step-up auth / MFA for destructive admin flows (operator IdP concern).
