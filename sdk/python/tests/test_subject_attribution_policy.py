@@ -185,16 +185,30 @@ def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
 
 
 
-def test_strict_bulk_ingestion_requires_subject_id_for_each_item(monkeypatch):
+def test_strict_bulk_ingestion_preflights_all_items_before_writing(monkeypatch):
     from types import SimpleNamespace
 
+    class FakeManager:
+        def __init__(self):
+            self.calls = []
+
+        def ingest_with_deduplication(self, **kwargs):
+            self.calls.append(kwargs)
+            return "mem_unexpected", "CREATED", 1
+
+    manager = FakeManager()
     monkeypatch.setattr(server, "REQUIRE_SUBJECT_ATTRIBUTION", True)
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
-    payload = server.BulkIngestRequest(items=[{"content": "synthetic bulk item"}])
+    monkeypatch.setattr(server, "manager", manager)
+    payload = server.BulkIngestRequest(items=[
+        {"content": "valid first item", "subject_id": "opaque-one"},
+        {"content": "invalid later item"},
+    ])
     with pytest.raises(HTTPException) as raised:
         server.bulk_ingest(None, payload, SimpleNamespace(key_id="test-key"))
     assert raised.value.status_code == 422
     assert "subject_id is required for every bulk item" in raised.value.detail
+    assert manager.calls == []
 
 
 def test_bulk_ingestion_derives_subject_refs_per_item(monkeypatch):
