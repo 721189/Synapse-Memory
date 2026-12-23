@@ -29,6 +29,7 @@ def test_distribution_name_exposes_mcp_launcher_alias():
 
 class FakeResponse:
     ok = True
+    status_code = 200
 
     def json(self):
         return {"success": True, "data": {"status": "ok"}}
