@@ -795,6 +795,33 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         + ", expected migration role " + admin_role
                     )
 
+                # A table-level REVOKE does not prove that historical
+                # column-level grants were removed. Inspect effective rights,
+                # including privileges inherited from PUBLIC.
+                if table == "api_keys":
+                    column_privileges = (
+                        "SELECT", "INSERT", "UPDATE", "REFERENCES"
+                    )
+                else:
+                    column_privileges = ("UPDATE", "REFERENCES")
+                privilege_select = ", ".join(
+                    "has_column_privilege(%s, %s, a.attname, '" + privilege + "')"
+                    for privilege in column_privileges
+                )
+                cur.execute(
+                    "SELECT a.attname, " + privilege_select +
+                    " FROM pg_attribute a "
+                    "WHERE a.attrelid = %s::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped",
+                    tuple([runtime_role] * len(column_privileges) + [f"public.{table}"]),
+                )
+                for column_row in cur.fetchall():
+                    if any(bool(value) for value in column_row[1:]):
+                        failures.append(
+                            "runtime role has forbidden column-level privilege(s) on "
+                            + "public." + table + "." + str(column_row[0])
+                        )
+
             # v14 function boundary: all auth SECURITY DEFINER entry points
             # must be migration-owned, fixed-search-path, and runtime-executable.
             if set(AUTH_TABLES).issubset(set(existing_auth_tables)):
