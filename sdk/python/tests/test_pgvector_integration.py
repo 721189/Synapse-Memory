@@ -1098,6 +1098,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             with conn.cursor() as cur:
                 for sql in (
                     "SELECT * FROM public.api_keys",
+                    "SELECT key_hash FROM public.api_keys",
                     "INSERT INTO public.api_keys "
                     "(key_id, key_hash, name, organization_id, project_id, tenant_id, scopes, role, created_at) "
                     "VALUES ('raw_key', repeat('0', 64), 'raw', 'org_raw', 'proj_raw', 'tenant_raw', '[]', 'developer', 1)",
@@ -1153,6 +1154,20 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         )
         key_ids = []
         try:
+            # No filter must never imply a global operation; wildcard input is
+            # not a tenant identifier. The trusted system path is explicit.
+            with self.assertRaises(PermissionError):
+                runtime_auth.list_api_keys()
+            with self.assertRaises(ValueError):
+                runtime_auth.list_api_keys(organization_id="*")
+            with self.assertRaises(PermissionError):
+                runtime_auth.get_audit_logs()
+            with self.assertRaises(PermissionError):
+                runtime_auth.export_audit_logs()
+            with self.assertRaises(PermissionError):
+                runtime_auth.prune_audit_logs(older_than_seconds=0)
+            self.assertIsInstance(admin_auth.list_api_keys(system_scope=True), list)
+
             token_a, record_a = admin_auth.generate_api_key(
                 name="runtime-auth-a",
                 organization_id=org_a,
