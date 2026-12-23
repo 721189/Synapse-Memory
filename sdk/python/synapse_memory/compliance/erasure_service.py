@@ -168,6 +168,29 @@ class SubjectErasureService:
     def _row_value(row: Any, index: int, name: str) -> Any:
         return row[name] if hasattr(row, "keys") else row[index]
 
+    def _validate_subject_key_inventory(self, cur: Any, tenant_id: str) -> None:
+        """Fail closed if persisted subject refs need a key version we no longer retain.
+
+        The inventory is tenant-scoped and runs inside the same transaction as
+        deletion. An unknown version anywhere in this tenant means we cannot
+        prove that the requested subject is fully discoverable, so no erasure
+        may be reported as COMPLETED until the key inventory is repaired.
+        """
+        p = self._placeholder()
+        cur.execute(
+            f"SELECT DISTINCT subject_ref FROM memories "
+            f"WHERE tenant_id = {p} AND subject_ref IS NOT NULL",
+            (tenant_id,),
+        )
+        known_versions = set(self.keyring.key_versions)
+        for row in cur.fetchall():
+            reference = self._row_value(row, 0, "subject_ref")
+            if not SubjectReferenceKeyring.is_reference(reference):
+                raise ErasureOperationError("subject_reference_key_version_missing")
+            version = reference.partition(":")[0]
+            if version not in known_versions:
+                raise ErasureOperationError("subject_reference_key_version_missing")
+
     def _scrub_trace_evidence(
         self, cur: Any, tenant_id: str, memory_ids: List[str],
         subject_refs: Tuple[str, ...],
@@ -204,7 +227,13 @@ class SubjectErasureService:
             for item in evidence:
                 if not isinstance(item, dict):
                     raise ErasureOperationError("trace_metadata_invalid")
-                if item.get("subject_ref") is not None:
+                persisted_subject_ref = item.get("subject_ref")
+                if persisted_subject_ref is not None:
+                    if (
+                        not SubjectReferenceKeyring.is_reference(persisted_subject_ref)
+                        or persisted_subject_ref.partition(":")[0] not in self.keyring.key_versions
+                    ):
+                        raise ErasureOperationError("subject_reference_key_version_missing")
                     continue
                 for key in ("memory_id", "supersedes", "superseded_by"):
                     value = item.get(key)
@@ -318,6 +347,7 @@ class SubjectErasureService:
         try:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
+            self._validate_subject_key_inventory(cur, tenant_id)
             if self.is_postgres:
                 # Stable tombstone lock shared with every subject-attributed insert.
                 lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
@@ -446,7 +476,8 @@ class SubjectErasureService:
                 error_codes=(error_code if error_code in {
                     "storage_unavailable", "trace_metadata_invalid",
                     "verification_failed", "receipt_persistence_failed",
-                    "trace_attribution_unverifiable", "operation_failed",
+                    "trace_attribution_unverifiable", "subject_reference_key_version_missing",
+                    "operation_failed",
                 } else "operation_failed",),
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
