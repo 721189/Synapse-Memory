@@ -1114,7 +1114,7 @@ class SecurityManager:
                 created_at=time.time(),
                 last_used_at=time.time()
             )
-            self._log_audit(admin_record.key_id, requested_tenant_id, route, action, "ALLOWED", client_ip)
+            self._log_audit(admin_record.key_id, requested_tenant_id or admin_record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, admin_record, "Authenticated"
 
         token_hash = self.hash_secret(token)
