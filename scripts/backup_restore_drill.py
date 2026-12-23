@@ -17,7 +17,8 @@ Exit codes: 0 = all runnable checks passed, 1 = a check failed,
 
 Usage:
   python scripts/backup_restore_drill.py                 # SQLite drill
-  python scripts/backup_restore_drill.py --postgres      # + Postgres (needs tools)
+  # PostgreSQL: sanitized disposable source DB only; explicit clone opt-in required.
+  python scripts/backup_restore_drill.py --postgres --allow-source-clone
 """
 
 import argparse
@@ -127,11 +128,13 @@ def sqlite_drill(workdir, keep=False):
     # Verify the tombstone and signed receipt were included in the backup.
     conn = restored._get_connection()
     try:
-        tombstone_count = conn.execute(
-            "SELECT COUNT(*) FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
+        tombstone_row = conn.execute(
+            "SELECT receipt_hash FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
             ("acme", tombstone_ref),
-        ).fetchone()[0]
-        assert tombstone_count == 1, "restored erasure tombstone missing"
+        ).fetchone()
+        assert tombstone_row is not None, "restored erasure tombstone missing"
+        tombstone_count = 1
+        tombstone_receipt_hash = tombstone_row[0]
         receipt_row = conn.execute(
             "SELECT payload_json, payload_sha256, signing_key_id, signature "
             "FROM erasure_receipts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1",
@@ -145,6 +148,9 @@ def sqlite_drill(workdir, keep=False):
             "signing_key_id": receipt_row[2],
             "signature": receipt_row[3],
         }
+        assert tombstone_receipt_hash == receipt_row[1], (
+            "restored tombstone receipt_hash does not match signed receipt payload_sha256"
+        )
         expected_tenant_ref = keyring.derive_tenant_ref("acme")
         verify_signed_receipt(
             receipt,
@@ -191,6 +197,7 @@ def sqlite_drill(workdir, keep=False):
         "tenants": {"acme": 3, "globex": 3},
         "erasure_tombstones": int(tombstone_count),
         "verified_receipts": 1,
+        "tombstone_receipt_hash_matches": tombstone_receipt_hash == receipt_row[1],
         "tombstone_reingestion_blocked": blocked,
     }
 
@@ -223,6 +230,17 @@ def postgres_drill(database_url):
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     dump = os.path.join(tmp, "synapse.dump")
     try:
+        source_count_result = subprocess.run(
+            [
+                "psql", "-d", database_url, "-At", "-v", "ON_ERROR_STOP=1",
+                "-c", "SELECT count(*) FROM public.memories",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        source_rows = int(source_count_result.stdout.strip())
+        print("[postgres] source memories=" + str(source_rows))
         print("[postgres] pg_dump -> " + dump)
         subprocess.run(["pg_dump", "-Fc", "-d", database_url, "-f", dump], check=True)  # nosec
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
@@ -256,8 +274,12 @@ def postgres_drill(database_url):
                 if not vector_type.startswith("vector(") or not vector_type.endswith(")"):
                     raise AssertionError("unexpected restored embedding type: " + str(vector_type))
                 vector_dimension = int(vector_type[7:-1])
-                cur.execute("SELECT count(*) FROM memories")
+                cur.execute("SELECT count(*) FROM public.memories")
                 restored_rows = int(cur.fetchone()[0])
+                assert restored_rows == source_rows, (
+                    "source/restore row count mismatch: "
+                    + str(source_rows) + " -> " + str(restored_rows)
+                )
                 cur.execute("SELECT max(version) FROM schema_migrations")
                 ver = cur.fetchone()[0]
                 assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
