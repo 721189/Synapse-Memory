@@ -820,7 +820,10 @@ def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
     keys = security_manager.list_api_keys(
         organization_id=organization_id, system_scope=global_scope
     )
-    if effective_role(principal) == "workspace_admin":
+    # Only organization/platform administrators may enumerate across
+    # workspaces. Any lower-level principal with an explicitly granted list
+    # capability remains confined to its own tenant.
+    if effective_role(principal) not in {"organization_admin", "platform_admin"}:
         tenant_id = (principal.tenant_id or "").strip()
         return [key for key in keys if (key.get("tenant_id") or "").strip() == tenant_id]
     return keys
