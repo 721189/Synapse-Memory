@@ -610,6 +610,56 @@ class SecurityManager:
                         )
 
                 cur.execute(
+                    "SELECT p.polname, p.polcmd, p.polpermissive, p.polroles, "
+                    "pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid), "
+                    "c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' "
+                    "AND c.relname IN ('api_keys', 'auth_audit_logs')"
+                )
+                policies = cur.fetchall()
+                by_table = {
+                    "api_keys": [],
+                    "auth_audit_logs": [],
+                }
+                for policy in policies:
+                    by_table[policy[6]].append(policy)
+                for table, policy_name in (
+                    ("api_keys", "auth_api_keys_org_policy"),
+                    ("auth_audit_logs", "auth_audit_logs_tenant_policy"),
+                ):
+                    rows = by_table[table]
+                    if len(rows) != 1:
+                        raise RuntimeError(
+                            f"Security violation: public.{table} must have exactly one RLS policy."
+                        )
+                    policy = rows[0]
+                    roles = list(policy[3] or [])
+                    using_expr = str(policy[4] or "").lower()
+                    check_expr = str(policy[5] or "").lower()
+                    if (
+                        policy[0] != policy_name
+                        or policy[1] != "*"
+                        or not bool(policy[2])
+                        or 0 not in roles
+                        or "synapse_auth_context_valid" not in using_expr
+                        or "synapse_auth_context_valid" not in check_expr
+                    ):
+                        raise RuntimeError(
+                            f"Security violation: public.{table} RLS policy does not match "
+                            "the required permissive ALL/PUBLIC signed-context policy."
+                        )
+                    if table == "auth_audit_logs" and (
+                        "tenant_id is null" not in using_expr
+                        or "synapse_auth_context_valid('*')" not in using_expr
+                        or "tenant_id is not null" not in check_expr
+                    ):
+                        raise RuntimeError(
+                            "Security violation: auth_audit_logs must isolate NULL-tenant "
+                            "events to signed system scope and forbid NULL-tenant caller inserts."
+                        )
+
+                cur.execute(
                     "SELECT has_table_privilege(current_user, 'public.api_keys', 'SELECT'), "
                     "has_table_privilege(current_user, 'public.api_keys', 'INSERT'), "
                     "has_table_privilege(current_user, 'public.api_keys', 'UPDATE'), "
