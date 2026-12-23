@@ -273,6 +273,41 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertEqual(cross_tenant.status_code, 403, cross_tenant.text)
             get_logs.assert_not_called()
 
+    def test_legacy_audit_scope_compatibility_is_limited_to_platform_root(self):
+        root = APIKeyRecord(
+            key_id="key_root_bootstrap",
+            key_hash="",
+            name="legacy root bootstrap",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="default",
+            scopes=["security:audit"],
+            role="admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(scope_satisfied(root, "security:audit:read"))
+        self.assertTrue(scope_satisfied(root, "security:audit:export"))
+        self.assertTrue(scope_satisfied(root, "security:audit:prune"))
+
+        workspace = APIKeyRecord(
+            key_id="legacy-workspace-audit",
+            key_hash="",
+            name="legacy workspace",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["security:audit"],
+            role="workspace_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(scope_satisfied(workspace, "security:audit:read"))
+
     def test_admin_scope_does_not_satisfy_new_authz_scopes(self):
         legacy = APIKeyRecord(
             key_id="legacy-admin",
