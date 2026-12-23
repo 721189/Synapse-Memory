@@ -671,13 +671,17 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     failures.append("runtime role must not read synapse_private.tenant_context_keys")
                 verifier = _fetchone(
                     cur,
-                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner) "
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), "
+                    "has_function_privilege(%s, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                     "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
                     "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
-                    (),
+                    (runtime_role,),
                 )
-                if not verifier or not bool(verifier[0]) or verifier[1] != admin_role:
+                if (
+                    not verifier or not bool(verifier[0])
+                    or verifier[1] != admin_role or not bool(verifier[2])
+                ):
                     failures.append(
                         "public.synapse_tenant_context_valid(text) must be SECURITY DEFINER "
                         "and owned by migration role " + admin_role
