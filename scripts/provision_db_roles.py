@@ -213,10 +213,17 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
     ]
     if database_name:
         database_ident = quote_ident(database_name)
-        stmts.append((
-            "admin: database CREATE for private tenant-context schema",
-            "GRANT CREATE ON DATABASE " + database_ident + " TO " + adm,
-            (),
+        stmts.extend((
+            (
+                "admin: database CREATE for private tenant-context schema",
+                "GRANT CREATE ON DATABASE " + database_ident + " TO " + adm,
+                (),
+            ),
+            (
+                "runtime: revoke database CREATE",
+                "REVOKE CREATE ON DATABASE " + database_ident + " FROM " + rt,
+                (),
+            ),
         ))
     if has_memories_table:
         stmts += [
@@ -716,6 +723,16 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             failures.append(
                 "migration role " + admin_role + " must have CREATE on database "
                 + database_name + " to provision the private tenant-context schema"
+            )
+        runtime_create_database = _fetchone(
+            cur,
+            "SELECT has_database_privilege(%s, %s, 'CREATE')",
+            (runtime_role, database_name),
+        )
+        if runtime_create_database and bool(runtime_create_database[0]):
+            failures.append(
+                "runtime role " + runtime_role + " must NOT have CREATE on database "
+                + database_name
             )
 
         if skip_verify:
