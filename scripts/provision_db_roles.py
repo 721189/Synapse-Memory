@@ -827,6 +827,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             if set(AUTH_TABLES).issubset(set(existing_auth_tables)):
                 auth_functions = (
                     "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_has_any_keys()",
                     "public.synapse_auth_lookup_key(text)",
                     "public.synapse_auth_list_keys(text)",
                     "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
