@@ -459,9 +459,7 @@ def require_scope(scope: str):
         # The moment any auth is configured, anonymous requests are denied (403).
         # Short-circuited so authenticated requests never hit the keys table.
         if not token:
-            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or len(
-                security_manager.list_api_keys(system_scope=True)
-            ) > 0
+            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or security_manager.has_api_keys()
             if not IS_PRODUCTION and not auth_configured:
                 return APIKeyRecord(
                     key_id="key_dev_open",
