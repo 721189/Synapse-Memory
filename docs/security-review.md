@@ -69,6 +69,10 @@ compliance. Each item maps to the actual control in this repo.
   starting the runtime role. Keep the same 64-hex-character
   `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` across replicas and migration; v14 fails
   if it does not match the existing database key.
+- **SQLite limitation:** v14 is a no-op for SQLite. SQLite deployments retain
+  application-level authorization and must protect the database file and its
+  backups with OS permissions and encryption; they do not receive PostgreSQL's
+  separate runtime-role/RLS boundary.
 - **Evidence:** auth contract tests (missing/invalid/expired/revoked/
   insufficient-scope/tenant-mismatch); `/metrics`
   `synapse_auth_failures_total`.
