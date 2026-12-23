@@ -1495,7 +1495,13 @@ def delete_agent_run(
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return envelope({"run_id": run_id, "status": "DELETED" if deleted else "NOT_FOUND"}, request)
+    return envelope({
+        "run_id": run_id,
+        "status": "DELETED" if deleted else "NOT_FOUND",
+        "scope": "agent_run_trace_only",
+        "subject_erasure_completed": False,
+        "signed_receipt_issued": False,
+    }, request)
 
 
 @app.post("/feedback", tags=["Reinforcement"])
@@ -1536,7 +1542,25 @@ def delete_memory(
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     store.delete_memory(memory_id, tenant_id=effective_tenant)
-    return envelope({"status": "DELETED", "id": memory_id}, request)
+    security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=effective_tenant,
+        action="MEMORY_ROW_DELETE",
+        resource=memory_id,
+        status="SUCCESS",
+    )
+    return envelope(
+        {
+            "status": "DELETED",
+            "id": memory_id,
+            "scope": "memory_row_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
+        },
+        request,
+    )
 
 
 @app.post("/api/memories/{memory_id}/retract", tags=["Memory Operations"])
@@ -1598,7 +1622,7 @@ def clear_memories(
         tenant_id=effective_tenant or "all",
         action="MEMORIES_CLEAR",
         resource="memories",
-        status="SUCCESS",
+        status="MEMORY_STORE_ONLY",
         metadata={"deleted_count": deleted_count}
     )
     return envelope(
@@ -1606,6 +1630,11 @@ def clear_memories(
             "status": "CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
+            "scope": "tenant_memory_store_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
