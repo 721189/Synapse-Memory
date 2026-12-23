@@ -1036,7 +1036,13 @@ class PGVectorMemoryStore:
         Combined protection: `content` stores Fernet ciphertext;
         `content_plain` stores the searchable projection for tsvector/BM25.
         """
-        tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
+        tenant_id = memory.get("tenant_id")
+        if tenant_id is None:
+            tenant_id = memory.get("tenantId")
+        if tenant_id is None:
+            tenant_id = "default"
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id must match [A-Za-z0-9_.-] and be 1-128 characters")
 
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
