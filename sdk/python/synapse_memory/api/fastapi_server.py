@@ -459,7 +459,9 @@ def require_scope(scope: str):
         # The moment any auth is configured, anonymous requests are denied (403).
         # Short-circuited so authenticated requests never hit the keys table.
         if not token:
-            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or len(security_manager.list_api_keys()) > 0
+            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or len(
+                security_manager.list_api_keys(system_scope=True)
+            ) > 0
             if not IS_PRODUCTION and not auth_configured:
                 return APIKeyRecord(
                     key_id="key_dev_open",
@@ -1817,13 +1819,14 @@ def list_api_keys(
     principal: APIKeyRecord = Depends(require_scope("admin"))
 ):
     """Lists registered API keys without exposing secrets."""
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
-    )
+    system_scope = security_manager.is_system_principal(principal)
+    scoped_org = None if system_scope else principal.organization_id
     return envelope(
-        {"keys": security_manager.list_api_keys(organization_id=scoped_org)},
+        {
+            "keys": security_manager.list_api_keys(
+                organization_id=scoped_org, system_scope=system_scope
+            )
+        },
         request,
     )
 
@@ -1839,14 +1842,12 @@ def revoke_api_key(
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
-    )
+    system_scope = security_manager.is_system_principal(principal)
+    scoped_org = None if system_scope else principal.organization_id
     target = next(
-        (k for k in security_manager.list_api_keys(organization_id=scoped_org)
-         if k.get("key_id") == payload.key_id),
+        (k for k in security_manager.list_api_keys(
+            organization_id=scoped_org, system_scope=system_scope
+         ) if k.get("key_id") == payload.key_id),
         None,
     )
     if target is None:
@@ -1873,7 +1874,18 @@ def get_audit_trail(
     principal: APIKeyRecord = Depends(require_scope("admin"))
 ):
     """Retrieves authorization audit logs."""
-    logs = security_manager.get_audit_logs(limit=min(limit, 200), tenant_id=principal.tenant_id if principal.tenant_id != "*" else None)
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit access is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
+    logs = security_manager.get_audit_logs(
+        limit=min(limit, 200),
+        tenant_id=scoped_tenant,
+        system_scope=system_scope,
+    )
     return envelope({"audit_logs": logs}, request)
 
 
@@ -1889,11 +1901,18 @@ def export_audit_trail(
     Intended for archival into SIEM/object storage. Non-admins export only
     their own tenant; admins export everything via tenant wildcard.
     """
-    scoped_tenant = None if principal.tenant_id in ("*", "") else principal.tenant_id
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit export is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
     logs = security_manager.export_audit_logs(
         tenant_id=scoped_tenant,
         since=since,
         limit=min(limit, 20000),
+        system_scope=system_scope,
     )
     return envelope({"audit_logs": logs, "exported": len(logs)}, request)
 
@@ -1916,13 +1935,17 @@ def prune_audit_trail(
             raise HTTPException(status_code=400, detail="older_than_days must be a number.")
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
-    scoped_tenant = (
-        None
-        if security_manager.is_system_principal(principal) or principal.tenant_id in ("*", "")
-        else principal.tenant_id
-    )
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit retention is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
     deleted = security_manager.prune_audit_logs(
-        older_than_seconds=max(0.0, days) * 86400, tenant_id=scoped_tenant
+        older_than_seconds=max(0.0, days) * 86400,
+        tenant_id=scoped_tenant,
+        system_scope=system_scope,
     )
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
@@ -1951,12 +1974,11 @@ def rotate_api_key(
     principals manage everything) and inherit only hierarchy-compatible
     metadata.
     """
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
+    system_scope = security_manager.is_system_principal(principal)
+    scoped_org = None if system_scope else principal.organization_id
+    keys = security_manager.list_api_keys(
+        organization_id=scoped_org, system_scope=system_scope
     )
-    keys = security_manager.list_api_keys(organization_id=scoped_org)
     old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
     if not old:
         # 404 both for missing keys and keys outside the caller's boundary.
