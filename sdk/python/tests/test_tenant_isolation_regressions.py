@@ -60,10 +60,12 @@ def test_sqlite_upsert_cannot_reassign_memory_id_to_another_tenant():
 def test_pgvector_offline_cache_mutations_require_matching_tenant():
     store = _offline_pg_store()
     store._fallback_cache["memory-a"] = _memory("memory-a", "tenant-a")
+    store._fallback_cache["successor-a"] = _memory("successor-a", "tenant-a")
+    store._fallback_cache["successor-b"] = _memory("successor-b", "tenant-b")
 
     store.update_access_count("memory-a", 4, tenant_id="tenant-b")
     store.update_confidence("memory-a", 0.1, tenant_id="tenant-b")
-    store.mark_superseded("memory-a", "other-memory", tenant_id="tenant-b")
+    store.mark_superseded("memory-a", "successor-b", tenant_id="tenant-a")
     store.delete_memory("memory-a", tenant_id="tenant-b")
 
     unchanged = store._fallback_cache["memory-a"]
@@ -128,3 +130,24 @@ def test_storage_insert_rejects_empty_or_malformed_tenant_ids(tenant_id):
     pg_store = _offline_pg_store()
     with pytest.raises(ValueError, match="tenant_id must match"):
         pg_store.insert_memory(_memory("bad-tenant", tenant_id))
+
+
+
+def test_sqlite_supersession_cannot_link_across_tenants():
+    store = SQLiteMemoryStore(":memory:")
+    try:
+        store.insert_memory(_memory("old-a", "tenant-a"))
+        store.insert_memory(_memory("new-b", "tenant-b"))
+        store.mark_superseded("old-a", "new-b", tenant_id="tenant-a")
+
+        old = store.get_memory_by_id("old-a", tenant_id="tenant-a")
+        assert old is not None
+        assert old.get("superseded_by") is None
+
+        store.insert_memory(_memory("new-a", "tenant-a"))
+        store.mark_superseded("old-a", "new-a", tenant_id="tenant-a")
+        updated = store.get_memory_by_id("old-a", tenant_id="tenant-a")
+        assert updated is not None
+        assert updated["superseded_by"] == "new-a"
+    finally:
+        store.close()
