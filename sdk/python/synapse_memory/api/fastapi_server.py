@@ -829,6 +829,34 @@ def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
     return keys
 
 
+def _authorize_api_key_target(
+    principal: APIKeyRecord, target: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Ensure the caller could legitimately delegate the target key's authority."""
+    target_record = APIKeyRecord(
+        key_id=str(target.get("key_id") or ""),
+        key_hash="",
+        name=str(target.get("name") or "target"),
+        organization_id=str(target.get("organization_id") or principal.organization_id or "org_default"),
+        project_id=str(target.get("project_id") or principal.project_id or "proj_default"),
+        tenant_id=str(target.get("tenant_id") or principal.tenant_id or "default"),
+        scopes=list(target.get("scopes") or []),
+        role=str(target.get("role") or "developer"),
+        is_active=bool(target.get("is_active", True)),
+        expires_at=target.get("expires_at"),
+        created_at=float(target.get("created_at") or 0.0),
+        last_used_at=target.get("last_used_at"),
+        owner_id=target.get("owner_id"),
+    )
+    return can_create_api_key(
+        principal,
+        target_org=target_record.organization_id,
+        target_workspace=target_record.tenant_id,
+        requested_role=effective_role(target_record),
+        requested_scopes=target_record.scopes,
+    )
+
+
 # --- Telemetry (no auth) ---
 
 @app.get("/liveness", tags=["Telemetry"])
@@ -1862,6 +1890,9 @@ def revoke_api_key(
     if target is None:
         # Never leak whether a key exists outside the caller's boundary.
         return envelope({"status": "NOT_FOUND", "key_id": payload.key_id}, request)
+    allowed, reason = _authorize_api_key_target(principal, target)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
     ok, reason = security_manager.check_hierarchy(
         principal,
         requested_org=target.get("organization_id") or None,
@@ -1988,6 +2019,9 @@ def rotate_api_key(
     if not old:
         # 404 both for missing keys and keys outside the caller's boundary.
         raise HTTPException(status_code=404, detail="Key not found.")
+    allowed, reason = _authorize_api_key_target(principal, old)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
     ok, reason = security_manager.check_hierarchy(
         principal,
         requested_org=old.get("organization_id") or None,
