@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 import uuid
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -221,12 +221,31 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
 
     safe_netloc = parsed.netloc
     pg_env = os.environ.copy()
-    if parsed.password is not None:
-        if "@" not in parsed.netloc:
-            raise ValueError("DATABASE_URL password requires a username")
-        userinfo, hostport = parsed.netloc.rsplit("@", 1)
-        username = userinfo.split(":", 1)[0]
-        safe_netloc = username + "@" + hostport
+    query_items = parse_qsl(parsed.query, keep_blank_values=True)
+    query_passwords = [value for key, value in query_items if key.lower() == "password"]
+    if len(query_passwords) > 1 or (parsed.password is not None and query_passwords):
+        raise ValueError("DATABASE_URL must specify its password in only one location")
+    if any(key.lower() == "sslpassword" for key, _ in query_items):
+        raise ValueError(
+            "Do not place sslpassword in DATABASE_URL; configure TLS key credentials "
+            "through a protected libpq service configuration."
+        )
+    password = unquote(parsed.password) if parsed.password is not None else (
+        query_passwords[0] if query_passwords else None
+    )
+    safe_query = urlencode([
+        (key, value) for key, value in query_items if key.lower() != "password"
+    ])
+
+    if password is not None:
+        if parsed.password is not None:
+            if "@" not in parsed.netloc:
+                raise ValueError("DATABASE_URL password requires a username")
+            userinfo, hostport = parsed.netloc.rsplit("@", 1)
+            username = userinfo.split(":", 1)[0]
+            safe_netloc = username + "@" + hostport
+        if "\n" in password or "\r" in password or "\x00" in password:
+            raise ValueError("DATABASE_URL password contains an unsupported control character")
 
         def escape_pgpass(value):
             return str(value).replace("\\", "\\\\").replace(":", "\\:")
@@ -235,19 +254,21 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
         with open(passfile, "w", encoding="utf-8", newline="\n") as handle:
             # Restrict the file to this drill process; wildcard fields support
             # libpq multi-host URIs without putting the secret in process argv.
-            handle.write("*:*:*:*:" + escape_pgpass(unquote(parsed.password)) + "\n")
+            handle.write("*:*:*:*:" + escape_pgpass(password) + "\n")
         os.chmod(passfile, 0o600)
         pg_env["PGPASSFILE"] = passfile
 
     safe_source_dsn = urlunsplit((
-        parsed.scheme, safe_netloc, parsed.path, parsed.query, "",
+        parsed.scheme, safe_netloc, parsed.path, safe_query, "",
     ))
     target_dsn = urlunsplit((
         parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
-        parsed.query, "",
+        safe_query, "",
     ))
     if urlsplit(safe_source_dsn).password is not None:
         raise AssertionError("password unexpectedly remains in source DSN")
+    if any(key.lower() == "password" for key, _ in parse_qsl(urlsplit(safe_source_dsn).query)):
+        raise AssertionError("password query parameter unexpectedly remains in source DSN")
     return safe_source_dsn, target_dsn, pg_env
 
 
@@ -273,6 +294,11 @@ def postgres_drill(database_url):
     pg_env = os.environ.copy()
     target_created = False
     original_pgpass = os.environ.get("PGPASSFILE")
+    drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+    terminate_sql = (
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+    )
     try:
         source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
             database_url, target_db, tmp
@@ -301,7 +327,6 @@ def postgres_drill(database_url):
 
         print("[postgres] creating disposable target database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
         subprocess.run(
             ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
             check=True, env=pg_env,
@@ -394,10 +419,6 @@ def postgres_drill(database_url):
         )  # nosec B603, B607
         assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
 
-        terminate_sql = (
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
-        )
         subprocess.run(
             ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
             check=True, env=pg_env,
