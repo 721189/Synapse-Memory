@@ -530,6 +530,41 @@ class RunTraceStore:
             run_row = _as_dict(cur, row)
             if int(run_row["schema_version"]) != schema_version:
                 raise RunConflictError("event schema version does not match the run.")
+
+            # Subject-attributed retrieval evidence must still refer to a live
+            # memory owned by that subject at the point the event is committed.
+            # The tenant trace-write lock is already held by _session(), so an
+            # erasure cannot scrub/post-check and then have stale evidence land
+            # behind it. A concurrent hard-delete either wins first (and this
+            # validation rejects the stale event) or waits for this write and
+            # then scrubs the newly committed evidence.
+            if event_type == RunEventType.MEMORY_RETRIEVAL.value:
+                metadata = json.loads(metadata_json)
+                attributed = [
+                    item for item in metadata.get("memory_evidence", [])
+                    if item.get("subject_ref") is not None
+                ]
+                if attributed:
+                    evidence_ids = [item["memory_id"] for item in attributed]
+                    marks = ", ".join(p for _ in evidence_ids)
+                    cur.execute(
+                        f"SELECT id, subject_ref FROM memories "
+                        f"WHERE tenant_id = {p} AND id IN ({marks})",
+                        (tenant, *evidence_ids),
+                    )
+                    live_refs = {
+                        str(self._row_value(memory_row, 0, "id")):
+                        self._row_value(memory_row, 1, "subject_ref")
+                        for memory_row in cur.fetchall()
+                    }
+                    if any(
+                        live_refs.get(item["memory_id"]) != item["subject_ref"]
+                        for item in attributed
+                    ):
+                        raise RunConflictError(
+                            "retrieval evidence references a missing memory or mismatched subject."
+                        )
+
             cur.execute(
                 f"SELECT sequence_number, event_type, timestamp, run_status, tool_fingerprint, tool_name, "
                 f"step_index, tool_call_index, reason, error_type, metadata_json "
