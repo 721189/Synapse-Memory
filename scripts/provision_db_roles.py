@@ -797,35 +797,40 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
 
             # v14 function boundary: all auth SECURITY DEFINER entry points
             # must be migration-owned, fixed-search-path, and runtime-executable.
-            auth_functions = (
-                "public.synapse_auth_context_valid(text)",
-                "public.synapse_auth_lookup_key(text)",
-                "public.synapse_auth_list_keys(text)",
-                "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
-                "public.synapse_auth_touch_key(text,double precision)",
-                "public.synapse_auth_revoke_key(text)",
-                "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
-                "public.synapse_auth_prune_audit_logs(text,double precision)",
-            )
-            for signature in auth_functions:
-                function_row = _fetchone(
-                    cur,
-                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                    "has_function_privilege(%s, p.oid, 'EXECUTE') "
-                    "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
-                    (runtime_role, signature),
+            if set(AUTH_TABLES).issubset(set(existing_auth_tables)):
+                auth_functions = (
+                    "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_lookup_key(text)",
+                    "public.synapse_auth_list_keys(text)",
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+                    "public.synapse_auth_touch_key(text,double precision)",
+                    "public.synapse_auth_revoke_key(text)",
+                    "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
+                    "public.synapse_auth_prune_audit_logs(text,double precision)",
                 )
-                function_config = function_row[2] if function_row else None
-                if (
-                    not function_row or not bool(function_row[0])
-                    or function_row[1] != admin_role
-                    or "search_path=pg_catalog" not in str(function_config)
-                    or not bool(function_row[3])
-                ):
-                    failures.append(
-                        signature + " must be SECURITY DEFINER, owned by migration role "
-                        + admin_role + ", fixed-search-path, and executable by runtime role"
+                for signature in auth_functions:
+                    function_row = _fetchone(
+                        cur,
+                        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                        "has_function_privilege(%s, p.oid, 'EXECUTE') "
+                        "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+                        (runtime_role, signature),
                     )
+                    function_config = function_row[2] if function_row else None
+                    if (
+                        not function_row or not bool(function_row[0])
+                        or function_row[1] != admin_role
+                        or "search_path=pg_catalog" not in str(function_config)
+                        or not bool(function_row[3])
+                    ):
+                        failures.append(
+                            signature + " must be SECURITY DEFINER, owned by migration role "
+                            + admin_role + ", fixed-search-path, and executable by runtime role"
+                        )
+            elif verify_only:
+                failures.append(
+                    "auth tables are missing; apply schema migration v14 before runtime-role verification"
+                )
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
