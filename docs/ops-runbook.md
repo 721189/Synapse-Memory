@@ -100,8 +100,13 @@ Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
 exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
 inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
 Drill before every release:
-`python scripts/backup_restore_drill.py` (SQLite, anywhere) and
-`python scripts/backup_restore_drill.py --postgres` (+ client tools).
+`python scripts/backup_restore_drill.py` (SQLite, anywhere).
+For PostgreSQL, use a sanitized, disposable source database only:
+`python scripts/backup_restore_drill.py --postgres --allow-source-clone`
+(+ PostgreSQL client tools). **This clones the entire source database into
+`synapse_drill_restore` and leaves that target database in place.** The
+explicit opt-in is not a sanitization check; never point it at production or
+data you are not prepared to duplicate.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
 pass). Retention: `clear_memories(tenant_id)` / GDPR delete
 (`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
