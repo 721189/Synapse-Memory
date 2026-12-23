@@ -46,6 +46,19 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
+    def test_uri_password_overrides_inherited_pgpassword_in_child_environment(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with patch.dict(os.environ, {"PGPASSWORD": "unrelated-inherited-secret"}):
+                _source, _target, env = drill._postgres_drill_dsns(
+                    "postgresql://ops:uri%3Asecret@db.example/customer?sslmode=require",
+                    "synapse_drill_restore_abcdef123456",
+                    workdir,
+                )
+            self.assertNotIn("PGPASSWORD", env)
+            self.assertIn("PGPASSFILE", env)
+
     def test_postgres_dsns_preserve_uri_options_and_keep_password_out_of_argv(self):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             source, target, env = drill._postgres_drill_dsns(
