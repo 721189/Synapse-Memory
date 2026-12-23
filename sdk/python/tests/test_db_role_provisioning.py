@@ -196,6 +196,23 @@ class TestProvisioningContract(unittest.TestCase):
             statements,
         )
 
+    def test_database_create_for_private_schema_is_migration_role_only(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            database_name="synapse_test",
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_admin"',
+            statements,
+        )
+        self.assertNotIn(
+            'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_app"',
+            statements,
+        )
+
     def test_migration_role_may_create_objects_but_runtime_may_not(self):
         for label, sql, _p in self.plan:
             if "GRANT CREATE" in sql:
