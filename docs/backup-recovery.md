@@ -1,53 +1,87 @@
-# Backup, Restore, Retention & Key Recovery (Phase 4 / 7.4)
+# Backup, Restore, Retention & Key Recovery
 
-Supported configuration: PostgreSQL + pgvector (prod), SQLite (dev only).
+Supported configuration: PostgreSQL + pgvector (production), SQLite (development and local use).
 
-## 1. What to back up (all three, or restore fails)
-1. **Postgres data** — `pg_dump -Fc` (preferred) or volume snapshot.
-2. **Encryption key** — the exact `SYNAPSE_ENCRYPTION_KEY` (Fernet, urlsafe-base64).
-   Without it, `content` ciphertext is unrecoverable. Reads fail safe (`RuntimeError`).
-3. **Schema ledger** — `schema_migrations` table rides inside the dump; verify
-   `SELECT version FROM schema_migrations;` after restore (expect v6).
+## 1. What must be recoverable
+
+A usable restore requires the database and the exact key material used by that database. Back up these items through protected, access-controlled secret-management procedures:
+
+1. **Database data** — PostgreSQL custom-format dump (pg_dump -Fc) or a supported volume snapshot. SQLite deployments need a consistent database backup, not an ad-hoc copy while writes are active.
+2. **Content encryption key** — the exact SYNAPSE_ENCRYPTION_KEY. Without it, encrypted content cannot be decrypted.
+3. **Subject-reference keyring** — SYNAPSE_SUBJECT_REF_KEYS and SYNAPSE_SUBJECT_REF_CURRENT_VERSION, including every retained historical key version required to find existing rows.
+4. **Stable tombstone key** — SYNAPSE_SUBJECT_TOMBSTONE_KEY. This key must remain stable for the lifetime of erasure blocks. Losing or replacing it without a controlled migration can make tombstones undiscoverable and allow previously erased subjects to be reintroduced.
+5. **Receipt-signing key** — SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY, protected separately from application data. Restore the active private key only to trusted signing services.
+6. **Historical receipt-verification public keys** — retain public keys and key IDs for every signing key whose receipts must remain verifiable. Public keys are not secret, but their provenance and key-ID mapping must be protected against substitution.
+
+Never store database dumps and all corresponding secrets together in a Git repository or a single unprotected location. Maintain tested recovery access without making secrets available to ordinary application operators.
 
 ## 2. Backup procedure
-```bash
-pg_dump -Fc -U synapse_admin -h <host> synapse_cognitive > synapse_$(date +%F).dump
-# Store the dump AND the key in separate secret stores (never together in git).
-```
 
-## 3. Restore drill (clean environment)
-```bash
+Example PostgreSQL dump:
+
+~~~bash
+pg_dump -Fc -U synapse_admin -h <host> synapse_cognitive > synapse_$(date +%F).dump
+~~~
+
+Back up the required secret material using your approved secret manager and backup process. Do not print secret values in CI logs, shell history, issue comments, or support bundles.
+
+## 3. Restore drill
+
+Restore into a clean, isolated target:
+
+~~~bash
 createdb -U synapse_admin synapse_restored
 pg_restore -U synapse_admin -d synapse_restored synapse_YYYY-MM-DD.dump
 export DATABASE_URL=postgresql://synapse_admin:***@host:5432/synapse_restored
-export SYNAPSE_ENCRYPTION_KEY='<restored key>'
-# Engine boots, runs pending migrations, /readiness returns READY,
-# and a spot-check read decrypts correctly.
-```
+# Restore the required secrets from the approved secret manager.
+# Start the engine, apply pending migrations, then verify readiness and reads.
+~~~
 
-## 3b. Automated drill (executable)
-```bash
+After restore, verify the migration ledger:
+
+~~~sql
+SELECT version, name FROM schema_migrations ORDER BY version;
+~~~
+
+The current schema version for this candidate is **10**. Do not hard-code an older expected version into operational checks; compare the restored database against the version required by the exact application build being deployed.
+
+## 3b. Automated drill
+
+~~~bash
 python scripts/backup_restore_drill.py             # SQLite — runs anywhere
 python scripts/backup_restore_drill.py --postgres  # + pg_dump/pg_restore/psql
-```
-Exit code `0` = pass, `1` = a check failed, `2` = nothing runnable in this
-environment (reported, never a silent pass). The drill backs up a live store,
-restores it into a **clean** target, then verifies: row counts (overall and per
-tenant), that content decrypts with the **same** key, that the
-`schema_migrations` ledger is at the current version, and that a **wrong** key
-fails safe (raises) instead of returning garbage. The PostgreSQL path shells out
-to `pg_dump -Fc` / `pg_restore` and re-verifies via `psycopg2`; it SKIPs cleanly
-when the client tools or `DATABASE_URL` are absent.
+~~~
 
-## 4. Retention & deletion
-- `clear_memories(tenant_id)` deletes only that tenant's rows; returns the
-  actual deleted count (verified by `deleted_count` in the API response).
-- GDPR delete (`/api/security/gdpr-delete`) is the same path + audit log.
-- No background hard-delete job ships; retention windows are operator policy.
+Exit code 0 = pass, 1 = a check failed, 2 = nothing runnable in this environment (reported, never a silent pass). The drill backs up a live store, restores it into a clean target, then verifies row counts (overall and per tenant), content decryption with the same key, schema migration state, and wrong-key failure behavior. The PostgreSQL path uses pg_dump -Fc / pg_restore and re-verifies via psycopg2; it skips cleanly when client tools or DATABASE_URL are absent.
 
-## 5. Key rotation (no silent re-encryption)
-1. Deploy new key as `SYNAPSE_ENCRYPTION_KEY_NEXT`.
-2. Run the re-encryption sweep: read each row with old key, write with new key
-   (same pattern as `reembed_all_memories`, batched + committed per batch).
-3. Promote the new key, keep the old for one backup cycle, then destroy.
-4. `content_plain` is re-derived from decrypted plaintext during the sweep.
+**Important:** the generic backup drill does not by itself prove that subject-erasure keys, tombstones, receipt chains, or historical public-key archives have been restored correctly. Add an environment-specific recovery exercise that verifies:
+- a previously erased subject remains blocked from re-ingestion;
+- existing subject references remain discoverable with the restored keyring;
+- a retained receipt verifies with its historical public key;
+- tenant-aware verification succeeds with the expected tenant reference; and
+- receipt-chain continuity is intact for the restored tenant.
+
+Use synthetic tenant and subject IDs in a drill, never production subject identifiers.
+
+## 4. Retention and deletion
+
+- clear_memories(tenant_id) deletes rows for that tenant; it is not a substitute for subject-scoped erasure and does not create a subject tombstone or signed erasure receipt.
+- Subject-scoped erasure covers only the configured memory store and built-in agent-run retrieval evidence described in the [DPDP coverage matrix](DPDP_ERASURE_COVERAGE.md).
+- Backups, snapshots, WAL/PITR archives, replicas, replication slots, application logs, external processors, caches outside the implemented transaction, and model weights are not purged by v0. Apply independent retention and expiry controls.
+- Receipt and tombstone ledgers are append-only in v0 and contain pseudonymous references. Define a reviewed retention policy before production use.
+
+## 5. Key rotation
+
+### Subject-reference keyring
+
+1. Add a new version to SYNAPSE_SUBJECT_REF_KEYS and set SYNAPSE_SUBJECT_REF_CURRENT_VERSION to the new version for new writes.
+2. Keep old key versions available while records derived with them remain.
+3. Do not rotate SYNAPSE_SUBJECT_TOMBSTONE_KEY as part of ordinary subject-reference rotation. It is deliberately stable and independent of the subject-reference keyring.
+
+### Content encryption key
+
+Follow the encryption-key rotation procedure supported by the deployed release. Do not remove the old key until all data and backups requiring it have been migrated or expired under the approved recovery policy. Never assume that changing an environment variable re-encrypts stored data.
+
+### Receipt-signing key
+
+Use a controlled signing-key rotation procedure. Keep the public key and key ID for each retired signing key so historical receipts remain verifiable. Do not discard old public keys merely because a new private signing key is active.
