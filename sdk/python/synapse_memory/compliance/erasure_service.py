@@ -152,27 +152,21 @@ class SubjectErasureService:
         return str(previous) if previous is not None else None
 
     def verify_tombstone_key_continuity(self, tenant_id: str) -> None:
-        """Fail closed if this tenant's stored erasure history uses another stable key."""
+        """Bind a tenant on first attributed use and reject later stable-key changes."""
         conn = cur = None
         try:
             conn, cur = self._open(tenant_id)
             p = self._placeholder()
+            expected = self.keyring.derive_tenant_ref(tenant_id)
             cur.execute(
                 f"SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = {p}",
                 (tenant_id,),
             )
             head = cur.fetchone()
-            if head is not None:
-                stored = self._row_value(head, 0, "tenant_ref")
-                expected = self.keyring.derive_tenant_ref(tenant_id)
-                if (
-                    not isinstance(stored, str)
-                    or not hmac.compare_digest(stored, expected)
-                ):
-                    raise ErasureOperationError("tombstone_key_mismatch")
-            else:
-                # A tombstone or receipt without its tenant-bound chain head is
-                # inconsistent state. Do not assume a new key is safe.
+            if head is None:
+                # A receipt/tombstone without a head indicates legacy or
+                # manually modified history. Never initialize a new binding
+                # over that state, because it could conceal a lost key.
                 cur.execute(
                     f"SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = {p} LIMIT 1",
                     (tenant_id,),
@@ -185,7 +179,36 @@ class SubjectErasureService:
                 has_receipts = cur.fetchone() is not None
                 if has_tombstones or has_receipts:
                     raise ErasureOperationError("tombstone_key_mismatch")
-            conn.rollback()
+                now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+                if self.is_postgres:
+                    cur.execute(
+                        "INSERT INTO erasure_receipt_heads "
+                        "(tenant_id, last_receipt_hash, updated_at, tenant_ref) "
+                        "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
+                        (tenant_id, None, now, expected),
+                    )
+                    cur.execute(
+                        "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = %s FOR UPDATE",
+                        (tenant_id,),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT OR IGNORE INTO erasure_receipt_heads "
+                        "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
+                        (tenant_id, None, now, expected),
+                    )
+                    cur.execute(
+                        "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
+                        (tenant_id,),
+                    )
+                head = cur.fetchone()
+            stored = self._row_value(head, 0, "tenant_ref") if head is not None else None
+            if (
+                not isinstance(stored, str)
+                or not hmac.compare_digest(stored, expected)
+            ):
+                raise ErasureOperationError("tombstone_key_mismatch")
+            conn.commit()
         except ErasureOperationError:
             if conn is not None:
                 try:
