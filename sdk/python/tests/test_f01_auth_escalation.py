@@ -20,7 +20,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.api.fastapi_server import app, security_manager, resolve_tenant
 from synapse_memory.core.auth import (
     APIKeyRecord,
     scope_satisfied,
@@ -193,6 +193,19 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         wildcard = self._record("*")
         self.assertFalse(scope_satisfied(wildcard, "auth:keys:create"))
         self.assertFalse(scope_satisfied(wildcard, "security:audit"))
+
+    def test_wildcard_request_resolves_to_the_selected_tenant(self):
+        wildcard = self._record("*")
+        self.assertEqual(resolve_tenant(wildcard, "tenant_b"), "tenant_b")
+        self.assertEqual(resolve_tenant(wildcard, "tenant_c"), "tenant_c")
+
+    def test_wildcard_request_requires_an_explicit_tenant(self):
+        from fastapi import HTTPException
+
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 400)
 
 
 if __name__ == "__main__":
