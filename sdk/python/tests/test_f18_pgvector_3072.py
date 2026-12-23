@@ -24,6 +24,18 @@ def _store_without_connection(dimension: int) -> PGVectorMemoryStore:
     return store
 
 
+class _FakeIndexCursor:
+    def __init__(self, row):
+        self.row = row
+        self.query = None
+
+    def execute(self, query):
+        self.query = query
+
+    def fetchone(self):
+        return self.row
+
+
 class TestHNSWDimensionContract(unittest.TestCase):
     def test_standard_vector_index_is_used_up_to_2000_dimensions(self) -> None:
         store = _store_without_connection(2000)
@@ -36,6 +48,43 @@ class TestHNSWDimensionContract(unittest.TestCase):
         ddl = store._hnsw_index_sql()
         self.assertIn("(embedding::halfvec(3072)) halfvec_cosine_ops", ddl)
         self.assertIn("(embedding::halfvec(3072)) <=> (%s)::halfvec(3072)", store._vector_distance_sql())
+
+    def test_full_halfvec_expression_index_is_accepted(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "((embedding)::halfvec(3072))",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
+
+    def test_subvector_index_is_rejected_even_with_expected_column_and_opclass(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "subvector(embedding, 1, 1536)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(cursor))
+
+    def test_partial_or_non_hnsw_index_is_rejected(self) -> None:
+        store = _store_without_connection(3072)
+        partial = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, False,
+            "halfvec_cosine_ops", "(embedding)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(partial))
+        wrong_method = _FakeIndexCursor((
+            "ivfflat", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "(embedding)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(wrong_method))
+
+    def test_full_vector_expression_index_is_accepted(self) -> None:
+        store = _store_without_connection(1536)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "vector_cosine_ops", "embedding",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
 
     def test_dimensions_above_halfvec_limit_are_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "1–4000 dimensions"):
