@@ -19,6 +19,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.runtime_config import resolve_apply_db_schema
 from synapse_memory.core.embedder import SynapseEmbedder
 from synapse_memory.core.memory_manager import (
     DEFAULT_MAX_RECORD_LIMIT, MemoryManager, estimate_token_cost_upper_bound,
@@ -138,8 +139,6 @@ ENABLE_DEMO_ROUTES = os.environ.get("ENABLE_DEMO_ROUTES", "false" if IS_PRODUCTI
 # Schema ownership topology. Local development defaults to single-role
 # bootstrap; production PostgreSQL always defaults to migrate-then-run and rejects
 # an explicit in-process schema bootstrap to keep the API away from the admin DSN.
-from synapse_memory.core.runtime_config import resolve_apply_db_schema
-
 APPLY_DB_SCHEMA = resolve_apply_db_schema(
     os.environ.get("SYNAPSE_APPLY_DB_SCHEMA"),
     is_production=IS_PRODUCTION,
