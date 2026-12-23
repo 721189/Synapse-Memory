@@ -227,6 +227,7 @@ class TestProvisioningContract(unittest.TestCase):
                 "subject_erasure_tombstones": ADMIN,
                 "agent_run_events": RUNTIME,
             },
+            function_owners={"advance_erasure_receipt_head": "legacy_migration"},
         )
         sql = [statement[1] for statement in statements]
         self.assertIn(
@@ -249,6 +250,10 @@ class TestProvisioningContract(unittest.TestCase):
             'ALTER TABLE public."subject_erasure_tombstones" OWNER TO "synapse_admin"',
             sql,
         )
+        self.assertIn(
+            'ALTER FUNCTION public."advance_erasure_receipt_head"() OWNER TO "synapse_admin"',
+            sql,
+        )
 
     def test_build_plan_accepts_security_table_owner_inventory(self):
         plan = self.mod.build_plan(
@@ -266,9 +271,10 @@ class TestProvisioningContract(unittest.TestCase):
                 "agent_run_events": RUNTIME,
                 "erasure_receipts": RUNTIME,
             },
+            function_owners={"advance_erasure_receipt_head": "legacy_migration"},
         )
         ownership = [sql for _label, sql, _params in plan if " OWNER TO " in sql]
-        self.assertEqual(len(ownership), 4)
+        self.assertEqual(len(ownership), 5)
         self.assertTrue(all('"synapse_admin"' in sql for sql in ownership))
 
     def test_runtime_membership_revocation_covers_non_admin_roles(self):
@@ -302,6 +308,11 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("has_table_privilege", self.mod.VERIFY_TABLE_PRIVS_SQL)
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
         self.assertIn("pg_has_role", self.mod.VERIFY_MEMBERSHIP_SQL)
+        self.assertIn("pg_proc", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
+        self.assertIn(
+            "advance_erasure_receipt_head",
+            self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL,
+        )
         # 7 privilege slots: 4 required + 3 forbidden.
         self.assertEqual(self.mod.VERIFY_TABLE_PRIVS_SQL.count("%s"), 7)
 
