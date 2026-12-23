@@ -1215,26 +1215,33 @@ class SecurityManager:
         # out of the structured audit table unless a future schema explicitly
         # classifies it as safe to persist.
         persisted_metadata_json = None
-        if action == "SUBJECT_ERASURE" and isinstance(metadata, dict):
-            receipt_hash = metadata.get("receipt_hash")
-            if (
-                isinstance(receipt_hash, str)
-                and len(receipt_hash) == 64
-                and all(character in "0123456789abcdef" for character in receipt_hash)
-            ):
-                persisted_metadata_json = json.dumps(
-                    {"receipt_hash": receipt_hash},
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
+        safe_metadata = metadata
+        if action == "SUBJECT_ERASURE":
+            safe_metadata = None
+            if isinstance(metadata, dict):
+                receipt_hash = metadata.get("receipt_hash")
+                if (
+                    isinstance(receipt_hash, str)
+                    and len(receipt_hash) == 64
+                    and all(character in "0123456789abcdef" for character in receipt_hash)
+                ):
+                    safe_metadata = {"receipt_hash": receipt_hash}
+                    persisted_metadata_json = json.dumps(
+                        safe_metadata,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    )
         try:
             self._log_audit(
                 actor_key_id, tenant_id, route, action, outcome, client_ip,
                 metadata_json=persisted_metadata_json,
             )
-            if metadata:
-                logger.info("audit action=%s actor=%s tenant=%s meta=%s", action, actor_key_id, tenant_id, metadata)
+            if safe_metadata:
+                logger.info(
+                    "audit action=%s actor=%s tenant=%s meta=%s",
+                    action, actor_key_id, tenant_id, safe_metadata,
+                )
         except Exception as e:
             logger.warning(f"Failed to record audit action {action}: {e}")
 
