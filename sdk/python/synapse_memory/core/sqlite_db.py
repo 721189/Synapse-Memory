@@ -355,13 +355,31 @@ class SQLiteMemoryStore:
             cursor = conn.cursor()
             if tenant_id is not None:
                 cursor.execute(
-                    "UPDATE memories SET superseded_by = ? WHERE id = ? AND tenant_id = ?",
-                    (superseded_by, memory_id, tenant_id),
+                    """
+                    UPDATE memories
+                    SET superseded_by = ?
+                    WHERE id = ? AND tenant_id = ?
+                      AND EXISTS (
+                          SELECT 1 FROM memories AS successor
+                          WHERE successor.id = ?
+                            AND successor.tenant_id = memories.tenant_id
+                      )
+                    """,
+                    (superseded_by, memory_id, tenant_id, superseded_by),
                 )
             else:
                 cursor.execute(
-                    "UPDATE memories SET superseded_by = ? WHERE id = ?",
-                    (superseded_by, memory_id),
+                    """
+                    UPDATE memories
+                    SET superseded_by = ?
+                    WHERE id = ?
+                      AND EXISTS (
+                          SELECT 1 FROM memories AS successor
+                          WHERE successor.id = ?
+                            AND successor.tenant_id = memories.tenant_id
+                      )
+                    """,
+                    (superseded_by, memory_id, superseded_by),
                 )
             conn.commit()
 
