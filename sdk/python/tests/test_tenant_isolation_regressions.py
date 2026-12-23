@@ -137,6 +137,46 @@ def test_storage_insert_rejects_empty_or_malformed_tenant_ids(tenant_id):
 
 
 
+def test_storage_insert_lineage_references_require_same_tenant():
+    sqlite_store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        sqlite_store.insert_memory(_memory("lineage-target-a", "tenant-a"))
+        sqlite_store.insert_memory(_memory("lineage-target-b", "tenant-b"))
+
+        for field in ("supersedes", "superseded_by"):
+            foreign_reference = _memory(f"foreign-{field}", "tenant-a")
+            foreign_reference[field] = "lineage-target-b"
+            with pytest.raises(RuntimeError, match="memory_lineage_tenant_violation"):
+                sqlite_store.insert_memory(foreign_reference)
+
+            same_tenant_reference = _memory(f"same-{field}", "tenant-a")
+            same_tenant_reference[field] = "lineage-target-a"
+            sqlite_store.insert_memory(same_tenant_reference)
+
+        self_reference = _memory("self-reference", "tenant-a")
+        self_reference["supersedes"] = "self-reference"
+        with pytest.raises(ValueError, match="cannot reference the memory itself"):
+            sqlite_store.insert_memory(self_reference)
+    finally:
+        sqlite_store.close()
+
+    pg_store = _offline_pg_store()
+    pg_store.insert_memory(_memory("lineage-target-a", "tenant-a"))
+    pg_store.insert_memory(_memory("lineage-target-b", "tenant-b"))
+    for field in ("supersedes", "superseded_by"):
+        foreign_reference = _memory(f"offline-foreign-{field}", "tenant-a")
+        foreign_reference[field] = "lineage-target-b"
+        with pytest.raises(RuntimeError, match="memory_lineage_tenant_violation"):
+            pg_store.insert_memory(foreign_reference)
+
+        same_tenant_reference = _memory(f"offline-same-{field}", "tenant-a")
+        same_tenant_reference[field] = "lineage-target-a"
+        pg_store.insert_memory(same_tenant_reference)
+
+
 def test_sqlite_supersession_cannot_link_across_tenants():
     store = SQLiteMemoryStore(":memory:")
     try:
