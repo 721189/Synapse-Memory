@@ -248,3 +248,94 @@ def test_bulk_ingestion_derives_subject_refs_per_item(monkeypatch):
         "t1:tenant-test:opaque-one",
         "t1:tenant-test:opaque-two",
     ]
+
+
+
+def test_single_memory_delete_discloses_memory_only_scope(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeStore:
+        def __init__(self):
+            self.calls = []
+
+        def delete_memory(self, memory_id, tenant_id):
+            self.calls.append((memory_id, tenant_id))
+
+    class FakeSecurityManager:
+        def __init__(self):
+            self.calls = []
+
+        def log_audit_action(self, **kwargs):
+            self.calls.append(kwargs)
+
+    store = FakeStore()
+    audit = FakeSecurityManager()
+    monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(server, "security_manager", audit)
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+
+    response = server.delete_memory(
+        None, "mem-test", None,
+        SimpleNamespace(key_id="key-test", tenant_id="tenant-test"),
+    )
+    assert response["data"]["status"] == "DELETED"
+    assert response["data"]["scope"] == "memory_row_only"
+    assert response["data"]["subject_erasure_completed"] is False
+    assert response["data"]["trace_evidence_scrubbed"] is False
+    assert response["data"]["signed_receipt_issued"] is False
+    assert store.calls == [("mem-test", "tenant-test")]
+    assert audit.calls[0]["action"] == "MEMORY_ROW_DELETE"
+
+
+def test_tenant_memory_clear_discloses_it_is_not_subject_erasure(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeStore:
+        def clear_memories(self, tenant_id):
+            assert tenant_id == "tenant-test"
+            return 12
+
+    class FakeSecurityManager:
+        def __init__(self):
+            self.calls = []
+
+        def log_audit_action(self, **kwargs):
+            self.calls.append(kwargs)
+
+    audit = FakeSecurityManager()
+    monkeypatch.setattr(server, "store", FakeStore())
+    monkeypatch.setattr(server, "security_manager", audit)
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+
+    response = server.clear_memories(
+        None, {},
+        SimpleNamespace(key_id="key-test", tenant_id="tenant-test"),
+    )
+    assert response["data"]["status"] == "CLEARED"
+    assert response["data"]["deleted_count"] == 12
+    assert response["data"]["scope"] == "tenant_memory_store_only"
+    assert response["data"]["subject_erasure_completed"] is False
+    assert response["data"]["trace_evidence_scrubbed"] is False
+    assert response["data"]["reingestion_blocked"] is False
+    assert response["data"]["signed_receipt_issued"] is False
+    assert audit.calls[0]["status"] == "MEMORY_STORE_ONLY"
+
+
+def test_agent_run_delete_discloses_trace_only_scope(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeTraceStore:
+        def delete_run(self, tenant_id, run_id):
+            assert tenant_id == "tenant-test"
+            return True
+
+    monkeypatch.setattr(server, "run_trace_store", FakeTraceStore())
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    response = server.delete_agent_run(
+        None, "run-test", None,
+        SimpleNamespace(key_id="key-test", tenant_id="tenant-test"),
+    )
+    assert response["data"]["status"] == "DELETED"
+    assert response["data"]["scope"] == "agent_run_trace_only"
+    assert response["data"]["subject_erasure_completed"] is False
+    assert response["data"]["signed_receipt_issued"] is False
