@@ -10,19 +10,20 @@ compliance. Each item maps to the actual control in this repo.
   `resolve_tenant()` (`fastapi_server.py`) before touching the store.
   `DELETE /api/memories/{id}`, `POST /feedback`, `GET /api/memories` all bind
   the resource lookup to the caller's tenant.
-- **DB layer:** PostgreSQL RLS `tenant_isolation_policy` + `FORCE ROW LEVEL
-  SECURITY` filters by `app.current_tenant`; explicit `tenant_id = %s`
-  predicates on top.
+- **DB layer (schema migration v13):** PostgreSQL RLS calls
+  `public.synapse_tenant_context_valid(tenant_id)`; a raw `app.current_tenant`
+  GUC is not trusted. HMAC-SHA256 assertions bind tenant, database, authenticated
+  login, backend PID, and current transaction ID. The key is held in a private
+  schema inaccessible to the DML-only runtime role.
 - **Evidence:** `test_pgvector_integration.py::TestRuntimeRoleIsolation`
   (cross-tenant read/write rejection, raw-SQL isolation), load tests assert
   cross-tenant invisibility on a 400-row 2-tenant matrix.
-- **Residual:** RLS admin path is role-gated. `PGVectorMemoryStore` still sets
-  `app.current_tenant = ''` when admin access is requested, but the policy's
-  admin bypass is now `current_user = '<admin_role>'` instead of a GUC sentinel.
-  Raising `app.current_tenant` (or any `app.*` GUC) can no longer bypass RLS —
-  only a session whose database `current_user` is the configured admin role is
-  exempt. App layer remains authoritative for tenant binding (`resolve_tenant`).
-  Fix applied in v1.3.0.
+- **Previous P1 (caller-controlled tenant GUC):** closed in schema migration v13
+  by a database-owned SECURITY DEFINER verifier using a private HMAC key. The
+  application signs database, session login, backend PID, transaction ID, and
+  tenant ID; raw GUC changes, cross-backend replay, and post-commit replay fail
+  closed. Independent security review and PostgreSQL integration CI are required
+  before declaring this control release-ready.
 
 ## API2 Broken Authentication
 
