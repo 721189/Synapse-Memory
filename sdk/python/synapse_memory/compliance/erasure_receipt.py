@@ -301,8 +301,9 @@ def verify_signed_receipt(
     public_key: Ed25519PublicKey,
     *,
     expected_previous_hash: Optional[str] = None,
+    expected_tenant_ref: Optional[str] = None,
 ) -> str:
-    """Verify schema, payload digest, Ed25519 signature, and optional chain link.
+    """Verify schema, digest, signature, and optional tenant and chain binding.
 
     Returns the verified payload SHA-256 digest (the receipt's chain hash).
     """
@@ -332,7 +333,18 @@ def verify_signed_receipt(
             raise
         raise ReceiptVerificationError("receipt is malformed") from exc
 
-    previous = receipt["payload"]["previous_receipt_hash"]
+    payload = receipt["payload"]
+    if expected_tenant_ref is not None:
+        if not isinstance(expected_tenant_ref, str) or not _TENANT_REF_RE.fullmatch(expected_tenant_ref):
+            raise ReceiptVerificationError("expected tenant reference is invalid")
+        if payload["schema_version"] != 2:
+            raise ReceiptVerificationError(
+                "legacy schema-v1 receipt does not contain a verifiable tenant binding"
+            )
+        if payload["tenant_ref"] != expected_tenant_ref:
+            raise ReceiptVerificationError("receipt tenant reference does not match the expected tenant")
+
+    previous = payload["previous_receipt_hash"]
     if expected_previous_hash is not None and previous != expected_previous_hash:
         raise ReceiptVerificationError("receipt chain link does not match the expected previous hash")
     return digest
