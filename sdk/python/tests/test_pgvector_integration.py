@@ -17,6 +17,7 @@ except ImportError:
     HAS_PSYCOPG2 = False
 
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.run_trace_store import RunTraceStore
 
@@ -1089,6 +1090,174 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_A), 2)
         self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
         self.assertEqual(self.admin.count_memories(), 3)
+
+    def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
+        """Raw SQL cannot enumerate API keys, rewrite auth state, or erase audit rows."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                for sql in (
+                    "SELECT * FROM public.api_keys",
+                    "INSERT INTO public.api_keys "
+                    "(key_id, key_hash, name, organization_id, project_id, tenant_id, scopes, role, created_at) "
+                    "VALUES ('raw_key', repeat('0', 64), 'raw', 'org_raw', 'proj_raw', 'tenant_raw', '[]', 'developer', 1)",
+                    "UPDATE public.api_keys SET is_active = 0",
+                    "DELETE FROM public.api_keys",
+                    "UPDATE public.auth_audit_logs SET outcome = 'rewritten'",
+                    "DELETE FROM public.auth_audit_logs",
+                ):
+                    with self.subTest(sql=sql), self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(sql)
+                    self.assertEqual(caught.exception.pgcode, "42501")
+                    conn.rollback()
+
+                # The audit table is SELECTable only through its signed tenant
+                # policy. Without a signed context, direct SQL sees no rows.
+                cur.execute("SELECT id FROM public.auth_audit_logs")
+                self.assertEqual(cur.fetchall(), [])
+
+                # Caller-controlled GUCs and a forged signature cannot turn a
+                # raw SQL session into an authorized tenant or system reader.
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', '*', true), "
+                    "set_config('app.auth_scope_signature', %s, true)",
+                    ("0" * 64,),
+                )
+                cur.execute("SELECT id FROM public.auth_audit_logs")
+                self.assertEqual(cur.fetchall(), [])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO public.auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome) "
+                        "VALUES (%s, %s, NULL, %s, '/raw', 'READ', 'FORGED')",
+                        ("raw_audit_" + uuid.uuid4().hex, time.time(), self.TENANT_B),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+                conn.rollback()
+        finally:
+            conn.close()
+
+    def test_runtime_auth_manager_uses_exact_hash_lookup_and_signed_org_scope(self):
+        """The real runtime role can auth one known token without table enumeration."""
+        suffix = uuid.uuid4().hex[:12]
+        org_a = "auth_org_a_" + suffix
+        org_b = "auth_org_b_" + suffix
+        route = "/test/auth-isolation/" + suffix
+        admin_auth = SecurityManager(
+            connection_string=self.admin_url, fail_closed=True
+        )
+        runtime_auth = SecurityManager(
+            connection_string=self.app_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        key_ids = []
+        try:
+            token_a, record_a = admin_auth.generate_api_key(
+                name="runtime-auth-a",
+                organization_id=org_a,
+                project_id="auth_project_a",
+                tenant_id=self.TENANT_A,
+                scopes=["memories:read"],
+                role="developer",
+            )
+            token_b, record_b = admin_auth.generate_api_key(
+                name="runtime-auth-b",
+                organization_id=org_b,
+                project_id="auth_project_b",
+                tenant_id=self.TENANT_B,
+                scopes=["memories:read"],
+                role="developer",
+            )
+            key_ids = [record_a.key_id, record_b.key_id]
+
+            allowed_a, authenticated_a, reason_a = runtime_auth.validate_api_key(
+                token_a, requested_tenant_id=self.TENANT_A, route=route
+            )
+            allowed_b, authenticated_b, reason_b = runtime_auth.validate_api_key(
+                token_b, requested_tenant_id=self.TENANT_B, route=route
+            )
+            self.assertTrue(allowed_a, reason_a)
+            self.assertTrue(allowed_b, reason_b)
+            self.assertEqual(authenticated_a.key_id, record_a.key_id)
+            self.assertEqual(authenticated_b.key_id, record_b.key_id)
+
+            # Scoped management queries return only rows from the signed org.
+            listed_a = runtime_auth.list_api_keys(organization_id=org_a)
+            self.assertEqual(
+                {row["key_id"] for row in listed_a},
+                {record_a.key_id},
+            )
+            self.assertFalse(any("key_hash" in row for row in listed_a))
+
+            # A signed scope for org A cannot revoke org B's key, even when its
+            # key identifier is known. The correct org can revoke it.
+            self.assertFalse(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_a)
+            )
+            self.assertTrue(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            )
+            allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
+                token_b, requested_tenant_id=self.TENANT_B, route=route
+            )
+            self.assertFalse(allowed_after_revoke, reason_after_revoke)
+
+            # Audit append/read/export is tenant-scoped; retention through the
+            # SECURITY DEFINER function cannot delete a different tenant's rows.
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=record_a.key_id,
+                tenant_id=self.TENANT_A,
+                action="AUTH_ISOLATION_TEST_A",
+                resource="tests",
+                route=route,
+                force_flush=True,
+            ))
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=record_b.key_id,
+                tenant_id=self.TENANT_B,
+                action="AUTH_ISOLATION_TEST_B",
+                resource="tests",
+                route=route,
+                force_flush=True,
+            ))
+            logs_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
+            logs_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
+            self.assertTrue(any(row["route"] == route for row in logs_a))
+            self.assertTrue(any(row["route"] == route for row in logs_b))
+            exported = runtime_auth.export_audit_logs(tenant_id=self.TENANT_A, limit=1000)
+            self.assertTrue(exported)
+            self.assertTrue(all(row["tenant_id"] == self.TENANT_A for row in exported))
+
+            deleted_a = runtime_auth.prune_audit_logs(
+                older_than_seconds=0, tenant_id=self.TENANT_A
+            )
+            self.assertGreaterEqual(deleted_a, 1)
+            remaining_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
+            remaining_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
+            self.assertFalse(any(row["route"] == route for row in remaining_a))
+            self.assertTrue(any(row["route"] == route for row in remaining_b))
+        finally:
+            try:
+                runtime_auth.close()
+            except Exception:
+                pass
+            cleanup = psycopg2.connect(self.admin_url)
+            try:
+                with cleanup.cursor() as cur:
+                    cur.execute(
+                        "DELETE FROM public.auth_audit_logs WHERE route = %s",
+                        (route,),
+                    )
+                    if key_ids:
+                        cur.execute(
+                            "DELETE FROM public.api_keys WHERE key_id = ANY(%s)",
+                            (key_ids,),
+                        )
+                cleanup.commit()
+            finally:
+                cleanup.close()
+            admin_auth.close()
 
     def test_runtime_start_refuses_to_run_without_provisioned_schema(self):
         """apply_schema=False with a missing schema must fail closed rather than
