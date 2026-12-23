@@ -92,9 +92,13 @@ _ASSIGNABLE_ROLES = frozenset({
 _KNOWN_SCOPES = frozenset({
     "admin",
     "security:audit",
+    "auth:keys:list",
     "auth:keys:create",
     "auth:keys:rotate",
     "auth:keys:revoke",
+    "security:audit:read",
+    "security:audit:export",
+    "security:audit:prune",
     "memories:read",
     "memories:write",
     "memories:delete",
@@ -224,6 +228,11 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
         return True
     scopes = set(principal.scopes or ())
     if required_scope in scopes:
+        return True
+    # Preserve platform-admin key-management compatibility explicitly. This
+    # does not grant audit access; audit operations always require a dedicated
+    # security:audit:* scope and the route separately enforces system identity.
+    if is_platform_admin(principal) and required_scope.startswith("auth:keys:"):
         return True
     # Legacy admin is a memory-domain superuser, but trust elevation remains
     # an explicit capability: callers cannot self-promote evidence to medium,
