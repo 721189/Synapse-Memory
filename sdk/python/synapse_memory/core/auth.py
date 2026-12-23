@@ -719,21 +719,30 @@ class SecurityManager:
             return sql.replace("?", "%s")
         return sql
 
-    def _set_auth_context(self, cur: Any, scope_id: Optional[str]) -> None:
+    def _set_auth_context(
+        self, cur: Any, scope_id: Optional[str], *, system_scope: bool = False
+    ) -> None:
         """Set a transaction-bound signed organization/tenant scope for auth RLS.
 
-        The GUCs are caller-writable, but the database policy accepts them only
-        when the HMAC binds the scope to this database, authenticated login,
-        backend PID and current transaction. A wildcard is still signed and is
-        reserved for explicitly authorized system-level service operations.
+        A wildcard is never inferred from a missing filter or accepted as a
+        caller-supplied identifier. It requires the explicit system_scope path.
         """
         if not self._is_postgres:
             return
-        scope = "*" if scope_id is None else scope_id
-        if not isinstance(scope, str) or not (
-            scope == "*" or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", scope)
-        ):
-            raise ValueError("auth scope must be '*' or a valid organization/tenant identifier")
+        if scope_id is None:
+            if not system_scope:
+                raise PermissionError(
+                    "unscoped PostgreSQL auth-table access requires explicit system_scope=True"
+                )
+            scope = "*"
+        else:
+            if system_scope:
+                raise ValueError("system_scope cannot be combined with a tenant/org filter")
+            scope = scope_id
+            if scope == "*" or not isinstance(scope, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,128}", scope
+            ):
+                raise ValueError("auth scope must be a concrete organization/tenant identifier")
         raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
         if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
             raise RuntimeError(
@@ -1301,9 +1310,18 @@ class SecurityManager:
         deployment; every hierarchy-gated admin endpoint bypasses the org → 
         project → tenant legs for them.
         """
-        return record.key_id == "key_env_master" or record.organization_id == "org_system"
+        return (
+            record.key_id == "key_env_master"
+            or record.organization_id == "org_system"
+            or (
+                record.organization_id == "org_root"
+                and record.project_id == "proj_root"
+            )
+        )
 
-    def list_api_keys(self, organization_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_api_keys(
+        self, organization_id: Optional[str] = None, *, system_scope: bool = False
+    ) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1312,7 +1330,7 @@ class SecurityManager:
                 cur = conn.cursor()
 
             if self._is_postgres:
-                self._set_auth_context(cur, organization_id)
+                self._set_auth_context(cur, organization_id, system_scope=system_scope)
                 cur.execute(
                     "SELECT * FROM public.synapse_auth_list_keys(%s)",
                     (organization_id,),
@@ -1503,7 +1521,10 @@ class SecurityManager:
             logger.warning("Failed to record audit action %s: %s", action, e)
             return False
 
-    def get_audit_logs(self, limit: int = 100, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_audit_logs(
+        self, limit: int = 100, tenant_id: Optional[str] = None, *,
+        system_scope: bool = False,
+    ) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1512,7 +1533,7 @@ class SecurityManager:
                 cur = conn.cursor()
 
             if self._is_postgres:
-                self._set_auth_context(cur, tenant_id)
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
                 if tenant_id:
                     cur.execute(
                         "SELECT * FROM auth_audit_logs WHERE tenant_id = %s "
@@ -1541,6 +1562,8 @@ class SecurityManager:
         tenant_id: Optional[str] = None,
         since: Optional[float] = None,
         limit: int = 10000,
+        *,
+        system_scope: bool = False,
     ) -> List[Dict[str, Any]]:
         """Compliance export of auth audit records for retention/archival.
 
@@ -1565,7 +1588,7 @@ class SecurityManager:
                 params.append(since)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             if self._is_postgres:
-                self._set_auth_context(cur, tenant_id)
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
             sql = self._format_sql(
                 f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?"
             )
@@ -1576,7 +1599,8 @@ class SecurityManager:
             self._return_connection(conn)
 
     def prune_audit_logs(
-        self, older_than_seconds: float = 90 * 86400, tenant_id: Optional[str] = None
+        self, older_than_seconds: float = 90 * 86400, tenant_id: Optional[str] = None,
+        *, system_scope: bool = False,
     ) -> int:
         """Delete audit records older than the retention window.
 
@@ -1591,7 +1615,7 @@ class SecurityManager:
         try:
             cur = conn.cursor()
             if self._is_postgres:
-                self._set_auth_context(cur, tenant_id)
+                self._set_auth_context(cur, tenant_id, system_scope=system_scope)
                 cur.execute(
                     "SELECT public.synapse_auth_prune_audit_logs(%s, %s)",
                     (tenant_id, cutoff),
