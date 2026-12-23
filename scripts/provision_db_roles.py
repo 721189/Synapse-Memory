@@ -57,20 +57,18 @@ RUNTIME_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE")
 # Privileges the runtime role must NOT hold (they escape tenant row policies).
 FORBIDDEN_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
-# Auth tables owned by the migration role. API-key state is readable,
-# insertable and updateable; audit rows are readable/appendable and can be
-# deleted only through the explicitly authorized retention operation.
+# Auth tables are migration-owned. The runtime role never receives
+# direct API-key table access; narrowly scoped SECURITY DEFINER functions expose
+# exact-hash lookup and signed organization-bound lifecycle operations. Audit
+# reads/appends are tenant-RLS protected; retention runs through a function.
 AUTH_TABLE_PRIVILEGES = {
-    # API-key rows need UPDATE for last_used_at and INSERT for key creation.
     "api_keys": {
-        "required": ("SELECT", "INSERT", "UPDATE"),
-        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+        "required": (),
+        "forbidden": ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
-    # Audit rows need DELETE only for the explicit, admin-scoped retention API;
-    # ordinary runtime code must never be able to rewrite historical events.
     "auth_audit_logs": {
-        "required": ("SELECT", "INSERT", "DELETE"),
-        "forbidden": ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+        "required": ("SELECT", "INSERT"),
+        "forbidden": ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
 }
 RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
@@ -246,16 +244,22 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
             raise ValueError("no explicit runtime privilege policy for auth/state table " + table)
         required = table_policy["required"]
         forbidden = table_policy["forbidden"]
-        stmts += [
-            (f"runtime: strip every existing privilege on {table}",
-             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant scoped privileges on {table}",
-             "GRANT " + ", ".join(required)
-             + f" ON TABLE public.{table} TO " + rt, ()),
-            (f"runtime: revoke forbidden privileges on {table}",
-             "REVOKE " + ", ".join(forbidden)
-             + f" ON TABLE public.{table} FROM " + rt, ()),
-        ]
+        stmts.append((
+            f"runtime: strip every existing privilege on {table}",
+            f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, (),
+        ))
+        if required:
+            stmts.append((
+                f"runtime: grant scoped privileges on {table}",
+                "GRANT " + ", ".join(required)
+                + f" ON TABLE public.{table} TO " + rt, (),
+            ))
+        if forbidden:
+            stmts.append((
+                f"runtime: revoke forbidden privileges on {table}",
+                "REVOKE " + ", ".join(forbidden)
+                + f" ON TABLE public.{table} FROM " + rt, (),
+            ))
     # Trace tables are created by schema migration v6, after first provisioning.
     # Grant existing tables explicitly when this script is re-run post-migration;
     # default privileges alone do not change permissions on tables already created.
@@ -789,6 +793,38 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     failures.append(
                         "public." + table + " owner is " + str(auth_owner)
                         + ", expected migration role " + admin_role
+                    )
+
+            # v14 function boundary: all auth SECURITY DEFINER entry points
+            # must be migration-owned, fixed-search-path, and runtime-executable.
+            auth_functions = (
+                "public.synapse_auth_context_valid(text)",
+                "public.synapse_auth_lookup_key(text)",
+                "public.synapse_auth_list_keys(text)",
+                "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+                "public.synapse_auth_touch_key(text,double precision)",
+                "public.synapse_auth_revoke_key(text)",
+                "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
+                "public.synapse_auth_prune_audit_logs(text,double precision)",
+            )
+            for signature in auth_functions:
+                function_row = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "has_function_privilege(%s, p.oid, 'EXECUTE') "
+                    "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+                    (runtime_role, signature),
+                )
+                function_config = function_row[2] if function_row else None
+                if (
+                    not function_row or not bool(function_row[0])
+                    or function_row[1] != admin_role
+                    or "search_path=pg_catalog" not in str(function_config)
+                    or not bool(function_row[3])
+                ):
+                    failures.append(
+                        signature + " must be SECURITY DEFINER, owned by migration role "
+                        + admin_role + ", fixed-search-path, and executable by runtime role"
                     )
             trace_table_privs = {}
             for table in existing_trace_tables:
