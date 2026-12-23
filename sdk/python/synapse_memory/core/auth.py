@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -825,14 +826,7 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            sql = self._format_sql("""
-                INSERT INTO api_keys (
-                    key_id, key_hash, name, organization_id, project_id,
-                    tenant_id, scopes, role, is_active, expires_at,
-                    created_at, last_used_at, owner_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """)
-            cur.execute(sql, (
+            values = (
                 record.key_id,
                 record.key_hash,
                 record.name,
@@ -841,12 +835,37 @@ class SecurityManager:
                 record.tenant_id,
                 json.dumps(record.scopes),
                 record.role,
-                1 if record.is_active else 0,
                 record.expires_at,
                 record.created_at,
-                record.last_used_at,
                 record.owner_id,
-            ))
+            )
+            if self._is_postgres:
+                self._set_auth_context(cur, record.organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    values,
+                )
+                result = cur.fetchone()
+                created = result[0] if result else False
+                if not created:
+                    raise PermissionError(
+                        "database rejected API-key creation outside the signed organization scope"
+                    )
+            else:
+                sql = """
+                    INSERT INTO api_keys (
+                        key_id, key_hash, name, organization_id, project_id,
+                        tenant_id, scopes, role, is_active, expires_at,
+                        created_at, last_used_at, owner_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+                cur.execute(self._format_sql(sql), (
+                    record.key_id, record.key_hash, record.name,
+                    record.organization_id, record.project_id, record.tenant_id,
+                    json.dumps(record.scopes), record.role, 1,
+                    record.expires_at, record.created_at, None, record.owner_id,
+                ))
             conn.commit()
         finally:
             self._return_connection(conn)
@@ -900,8 +919,15 @@ class SecurityManager:
             conn = self._get_connection()
             try:
                 cur = conn.cursor()
-                sql = self._format_sql("SELECT is_active, expires_at FROM api_keys WHERE key_hash = ?")
-                cur.execute(sql, (self.hash_secret(env_token),))
+                if self._is_postgres:
+                    cur.execute(
+                        "SELECT is_active, expires_at "
+                        "FROM public.synapse_auth_lookup_key(%s)",
+                        (self.hash_secret(env_token),),
+                    )
+                else:
+                    sql = self._format_sql("SELECT is_active, expires_at FROM api_keys WHERE key_hash = ?")
+                    cur.execute(sql, (self.hash_secret(env_token),))
                 row = cur.fetchone()
                 if not row:
                     return None
@@ -1014,8 +1040,14 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            sql = self._format_sql("SELECT * FROM api_keys WHERE key_hash = ?")
-            cur.execute(sql, (token_hash,))
+            if self._is_postgres:
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_lookup_key(%s)",
+                    (token_hash,),
+                )
+            else:
+                sql = self._format_sql("SELECT * FROM api_keys WHERE key_hash = ?")
+                cur.execute(sql, (token_hash,))
             row = cur.fetchone()
             if not row:
                 # Invalid key: count the failure for IP rate limiting and cap
@@ -1032,7 +1064,9 @@ class SecurityManager:
             scopes = json.loads(data["scopes"]) if isinstance(data["scopes"], str) else data["scopes"]
             record = APIKeyRecord(
                 key_id=data["key_id"],
-                key_hash=data["key_hash"],
+                # The narrow PostgreSQL lookup intentionally never returns the
+                # stored digest. Reuse the digest computed from the presented token.
+                key_hash=token_hash,
                 name=data["name"],
                 organization_id=data["organization_id"],
                 project_id=data["project_id"],
@@ -1074,12 +1108,31 @@ class SecurityManager:
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
 
-            # Cache the validated record briefly; persist last_used_at once on
-            # this (cache-miss) load. Cache hits skip both the DB and this write.
-            self._cache_key(token_hash, now, record)
-            upd_sql = self._format_sql("UPDATE api_keys SET last_used_at = ? WHERE key_id = ?")
-            cur.execute(upd_sql, (now, record.key_id))
+            # Touch through the scoped database function on PostgreSQL. A key
+            # revoked/expired between lookup and touch must not pass this auth attempt.
+            if self._is_postgres:
+                self._set_auth_context(cur, record.organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_touch_key(%s, %s)",
+                    (token_hash, now),
+                )
+                touch_row = cur.fetchone()
+                touched = bool(touch_row[0]) if touch_row else False
+            else:
+                upd_sql = self._format_sql(
+                    "UPDATE api_keys SET last_used_at = ? WHERE key_id = ? AND is_active = 1"
+                )
+                cur.execute(upd_sql, (now, record.key_id))
+                touched = cur.rowcount > 0
+            if not touched:
+                self._evict_cached_key(record.key_id)
+                self._log_audit(
+                    record.key_id, record.tenant_id, route, action,
+                    "DENIED_REVOKED", client_ip,
+                )
+                return False, record, "API token is no longer active"
             conn.commit()
+            self._cache_key(token_hash, now, record)
 
             self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, record, "Authenticated"
@@ -1183,17 +1236,28 @@ class SecurityManager:
             self._ip_audited_failures[client_ip] += 1
             return True
 
-    def revoke_api_key(self, key_id: str) -> bool:
+    def revoke_api_key(
+        self, key_id: str, organization_id: Optional[str] = None
+    ) -> bool:
+        """Revoke a key only inside the signed organization scope (PostgreSQL)."""
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            sql = self._format_sql("UPDATE api_keys SET is_active = 0 WHERE key_id = ?")
-            cur.execute(sql, (key_id,))
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)", (key_id,)
+                )
+                row = cur.fetchone()
+                revoked = bool(row[0]) if row else False
+            else:
+                sql = self._format_sql(
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ?"
+                )
+                cur.execute(sql, (key_id,))
+                revoked = cur.rowcount > 0
             conn.commit()
-            revoked = cur.rowcount > 0
             if revoked:
-                # Evict from the in-memory key cache so a revoked key is denied
-                # immediately instead of living out its cache TTL.
                 self._evict_cached_key(key_id)
             return revoked
         finally:
@@ -1230,7 +1294,7 @@ class SecurityManager:
         """Platform-internal principals (env master key / org_system) are operators.
 
         They predate per-org key bindings and exist to administer the whole
-        deployment; every hierarchy-gated admin endpoint bypasses the org →
+        deployment; every hierarchy-gated admin endpoint bypasses the org → 
         project → tenant legs for them.
         """
         return record.key_id == "key_env_master" or record.organization_id == "org_system"
@@ -1243,16 +1307,29 @@ class SecurityManager:
             else:
                 cur = conn.cursor()
 
-            if organization_id:
-                sql = self._format_sql("SELECT * FROM api_keys WHERE organization_id = ? ORDER BY created_at DESC")
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id)
+                cur.execute(
+                    "SELECT * FROM public.synapse_auth_list_keys(%s)",
+                    (organization_id,),
+                )
+            elif organization_id:
+                sql = self._format_sql(
+                    "SELECT * FROM api_keys WHERE organization_id = ? ORDER BY created_at DESC"
+                )
                 cur.execute(sql, (organization_id,))
             else:
                 cur.execute("SELECT * FROM api_keys ORDER BY created_at DESC")
             rows = cur.fetchall()
             results = []
             for r in rows:
-                d = dict(r)
-                d.pop("key_hash", None)  # Never expose hash
+                d = dict(r) if not isinstance(r, (tuple, list)) else {
+                    "key_id": r[0], "name": r[1], "organization_id": r[2],
+                    "project_id": r[3], "tenant_id": r[4], "scopes": r[5],
+                    "role": r[6], "is_active": r[7], "expires_at": r[8],
+                    "created_at": r[9], "last_used_at": r[10], "owner_id": r[11],
+                }
+                d.pop("key_hash", None)
                 d["scopes"] = json.loads(d["scopes"]) if isinstance(d["scopes"], str) else d["scopes"]
                 results.append(d)
             return results
