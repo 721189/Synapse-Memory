@@ -253,6 +253,20 @@ def postgres_drill(database_url):
 
         print("[postgres] restoring source snapshot into isolated target")
         subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
+        restored_count_result = subprocess.run(
+            [
+                "psql", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",
+                "-c", "SELECT count(*) FROM public.memories",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        restored_rows_from_psql = int(restored_count_result.stdout.strip())
+        assert restored_rows_from_psql == source_rows, (
+            "source/restore row count mismatch: "
+            + str(source_rows) + " -> " + str(restored_rows_from_psql)
+        )
 
         try:
             import psycopg2  # type: ignore
@@ -274,12 +288,7 @@ def postgres_drill(database_url):
                 if not vector_type.startswith("vector(") or not vector_type.endswith(")"):
                     raise AssertionError("unexpected restored embedding type: " + str(vector_type))
                 vector_dimension = int(vector_type[7:-1])
-                cur.execute("SELECT count(*) FROM public.memories")
-                restored_rows = int(cur.fetchone()[0])
-                assert restored_rows == source_rows, (
-                    "source/restore row count mismatch: "
-                    + str(source_rows) + " -> " + str(restored_rows)
-                )
+                restored_rows = restored_rows_from_psql
                 cur.execute("SELECT max(version) FROM schema_migrations")
                 ver = cur.fetchone()[0]
                 assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
