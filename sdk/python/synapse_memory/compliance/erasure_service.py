@@ -155,12 +155,19 @@ class SubjectErasureService:
                 payload["completed_at"],
             ),
         )
+        # Migration v11 advances the chain head from an owner-controlled
+        # AFTER INSERT trigger. The runtime role therefore needs no UPDATE
+        # privilege on erasure_receipt_heads.
         cur.execute(
-            f"UPDATE erasure_receipt_heads SET last_receipt_hash = {p}, updated_at = {p} "
-            f"WHERE tenant_id = {p}",
-            (receipt["payload_sha256"], payload["completed_at"], tenant_id),
+            f"SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = {p}",
+            (tenant_id,),
         )
-        if cur.rowcount != 1:
+        head_row = cur.fetchone()
+        head_hash = (
+            self._row_value(head_row, 0, "last_receipt_hash")
+            if head_row is not None else None
+        )
+        if head_hash != receipt["payload_sha256"]:
             raise ErasureOperationError("receipt_persistence_failed")
         return receipt
 
