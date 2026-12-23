@@ -1647,7 +1647,7 @@ def run_migrations(
         SET search_path = pg_catalog
         AS $synapse_auth_unattributed$
         BEGIN
-            IF p_outcome NOT IN ('DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN')
+            IF p_outcome IS NULL OR p_outcome NOT IN ('DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN')
                OR p_id IS NULL OR length(p_id) > 128
                OR p_route IS NULL OR length(p_route) > 256
                OR p_action IS NULL OR length(p_action) > 64
@@ -1679,7 +1679,10 @@ def run_migrations(
         BEGIN
             DELETE FROM public.auth_audit_logs AS a
              WHERE a.timestamp < p_before
-               AND public.synapse_auth_context_valid(a.tenant_id)
+               AND (
+                   (a.tenant_id IS NULL AND public.synapse_auth_context_valid('*'))
+                   OR public.synapse_auth_context_valid(a.tenant_id)
+               )
                AND (p_tenant_id IS NULL OR p_tenant_id = '*' OR a.tenant_id = p_tenant_id);
             GET DIAGNOSTICS v_deleted = ROW_COUNT;
             RETURN v_deleted;
@@ -1706,9 +1709,17 @@ def run_migrations(
     cur.execute("""
         CREATE POLICY auth_audit_logs_tenant_policy ON public.auth_audit_logs
         FOR ALL
-        USING (public.synapse_auth_context_valid(tenant_id))
-        WITH CHECK (public.synapse_auth_context_valid(tenant_id))
+        USING (
+            (tenant_id IS NULL AND public.synapse_auth_context_valid('*'))
+            OR public.synapse_auth_context_valid(tenant_id)
+        )
+        WITH CHECK (tenant_id IS NOT NULL AND public.synapse_auth_context_valid(tenant_id))
     """)
+
+    # Explicitly retain ownership with the migration role: SECURITY DEFINER
+    # functions must operate past RLS only as this non-runtime owner.
+    cur.execute("ALTER TABLE public.api_keys OWNER TO " + role_ident)
+    cur.execute("ALTER TABLE public.auth_audit_logs OWNER TO " + role_ident)
 
     function_specs = (
         ("synapse_auth_context_valid", "text"),
