@@ -1212,7 +1212,14 @@ class PGVectorMemoryStore:
         but DB errors still flow through _handle_db_error for observability.
         """
         cached = self._fallback_cache.get(memory_id)
-        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+        successor = self._fallback_cache.get(superseded_by)
+        if (
+            cached is not None
+            and successor is not None
+            and superseded_by != memory_id
+            and successor.get("tenant_id") == cached.get("tenant_id")
+            and self._fallback_tenant_matches(cached, tenant_id)
+        ):
             cached["superseded_by"] = superseded_by
 
         if not self._connected or not HAS_PSYCOPG2:
@@ -1224,13 +1231,31 @@ class PGVectorMemoryStore:
                 self._set_tenant_context(cur, tenant_id)
                 if tenant_id is not None and tenant_id != "*":
                     cur.execute(
-                        "UPDATE memories SET superseded_by = %s WHERE id = %s AND tenant_id = %s;",
-                        (superseded_by, memory_id, tenant_id),
+                        """
+                        UPDATE memories AS original
+                        SET superseded_by = %s
+                        WHERE original.id = %s AND original.tenant_id = %s
+                          AND EXISTS (
+                              SELECT 1 FROM memories AS successor
+                              WHERE successor.id = %s
+                                AND successor.tenant_id = original.tenant_id
+                          );
+                        """,
+                        (superseded_by, memory_id, tenant_id, superseded_by),
                     )
                 else:
                     cur.execute(
-                        "UPDATE memories SET superseded_by = %s WHERE id = %s;",
-                        (superseded_by, memory_id),
+                        """
+                        UPDATE memories AS original
+                        SET superseded_by = %s
+                        WHERE original.id = %s
+                          AND EXISTS (
+                              SELECT 1 FROM memories AS successor
+                              WHERE successor.id = %s
+                                AND successor.tenant_id = original.tenant_id
+                          );
+                        """,
+                        (superseded_by, memory_id, superseded_by),
                     )
                 conn.commit()
         except Exception as e:
