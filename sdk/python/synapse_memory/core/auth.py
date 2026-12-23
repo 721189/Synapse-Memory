@@ -1095,10 +1095,10 @@ class SecurityManager:
         if expected_env_key and allow_env_master and hmac.compare_digest(token.encode("utf-8"), expected_env_key.encode("utf-8")):
             revoked_or_expired = self._env_master_revoked_or_expired(expected_env_key)
             if revoked_or_expired is not None:
-                self._log_audit("key_env_master", requested_tenant_id, route, action, revoked_or_expired, client_ip)
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, revoked_or_expired, client_ip)
                 return False, None, "Environment master key is revoked or expired"
             if required_scope and required_scope not in ("admin", "memories:read", "memories:write", "memories:delete", "security:audit"):
-                self._log_audit("key_env_master", requested_tenant_id, route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
                 return False, None, f"Insufficient scopes. Required: {required_scope}"
             admin_record = APIKeyRecord(
                 key_id="key_env_master",
@@ -1129,12 +1129,12 @@ class SecurityManager:
             record = cached
             if record.expires_at and now > record.expires_at:
                 self._evict_cached_key(record.key_id)
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_EXPIRED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip)
                 return False, record, "API token has expired"
             if required_scope:
                 if not scope_satisfied(record, required_scope):
                     self._log_audit(
-                        record.key_id, requested_tenant_id, route, action,
+                        record.key_id, requested_tenant_id or record.tenant_id, route, action,
                         f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip
                     )
                     return False, record, f"Insufficient scopes. Required: {required_scope}"
@@ -1196,12 +1196,12 @@ class SecurityManager:
 
             # Check revocation
             if not record.is_active:
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_REVOKED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_REVOKED", client_ip)
                 return False, record, "API token has been revoked"
 
             # Check expiration
             if record.expires_at and now > record.expires_at:
-                self._log_audit(record.key_id, requested_tenant_id, route, action, "DENIED_EXPIRED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip)
                 return False, record, "API token has expired"
 
             # Check RBAC scopes
