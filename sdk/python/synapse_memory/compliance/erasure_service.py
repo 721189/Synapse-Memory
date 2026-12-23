@@ -488,6 +488,13 @@ class SubjectErasureService:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
             if self.is_postgres:
+                # Exclude every subject-attributed memory writer for this tenant
+                # while inventorying key versions. A per-subject lock alone is
+                # insufficient because the inventory scan is tenant-wide.
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"synapse-memory:subject-inventory:{tenant_id}",),
+                )
                 # Stable tombstone lock shared with every subject-attributed insert.
                 lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
                 cur.execute(
