@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, master, develop, 'production-*']
   pull_request:
-    branches: [main, master]
+    # Include the DPDP feature branch so stacked assurance PRs receive the same CI gates.
+    branches: [main, master, 'feat/dpdp-erasure-receipt']
   schedule:
     # Expensive retrieval and deployment validation runs once daily, not on every commit.
     - cron: '0 2 * * *'
