@@ -224,6 +224,12 @@ def _libpq_uri_query_items(query):
     return items
 
 
+def _postgres_drill_uri(scheme, netloc, path, query):
+    """Build a PostgreSQL URI without collapsing an empty authority."""
+    uri = f"{scheme}://{netloc}{path}"
+    return uri + ("?" + query if query else "")
+
+
 def _postgres_drill_dsns(database_url, target_db, workdir):
     """Parse a PostgreSQL URI, preserve libpq options, and keep credentials out of argv."""
     parsed = urlsplit(database_url)
@@ -301,13 +307,13 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
         os.chmod(passfile, 0o600)
         pg_env["PGPASSFILE"] = passfile
 
-    safe_source_dsn = urlunsplit((
-        parsed.scheme, safe_netloc, parsed.path, safe_source_query, "",
-    ))
-    target_dsn = urlunsplit((
+    safe_source_dsn = _postgres_drill_uri(
+        parsed.scheme, safe_netloc, parsed.path, safe_source_query,
+    )
+    target_dsn = _postgres_drill_uri(
         parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
-        safe_target_query, "",
-    ))
+        safe_target_query,
+    )
     if urlsplit(safe_source_dsn).password is not None:
         raise AssertionError("password unexpectedly remains in source DSN")
     if any(
