@@ -44,3 +44,43 @@ def test_client_rejects_invalid_subject_identifier():
             client.create_memory("synthetic memory", subject_id="x" * 1025)
     finally:
         client.close()
+
+
+
+def test_client_requires_https_for_non_loopback_endpoints():
+    with pytest.raises(ValueError, match="HTTPS"):
+        SynapseClient(base_url="http://synapse.example.com")
+    client = SynapseClient(base_url="http://127.0.0.1:8008")
+    client.close()
+
+
+def test_client_refuses_redirects_without_forwarding_api_credentials():
+    from synapse_memory.client import SynapseError
+
+    class RedirectResponse:
+        status_code = 302
+        ok = True
+        text = ""
+        headers = {"Location": "https://attacker.example/collect"}
+
+    class RedirectSession:
+        def __init__(self):
+            self.kwargs = None
+
+        def request(self, *args, **kwargs):
+            self.kwargs = kwargs
+            return RedirectResponse()
+
+    client = SynapseClient(
+        base_url="https://synapse.example.com",
+        api_key="secret-test-key",
+    )
+    session = RedirectSession()
+    client._session = session
+    try:
+        with pytest.raises(SynapseError, match="Redirect refused"):
+            client._request("GET", "/health")
+        assert session.kwargs["allow_redirects"] is False
+        assert session.kwargs["headers"]["X-Synapse-API-Key"] == "secret-test-key"
+    finally:
+        client.close()
