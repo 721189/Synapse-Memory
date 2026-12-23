@@ -194,6 +194,29 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     workdir,
                 )
 
+    def test_postgres_clone_acl_revokes_public_connect_and_grants_drill_role(self):
+        sql = drill._postgres_clone_access_sql(
+            "synapse_drill_restore_abcdef123456",
+            '"drill operator"',
+        )
+        self.assertIn(
+            'REVOKE CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" FROM PUBLIC',
+            sql,
+        )
+        self.assertIn(
+            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "drill operator"',
+            sql,
+        )
+
+    def test_postgres_clone_acl_rejects_untrusted_target_name_or_role(self):
+        with self.assertRaisesRegex(ValueError, "target database name"):
+            drill._postgres_clone_access_sql("production", "drill_user")
+        with self.assertRaisesRegex(ValueError, "role identifier"):
+            drill._postgres_clone_access_sql(
+                "synapse_drill_restore_abcdef123456",
+                'drill_user; GRANT CONNECT ON DATABASE production TO PUBLIC',
+            )
+
     def test_postgres_requires_explicit_source_clone_opt_in(self):
         with self.assertRaises(SystemExit) as raised:
             drill.main(["--postgres", "--database-url", "postgresql://localhost/sanitized_test"])
