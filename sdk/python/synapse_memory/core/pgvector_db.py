@@ -461,12 +461,16 @@ class PGVectorMemoryStore:
                 self._tenant_context_hmac_key()
                 cur.execute(
                     "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                    "has_schema_privilege(current_user, 'synapse_private', 'USAGE'), "
-                    "has_table_privilege(current_user, 'synapse_private.tenant_context_keys', 'SELECT'), "
+                    "has_schema_privilege(current_user, private_ns.oid, 'USAGE'), "
+                    "has_table_privilege(current_user, key_table.oid, 'SELECT'), "
                     "has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "CROSS JOIN pg_namespace private_ns "
+                    "JOIN pg_class key_table ON key_table.relnamespace = private_ns.oid "
+                    "AND key_table.relname = 'tenant_context_keys' AND key_table.relkind = 'r' "
                     "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
-                    "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'"
+                    "AND private_ns.nspname = 'synapse_private' "
+                    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'"
                 )
                 verifier = cur.fetchone()
                 verifier_config = verifier[2] if verifier else None
