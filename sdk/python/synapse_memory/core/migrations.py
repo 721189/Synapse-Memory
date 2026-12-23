@@ -537,7 +537,7 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
     """v11: Move receipt-head mutation into an owner-controlled insert trigger."""
     cur.execute(
         """
-        CREATE OR REPLACE FUNCTION advance_erasure_receipt_head()
+        CREATE OR REPLACE FUNCTION public.advance_erasure_receipt_head()
         RETURNS trigger
         LANGUAGE plpgsql
         SECURITY DEFINER
