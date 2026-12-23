@@ -1104,8 +1104,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     "VALUES ('raw_key', repeat('0', 64), 'raw', 'org_raw', 'proj_raw', 'tenant_raw', '[]', 'developer', 1)",
                     "UPDATE public.api_keys SET is_active = 0",
                     "DELETE FROM public.api_keys",
+                    "TRUNCATE public.api_keys",
                     "UPDATE public.auth_audit_logs SET outcome = 'rewritten'",
                     "DELETE FROM public.auth_audit_logs",
+                    "TRUNCATE public.auth_audit_logs",
                 ):
                     with self.subTest(sql=sql), self.assertRaises(psycopg2.Error) as caught:
                         cur.execute(sql)
@@ -1152,6 +1154,9 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
     def test_runtime_auth_manager_uses_exact_hash_lookup_and_signed_org_scope(self):
         """The real runtime role can auth one known token without table enumeration."""
+        with self.assertRaisesRegex(RuntimeError, "auth schema creation/root-key bootstrap is admin-only"):
+            SecurityManager(connection_string=self.app_url, fail_closed=True)
+
         suffix = uuid.uuid4().hex[:12]
         org_a = "auth_org_a_" + suffix
         org_b = "auth_org_b_" + suffix
@@ -1197,6 +1202,37 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 role="developer",
             )
             key_ids = [record_a.key_id, record_b.key_id]
+
+            # Unsigned SECURITY DEFINER functions are not generic table proxies.
+            raw = psycopg2.connect(self.app_url)
+            try:
+                with raw.cursor() as cur:
+                    cur.execute("SELECT * FROM public.synapse_auth_list_keys(NULL)")
+                    self.assertEqual(cur.fetchall(), [])
+                    cur.execute(
+                        "SELECT public.synapse_auth_revoke_key(%s)",
+                        (record_a.key_id,),
+                    )
+                    self.assertFalse(cur.fetchone()[0])
+                    cur.execute(
+                        "SELECT public.synapse_auth_prune_audit_logs(NULL, %s)",
+                        (time.time(),),
+                    )
+                    self.assertEqual(cur.fetchone()[0], 0)
+
+                    # A valid tenant-A signature still cannot write tenant-B audit data.
+                    runtime_auth._set_auth_context(cur, self.TENANT_A)
+                    with self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(
+                            "INSERT INTO public.auth_audit_logs "
+                            "(id, timestamp, key_id, tenant_id, route, action, outcome) "
+                            "VALUES (%s, %s, NULL, %s, '/cross-tenant', 'WRITE', 'FORGED')",
+                            ("cross_tenant_audit_" + uuid.uuid4().hex, time.time(), self.TENANT_B),
+                        )
+                    self.assertEqual(caught.exception.pgcode, "42501")
+                raw.rollback()
+            finally:
+                raw.close()
 
             invalid_allowed, _, invalid_reason = runtime_auth.validate_api_key(
                 "invalid-token-for-auth-isolation", route=route
