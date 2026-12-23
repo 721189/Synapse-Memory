@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -211,6 +212,11 @@ def postgres_drill(database_url):
         return False
 
     target_db = "synapse_drill_restore"
+    source_db = urlsplit(database_url).path.rsplit("/", 1)[-1]
+    if source_db == target_db:
+        raise AssertionError(
+            "DATABASE_URL points at the reserved restore target; refusing to drop the source database."
+        )
     head, _sep, _tail = database_url.rpartition("/")
     target_dsn = head + "/" + target_db
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
