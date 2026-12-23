@@ -102,7 +102,7 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("REVOKE CREATE ON SCHEMA public", joined)
         self.assertIn("GRANT USAGE ON SCHEMA public", joined)
 
-    def test_auth_audit_logs_cannot_be_rewritten_but_can_be_retention_pruned(self):
+    def test_auth_tables_use_function_only_key_access_and_append_only_audit(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
@@ -111,20 +111,52 @@ class TestProvisioningContract(unittest.TestCase):
         )
         statements = [sql for _label, sql, _params in plan]
         self.assertIn(
+            'REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
             'GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO "synapse_app"',
             statements,
         )
         self.assertIn(
-            'GRANT SELECT, INSERT, DELETE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            'GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO "synapse_app"',
             statements,
         )
         self.assertIn(
-            'REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
             statements,
         )
-        self.assertNotIn(
-            'GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_audit_logs TO "synapse_app"',
+        self.assertIn(
+            'REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.api_keys FROM "synapse_app"',
             statements,
+        )
+
+    def test_auth_table_privilege_evaluator_requires_no_direct_key_access(self):
+        auth_privs = {
+            "api_keys": {
+                "SELECT": False, "INSERT": False, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            },
+            "auth_audit_logs": {
+                "SELECT": True, "INSERT": True, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            },
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, auth_table_privs=auth_privs,
+        )
+        self.assertEqual(failures, [])
+
+        auth_privs["api_keys"]["SELECT"] = True
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, auth_table_privs=auth_privs,
+        )
+        self.assertIn(
+            "must NOT hold SELECT on public.api_keys", " | ".join(failures)
         )
 
     def test_trace_tables_get_explicit_dml_grants_when_present(self):
