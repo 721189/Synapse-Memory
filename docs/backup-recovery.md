@@ -48,9 +48,12 @@ The current schema version for this candidate is **10**. Do not hard-code an old
 ## 3b. Automated drill
 
 ~~~bash
-python scripts/backup_restore_drill.py             # SQLite — runs anywhere
-python scripts/backup_restore_drill.py --postgres  # + pg_dump/pg_restore/psql
+python scripts/backup_restore_drill.py  # SQLite — runs anywhere
+# PostgreSQL: use a sanitized, disposable test database, never production.
+python scripts/backup_restore_drill.py --postgres --allow-source-clone
 ~~~
+
+**PostgreSQL safety warning:** the drill dumps the entire database named by `DATABASE_URL`, drops/recreates the reserved database `synapse_drill_restore`, and restores the source dump there. The restored target remains in place after the run and therefore contains a copy of the source database, including any records and personal data present in it. The `--allow-source-clone` flag is a deliberate opt-in guard, not a sanitization or authorization check. Run this only against a sanitized, disposable test database with appropriately restricted credentials; do not point it at production or a database containing data you are not prepared to duplicate. The drill refuses to use `synapse_drill_restore` itself as its source.
 
 Exit code 0 = pass, 1 = a check failed, 2 = nothing runnable in this environment (reported, never a silent pass). The drill backs up a live store, restores it into a clean target, then verifies row counts (overall and per tenant), content decryption with the same key, schema migration state, and wrong-key failure behavior. The PostgreSQL path uses pg_dump -Fc / pg_restore and re-verifies via psycopg2; it skips cleanly when client tools or DATABASE_URL are absent.
 
