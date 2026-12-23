@@ -169,7 +169,7 @@ sequenceDiagram
         API->>API: MERGE (confidence update, supersede chain)
     else New memory
         API->>DB: INSERT (ciphertext + embedding + tsvector)
-        DB-->>DB: RLS check via app.current_tenant
+        DB-->>DB: RLS check via transaction-bound signed tenant assertion
     end
     API-->>GW: {success: true, data: {id, status, token_cost}, request_id}
     GW-->>App: 201 Created
