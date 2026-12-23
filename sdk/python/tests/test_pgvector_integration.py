@@ -881,6 +881,86 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
 
+    def test_runtime_role_key_inventory_check_shares_subject_tombstone_lock(self):
+        import threading
+        from synapse_memory.compliance.erasure_service import SubjectErasureService
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        # The erasure worker only retains v2. An older process still knows v1
+        # and races a v1 write immediately after inventory validation begins.
+        rotated_keyring = SubjectReferenceKeyring(
+            {"v2": b"postgres-subject-reference-key-32-v2"},
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        current_ref = rotated_keyring.derive(self.tenant_id, self.subject_id)
+        legacy_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        initial_id = "key_race_initial_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(initial_id, self.tenant_id, current_ref, tombstone_ref)
+        )
+
+        writer = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=self.store.encryption_provider,
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        service = SubjectErasureService(self.store, rotated_keyring, self.signer)
+        writer_started = threading.Event()
+        writer_finished = threading.Event()
+        outcomes = {}
+        original_validate = service._validate_subject_key_inventory
+
+        def validate_then_race(cur, tenant_id):
+            result = original_validate(cur, tenant_id)
+
+            def old_worker_insert():
+                writer_started.set()
+                try:
+                    writer.insert_memory(
+                        self._memory(
+                            "key_race_legacy_" + uuid.uuid4().hex,
+                            self.tenant_id,
+                            legacy_ref,
+                            tombstone_ref,
+                        )
+                    )
+                    outcomes["insert"] = "accepted"
+                except Exception as exc:
+                    outcomes["insert_error"] = exc
+                finally:
+                    writer_finished.set()
+
+            thread = threading.Thread(target=old_worker_insert)
+            outcomes["thread"] = thread
+            thread.start()
+            if not writer_started.wait(timeout=5):
+                raise AssertionError("legacy writer did not start")
+            # If the inventory scan is not protected by the subject lock, this
+            # old-key write can commit between the scan and the later lock.
+            if writer_finished.wait(timeout=1):
+                raise AssertionError("legacy writer crossed the inventory/lock boundary")
+            return result
+
+        service._validate_subject_key_inventory = validate_then_race
+        try:
+            result = service.erase_subject(self.tenant_id, self.subject_id)
+            thread = outcomes["thread"]
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive(), "legacy writer remained blocked after erasure commit")
+            self.assertEqual(result["status"], "COMPLETED")
+            self.assertIsInstance(outcomes.get("insert_error"), RuntimeError)
+            self.assertEqual(str(outcomes["insert_error"]), "subject_erased")
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        finally:
+            pool = getattr(writer, "_pool", None)
+            if pool is not None:
+                pool.closeall()
+
     def test_runtime_role_retrieval_includes_retained_subject_key_versions(self):
         rotated_keyring = self.keyring.__class__(
             {
