@@ -200,6 +200,40 @@ class PGVectorMemoryStore:
                         "the engine with apply_schema=False."
                     )
 
+                # The runtime role must refuse an older or partially applied
+                # schema. Subject erasure depends on v12's immutable tenant-key
+                # binding column and v11's receipt-head trigger.
+                from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION
+
+                cur.execute("SELECT to_regclass('public.schema_migrations')")
+                migration_table = cur.fetchone()
+                if not migration_table or migration_table[0] is None:
+                    raise RuntimeError(
+                        "Schema migration ledger is missing; apply migrations before enabling runtime traffic."
+                    )
+                cur.execute("SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations")
+                version_row = cur.fetchone()
+                applied_version = int(version_row[0]) if version_row else 0
+                if applied_version != CURRENT_SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Database schema version {applied_version} does not match required "
+                        f"version {CURRENT_SCHEMA_VERSION}. Apply migrations and rerun "
+                        "database role provisioning before enabling traffic."
+                    )
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'erasure_receipt_heads';"
+                )
+                head_columns = {
+                    row[0] if isinstance(row, (tuple, list)) else row.get("column_name")
+                    for row in cur.fetchall()
+                }
+                if "tenant_ref" not in head_columns:
+                    raise RuntimeError(
+                        "Schema incomplete: public.erasure_receipt_heads.tenant_ref is missing; "
+                        "apply migration v12 before enabling traffic."
+                    )
+
                 # A table existing is not enough: an incomplete bootstrap schema
                 # can accept startup and then fail every write/retrieval. Prove the
                 # columns, vector width, RLS policy and width-compatible HNSW index.
