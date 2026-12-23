@@ -899,7 +899,105 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
             v_tenant := NULLIF(pg_catalog.current_setting('app.current_tenant', true), '');
             v_signature := pg_catalog.current_setting('app.tenant_context_signature', true);
             IF v_tenant IS NULL OR p_tenant_id IS DISTINCT FROM v_tenant
-               OR v_signature !~ '^[0-9a-f]{{64}}
+               OR v_signature IS NULL OR v_signature !~ '^[0-9a-f]{{64}}$' THEN
+                RETURN FALSE;
+            END IF;
+            -- The application assigns the XID before setting the local GUC.
+            -- IF_ASSIGNED keeps the verifier STABLE and rejects raw SQL callers.
+            IF pg_catalog.pg_current_xact_id_if_assigned() IS NULL THEN
+                RETURN FALSE;
+            END IF;
+            SELECT hmac_key INTO v_key
+            FROM synapse_private.tenant_context_keys
+            WHERE singleton = TRUE;
+            IF v_key IS NULL OR pg_catalog.octet_length(v_key) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            v_message :=
+                'synapse-memory-tenant-v2' || pg_catalog.chr(10)
+                || pg_catalog.current_database() || pg_catalog.chr(10)
+                || session_user || pg_catalog.chr(10)
+                || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
+                || pg_catalog.pg_current_xact_id_if_assigned()::text || pg_catalog.chr(10)
+                || v_tenant;
+            v_expected := pg_catalog.encode(
+                {crypto_schema}.hmac(pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'),
+                'hex'
+            );
+            RETURN v_signature = v_expected;
+        EXCEPTION WHEN OTHERS THEN
+            RETURN FALSE;
+        END;
+        $synapse_tenant_context$;
+        """
+    )
+    cur.execute(
+        "ALTER FUNCTION public.synapse_tenant_context_valid(text) OWNER TO " + role_ident
+    )
+    cur.execute("REVOKE ALL ON FUNCTION public.synapse_tenant_context_valid(text) FROM PUBLIC")
+    cur.execute(
+        "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO " + role_ident
+    )
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
+    runtime_exists = cur.fetchone() is not None
+    if runtime_exists:
+        runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
+        cur.execute(
+            "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO "
+            + runtime_ident
+        )
+        cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM " + runtime_ident)
+        cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM " + runtime_ident)
+
+    cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+    cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+
+    for table, policy in (
+        ("memories", "tenant_isolation_policy"),
+        ("agent_runs", "agent_runs_tenant_policy"),
+        ("agent_run_events", "agent_run_events_tenant_policy"),
+        ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+        ("erasure_receipts", "erasure_receipts_tenant_policy"),
+        ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+    ):
+        cur.execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+        cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+        cur.execute(f"DROP POLICY IF EXISTS {policy} ON public.{table}")
+        cur.execute(
+            f"CREATE POLICY {policy} ON public.{table} FOR ALL "
+            "USING (public.synapse_tenant_context_valid(tenant_id)) "
+            "WITH CHECK (public.synapse_tenant_context_valid(tenant_id))"
+        )
+
+    if runtime_exists:
+        cur.execute(
+            "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+            "has_schema_privilege(%s, 'synapse_private', 'USAGE'), "
+            "has_table_privilege(%s, 'synapse_private.tenant_context_keys', 'SELECT'), "
+            "has_function_privilege(%s, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+            "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
+            (runtime_role, runtime_role, runtime_role),
+        )
+        verification = cur.fetchone()
+        verifier_config = verification[2] if verification else None
+        if (
+            not verification
+            or not bool(verification[0])
+            or verification[1] != migration_role
+            or "search_path=pg_catalog" not in str(verifier_config)
+            or bool(verification[3])
+            or bool(verification[4])
+            or not bool(verification[5])
+        ):
+            raise RuntimeError(
+                "signed tenant-context verifier ownership, search_path, execute, or private-key "
+                "privilege invariant failed"
+            )
+
+
+MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
     Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
