@@ -676,8 +676,13 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         conn = psycopg2.connect(self.app_url)
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT current_user;")
-                self.assertEqual(cur.fetchone()[0], self.runtime_role)
+                cur.execute("SELECT session_user, current_user;")
+                session_user, current_user = cur.fetchone()
+                self.assertEqual(
+                    session_user, self.runtime_role,
+                    "runtime DSN must authenticate directly as the least-privilege runtime role",
+                )
+                self.assertEqual(current_user, self.runtime_role)
                 cur.execute(
                     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb "
                     "FROM pg_roles WHERE rolname = %s;", (self.runtime_role,))

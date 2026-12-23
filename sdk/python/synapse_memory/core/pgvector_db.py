@@ -132,7 +132,14 @@ class PGVectorMemoryStore:
         # In-memory shadow cache for local development/testing fallback
         self._fallback_cache: Dict[str, Dict[str, Any]] = {}
 
-        if HAS_PSYCOPG2 and auto_init:
+        # A fail-closed PostgreSQL store must never silently become an
+        # in-memory cache because the driver is absent. This is a startup
+        # configuration failure even when auto_init is disabled.
+        if self.fail_closed and not HAS_PSYCOPG2:
+            raise RuntimeError(
+                "PostgreSQL driver is unavailable; fail_closed mode cannot use the in-memory fallback."
+            )
+        if auto_init and HAS_PSYCOPG2:
             self._connect()
 
     @property
@@ -235,6 +242,24 @@ class PGVectorMemoryStore:
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
+                # RLS's administrative bypass intentionally trusts session_user,
+                # not current_user. Requiring both identities to be the configured
+                # runtime role prevents a privileged login followed by SET ROLE
+                # (or startup role options) from masquerading as the app role.
+                cur.execute("SELECT session_user, current_user;")
+                identity_row = cur.fetchone()
+                if hasattr(identity_row, "keys"):
+                    session_login = identity_row.get("session_user")
+                    effective_role = identity_row.get("current_user")
+                else:
+                    session_login, effective_role = identity_row if identity_row else (None, None)
+                if session_login != self.runtime_role or effective_role != self.runtime_role:
+                    raise RuntimeError(
+                        "Security violation: runtime connections must authenticate directly "
+                        f"as {self.runtime_role!r}; session_user={session_login!r}, "
+                        f"current_user={effective_role!r}."
+                    )
+
                 cur.execute("SELECT to_regclass('public.memories') IS NOT NULL;")
                 row = cur.fetchone()
                 present = bool(row[0]) if row else False
