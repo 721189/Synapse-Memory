@@ -193,16 +193,17 @@ else:
     store = SQLiteMemoryStore(SQLITE_DB_PATH)
     ACTIVE_BACKEND = "sqlite"
 
+erasure_service = (
+    SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
+    if subject_ref_keyring is not None and erasure_receipt_signer is not None
+    else None
+)
 manager = MemoryManager(
     store=store,
     embedder=embedder,
     max_record_limit=DEFAULT_MAX_RECORD_LIMIT,
     require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
-)
-erasure_service = (
-    SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
-    if subject_ref_keyring is not None and erasure_receipt_signer is not None
-    else None
+    subject_erasure_service=erasure_service,
 )
 
 
@@ -211,7 +212,7 @@ def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
     if erasure_service is None:
         return
     try:
-        erasure_service.verify_tombstone_key_continuity(tenant_id)
+        manager.verify_subject_key_binding(tenant_id)
     except ErasureOperationError as exc:
         if exc.code == "tombstone_key_mismatch":
             raise HTTPException(
@@ -226,7 +227,6 @@ def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The durable subject-erasure key check is unavailable.",
         ) from exc
-
 
 run_trace_store = RunTraceStore(
     store,
