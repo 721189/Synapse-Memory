@@ -506,7 +506,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 (),
             )
             caller_is_superuser = bool(role_row[0]) if role_row else False
-            for extension in ("vector", "pg_trgm"):
+            for extension in ("vector", "pg_trgm", "pgcrypto"):
                 installed = _fetchone(
                     cur, "SELECT 1 FROM pg_extension WHERE extname = %s;", (extension,)
                 )
@@ -617,6 +617,75 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     + str(actual_function_owner)
                     + ", expected migration role " + admin_role
                 )
+
+        # Once migration v13 has created the private HMAC key store, verify
+        # that the application secret matches and the runtime role cannot read it.
+        # The first provisioning pass intentionally runs before migrations, so
+        # absence is allowed there but never in verify-only mode.
+        key_store = _fetchone(
+            cur,
+            "SELECT pg_get_userbyid(c.relowner) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
+            "AND c.relkind = 'r'",
+            (),
+        )
+        if key_store:
+            raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
+                failures.append(
+                    "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must be configured as 64 hex characters"
+                )
+            else:
+                context_key = bytes.fromhex(raw_context_key)
+                actual_owner = key_store[0]
+                if actual_owner != admin_role:
+                    failures.append(
+                        "synapse_private.tenant_context_keys owner is "
+                        + str(actual_owner) + ", expected migration role " + admin_role
+                    )
+                stored = _fetchone(
+                    cur,
+                    "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE",
+                    (),
+                )
+                if not stored or bytes(stored[0]) != context_key:
+                    failures.append("database tenant-context HMAC key does not match configured secret")
+                for privilege, object_name in (
+                    ("USAGE", "synapse_private"),
+                    ("CREATE", "synapse_private"),
+                ):
+                    granted = _fetchone(
+                        cur,
+                        "SELECT has_schema_privilege(%s, %s, %s)",
+                        (runtime_role, object_name, privilege),
+                    )
+                    if granted and bool(granted[0]):
+                        failures.append("runtime role must not hold " + privilege + " on " + object_name)
+                key_read = _fetchone(
+                    cur,
+                    "SELECT has_table_privilege(%s, %s, 'SELECT')",
+                    (runtime_role, "synapse_private.tenant_context_keys"),
+                )
+                if key_read and bool(key_read[0]):
+                    failures.append("runtime role must not read synapse_private.tenant_context_keys")
+                verifier = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner) "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+                    "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
+                    (),
+                )
+                if not verifier or not bool(verifier[0]) or verifier[1] != admin_role:
+                    failures.append(
+                        "public.synapse_tenant_context_valid(text) must be SECURITY DEFINER "
+                        "and owned by migration role " + admin_role
+                    )
+        elif verify_only:
+            failures.append(
+                "signed tenant-context key store is missing; apply schema migration v13 before verification"
+            )
 
         if skip_verify:
             return failures, advisories
