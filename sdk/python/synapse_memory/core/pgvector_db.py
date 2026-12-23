@@ -934,6 +934,10 @@ class PGVectorMemoryStore:
             return
         if not isinstance(tenant_id, str):
             raise ValueError("tenant_id must be a string")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError(
+                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
+            )
         if tenant_id == "":
             cur.execute(
                 "SELECT set_config('app.current_tenant', '', true), "
