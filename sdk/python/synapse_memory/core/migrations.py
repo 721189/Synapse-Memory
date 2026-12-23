@@ -881,7 +881,7 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
         CREATE OR REPLACE FUNCTION public.synapse_tenant_context_valid(p_tenant_id text)
         RETURNS boolean
         LANGUAGE plpgsql
-        STABLE
+        VOLATILE
         SECURITY DEFINER
         SET search_path = pg_catalog
         AS $synapse_tenant_context$
@@ -1020,10 +1020,11 @@ def run_migrations(
                 RETURN FALSE;
             END IF;
             v_message :=
-                'synapse-memory-tenant-v1' || pg_catalog.chr(10)
+                'synapse-memory-tenant-v2' || pg_catalog.chr(10)
                 || pg_catalog.current_database() || pg_catalog.chr(10)
                 || session_user || pg_catalog.chr(10)
                 || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
+                || pg_catalog.pg_current_xact_id()::text || pg_catalog.chr(10)
                 || v_tenant;
             v_expected := pg_catalog.encode(
                 {crypto_schema}.hmac(pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'),
