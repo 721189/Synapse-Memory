@@ -25,6 +25,8 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
     if runtime_role == migration_role:
         raise RuntimeError("migration and runtime database roles must be distinct")
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
+    runtime_role_exists = cur.fetchone() is not None
     context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", context_key):
         raise RuntimeError(
@@ -438,7 +440,11 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
     for function_name, identity_args in function_specs:
         cur.execute(f"ALTER FUNCTION public.{function_name}({identity_args}) OWNER TO {role_ident}")
         cur.execute(f"REVOKE ALL ON FUNCTION public.{function_name}({identity_args}) FROM PUBLIC")
-        cur.execute(f"GRANT EXECUTE ON FUNCTION public.{function_name}({identity_args}) TO {runtime_ident}")
+        if runtime_role_exists:
+            cur.execute(
+                f"GRANT EXECUTE ON FUNCTION public.{function_name}({identity_args}) "
+                f"TO {runtime_ident}"
+            )
 
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM PUBLIC")
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM PUBLIC")
@@ -451,15 +457,18 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
         "ON TABLE public.auth_audit_logs FROM PUBLIC"
     )
-    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
-    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
-    cur.execute(
-        'REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, '
-        'scopes, "role", is_active, expires_at, created_at, last_used_at, owner_id) '
-        'ON TABLE public.api_keys FROM ' + runtime_ident
-    )
-    cur.execute(
-        "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-        "ON TABLE public.auth_audit_logs FROM " + runtime_ident
-    )
-    cur.execute("GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO " + runtime_ident)
+    if runtime_role_exists:
+        cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
+        cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
+        cur.execute(
+            'REVOKE ALL (key_id, key_hash, name, organization_id, project_id, tenant_id, '
+            'scopes, "role", is_active, expires_at, created_at, last_used_at, owner_id) '
+            'ON TABLE public.api_keys FROM ' + runtime_ident
+        )
+        cur.execute(
+            "REVOKE ALL (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+            "ON TABLE public.auth_audit_logs FROM " + runtime_ident
+        )
+        cur.execute(
+            "GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO " + runtime_ident
+        )
