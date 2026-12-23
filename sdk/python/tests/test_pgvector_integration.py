@@ -602,6 +602,47 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         # Empty-string context -> zero rows (never "everything").
         self.assertEqual(self._raw_rows(""), [])
 
+    def test_runtime_store_signed_context_round_trip(self):
+        """The production setter must create an assertion accepted by the DB verifier."""
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = None
+        try:
+            cur = conn.cursor()
+            store._set_tenant_context(cur, self.TENANT_A)
+            cur.execute(
+                "SELECT current_setting('app.current_tenant'), "
+                "current_setting('app.tenant_context_signature'), "
+                "pg_current_xact_id_if_assigned()::text, "
+                "public.synapse_tenant_context_valid(%s)",
+                (self.TENANT_A,),
+            )
+            tenant, signature, transaction_id, accepted = cur.fetchone()
+            self.assertEqual(tenant, self.TENANT_A)
+            self.assertTrue(transaction_id)
+            self.assertRegex(signature, r"^[0-9a-f]{64}$")
+            raw_key = os.environ["SYNAPSE_TENANT_CONTEXT_HMAC_KEY"]
+            cur.execute(
+                "SELECT pg_backend_pid(), session_user, current_database()"
+            )
+            backend_pid, session_user, database_name = cur.fetchone()
+            message = "\\n".join((
+                "synapse-memory-tenant-v2",
+                str(database_name),
+                str(session_user),
+                str(backend_pid),
+                str(transaction_id),
+                tenant,
+            )).encode("utf-8")
+            expected = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+            self.assertEqual(signature, expected)
+            self.assertTrue(accepted, "database rejected the production setter's signed context")
+        finally:
+            if cur is not None:
+                cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
     def test_runtime_store_reads_only_its_own_tenant(self):
         store = self._runtime_store()
         self.assertEqual(len(store.get_all_memories(tenant_id=self.TENANT_A)), 2)
