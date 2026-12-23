@@ -17,6 +17,7 @@ from synapse_memory.compliance.erasure_receipt import (
 
 def _payload(previous=None):
     return build_receipt_payload(
+        tenant_ref="tr1:" + "b" * 64,
         subject_ref="v1:" + "a" * 64,
         status="COMPLETED",
         memory_target={
@@ -40,6 +41,15 @@ def test_sign_and_verify_receipt_with_ed25519():
     digest = verify_signed_receipt(receipt, signer._private_key.public_key())
     assert digest == hashlib.sha256(canonicalize_receipt_payload(receipt["payload"])).hexdigest()
     assert receipt["signature_algorithm"] == "Ed25519"
+
+
+def test_signed_receipt_binds_tenant_reference():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    receipt = signer.sign(_payload())
+    assert receipt["payload"]["tenant_ref"] == "tr1:" + "b" * 64
+    receipt["payload"]["tenant_ref"] = "tr1:" + "c" * 64
+    with pytest.raises(ReceiptVerificationError):
+        verify_signed_receipt(receipt, signer._private_key.public_key())
 
 
 def test_signature_verification_detects_payload_tampering():
