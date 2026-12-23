@@ -117,24 +117,53 @@ class SubjectErasureService:
     def _lock_chain_head(self, cur: Any, tenant_id: str) -> Optional[str]:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
         expected_tenant_ref = self.keyring.derive_tenant_ref(tenant_id)
+        # Do not recreate a missing chain head over existing erasure history:
+        # that would silently bind old tombstones to whichever key happens to
+        # be configured now.
         if self.is_postgres:
             cur.execute(
-                "INSERT INTO erasure_receipt_heads "
-                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
-                (tenant_id, None, now, expected_tenant_ref),
+                "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = %s",
+                (tenant_id,),
             )
+        else:
+            cur.execute(
+                "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+        existing_head = cur.fetchone()
+        if existing_head is None:
+            cur.execute(
+                f"SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = {self._placeholder()} LIMIT 1",
+                (tenant_id,),
+            )
+            has_tombstones = cur.fetchone() is not None
+            cur.execute(
+                f"SELECT 1 FROM erasure_receipts WHERE tenant_id = {self._placeholder()} LIMIT 1",
+                (tenant_id,),
+            )
+            has_receipts = cur.fetchone() is not None
+            if has_tombstones or has_receipts:
+                raise ErasureOperationError("tombstone_key_mismatch")
+            if self.is_postgres:
+                cur.execute(
+                    "INSERT INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at, tenant_ref) "
+                    "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
+                    (tenant_id, None, now, expected_tenant_ref),
+                )
+            else:
+                cur.execute(
+                    "INSERT OR IGNORE INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
+                    (tenant_id, None, now, expected_tenant_ref),
+                )
+        if self.is_postgres:
             cur.execute(
                 "SELECT last_receipt_hash, tenant_ref FROM erasure_receipt_heads "
                 "WHERE tenant_id = %s FOR UPDATE",
                 (tenant_id,),
             )
         else:
-            cur.execute(
-                "INSERT OR IGNORE INTO erasure_receipt_heads "
-                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
-                (tenant_id, None, now, expected_tenant_ref),
-            )
             cur.execute(
                 "SELECT last_receipt_hash, tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
                 (tenant_id,),
