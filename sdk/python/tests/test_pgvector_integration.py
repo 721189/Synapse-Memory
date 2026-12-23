@@ -626,7 +626,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 "SELECT pg_backend_pid(), session_user, current_database()"
             )
             backend_pid, session_user, database_name = cur.fetchone()
-            message = "\\n".join((
+            message = "\n".join((
                 "synapse-memory-tenant-v2",
                 str(database_name),
                 str(session_user),
