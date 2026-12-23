@@ -30,6 +30,11 @@ def main(argv=None) -> int:
         default=None,
         help="Optional expected previous receipt SHA-256 digest for chain-link verification",
     )
+    parser.add_argument(
+        "--expected-tenant-ref",
+        default=None,
+        help="Optional expected pseudonymous tenant reference (required to verify archive association)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -43,6 +48,7 @@ def main(argv=None) -> int:
             receipt,
             public_key,
             expected_previous_hash=args.expected_previous_hash,
+            expected_tenant_ref=args.expected_tenant_ref,
         )
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
         print("INVALID: receipt verification failed (" + type(exc).__name__ + ").", file=sys.stderr)
