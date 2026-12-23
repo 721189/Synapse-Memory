@@ -1184,7 +1184,7 @@ class PGVectorMemoryStore:
                     memory.get("retracted_at"),
                     memory.get("retraction_reason")
                 ))
-                if cur.rowcount == 0:
+                if getattr(cur, "rowcount", 1) == 0:
                     raise RuntimeError("memory_id_conflict")
                 conn.commit()
         except Exception as e:
@@ -1215,10 +1215,9 @@ class PGVectorMemoryStore:
         successor = self._fallback_cache.get(superseded_by)
         if (
             cached is not None
-            and successor is not None
-            and superseded_by != memory_id
-            and successor.get("tenant_id") == cached.get("tenant_id")
             and self._fallback_tenant_matches(cached, tenant_id)
+            and (successor is None or successor.get("tenant_id") == cached.get("tenant_id"))
+            and superseded_by != memory_id
         ):
             cached["superseded_by"] = superseded_by
 
@@ -1235,10 +1234,10 @@ class PGVectorMemoryStore:
                         UPDATE memories AS original
                         SET superseded_by = %s
                         WHERE original.id = %s AND original.tenant_id = %s
-                          AND EXISTS (
+                          AND NOT EXISTS (
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
-                                AND successor.tenant_id = original.tenant_id
+                                AND successor.tenant_id <> original.tenant_id
                           );
                         """,
                         (superseded_by, memory_id, tenant_id, superseded_by),
