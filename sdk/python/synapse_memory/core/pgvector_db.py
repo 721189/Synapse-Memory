@@ -349,8 +349,8 @@ class PGVectorMemoryStore:
                     # Readability is required even when RLS returns zero rows.
 
                 for receipt_table, required_privileges, forbidden_privileges in (
-                    ("erasure_receipt_heads", ("SELECT", "INSERT", "UPDATE"),
-                     ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                    ("erasure_receipt_heads", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
                     ("erasure_receipts", ("SELECT", "INSERT"),
                      ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
                     ("subject_erasure_tombstones", ("SELECT", "INSERT"),
