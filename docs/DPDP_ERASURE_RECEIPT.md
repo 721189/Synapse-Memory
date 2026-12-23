@@ -92,6 +92,8 @@ Tenant identity is resolved from the authenticated API key. A caller cannot wide
 
 A successful response contains a signed receipt with status `COMPLETED`. A recoverable operation failure may return a signed `PARTIAL` receipt. If the database is unavailable and no receipt can be durably written, the API returns an error instead of claiming success.
 
+The response also includes `operation_audit_persisted`. This indicates whether the supplementary `auth_audit_logs` row containing the receipt ID and payload hash was committed before the HTTP response. A value of `false` does not reverse a completed erasure or invalidate its signed receipt; it means the separate operational audit row could not be committed at response time and remains queued for retry. The signed erasure receipt is the authoritative durable evidence.
+
 ## 5. Verify a receipt offline
 
 Save the returned `receipt` object as a JSON file and save the base64 public key in a separate text file. Then run:
