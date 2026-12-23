@@ -674,7 +674,11 @@ def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
     if not migration_role:
         raise RuntimeError("cannot resolve migration role for receipt tenant-key backfill")
 
-    tables = ("erasure_receipts", "erasure_receipt_heads")
+    tables = (
+        "erasure_receipts",
+        "erasure_receipt_heads",
+        "subject_erasure_tombstones",
+    )
     for table in tables:
         cur.execute(
             "SELECT c.relrowsecurity, c.relforcerowsecurity, pg_get_userbyid(c.relowner) "
