@@ -40,6 +40,32 @@ compliance. Each item maps to the actual control in this repo.
   `Authorization: Bearer` accepted; secrets never in URLs or logs.
 - **Lifecycle:** create → migrate → revoke (immediate) → rotate (revoke +
   reissue, same metadata). TTL 1–3650 days.
+- **Database isolation (schema migration v14):** the PostgreSQL runtime role has
+  no direct or column-level privileges on `api_keys`; exact-hash authentication
+  and scoped key lifecycle operations use migration-owned, fixed-search-path
+  SECURITY DEFINER functions. The lookup returns no stored hash. API-key and
+  audit data are protected by signed organization/tenant RLS.
+- **Audit protection:** runtime SQL can read/append only under a valid signed
+  tenant scope; it cannot update or delete audit rows. Pruning is a narrowly
+  scoped function that rechecks row tenant ownership. Invalid/missing-token
+  events use a separate bounded append function that cannot accept a caller-
+  supplied tenant or metadata.
+- **Startup guard:** verifies table ownership, RLS policies, SECURITY DEFINER
+  ownership/search paths/grants, table and column privileges, and direct
+  runtime-role authentication. Global key administration (including the
+  org-root platform binding) is separate from system-wide audit access.
+- **Evidence:** `test_pgvector_integration.py` uses the real `synapse_app`
+  role to assert API-key enumeration/mutation denial, forged-context denial,
+  exact-hash auth, cross-organization key isolation, tenant-scoped audit
+  export, and tenant-bounded retention. Provisioner tests assert the
+  no-direct-key-grant contract.
+- **Assurance status:** these are implementation controls and CI regressions,
+  not an independent human security review or certification. Human review is
+  still required before merge/release.
+- **Deployment:** apply schema migration v14 with the migration role before
+  starting the runtime role. Keep the same 64-hex-character
+  `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` across replicas and migration; v14 fails
+  if it does not match the existing database key.
 - **Evidence:** auth contract tests (missing/invalid/expired/revoked/
   insufficient-scope/tenant-mismatch); `/metrics`
   `synapse_auth_failures_total`.
