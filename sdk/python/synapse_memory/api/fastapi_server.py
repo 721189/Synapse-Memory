@@ -1834,7 +1834,7 @@ def create_api_key(
 @app.get("/api/auth/keys", tags=["Enterprise Security"])
 def list_api_keys(
     request: Request,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_LIST_SCOPE))
 ):
     """Lists registered API keys without exposing secrets."""
     return envelope({"keys": _list_authorized_api_keys(principal)}, request)
@@ -1844,7 +1844,7 @@ def list_api_keys(
 def revoke_api_key(
     request: Request,
     payload: RevokeKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_REVOKE_SCOPE))
 ):
     """Revokes an API key immediately.
 
@@ -1877,7 +1877,7 @@ def revoke_api_key(
 def get_audit_trail(
     request: Request,
     limit: int = 50,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_READ_SCOPE))
 ):
     """Retrieves authorization audit logs."""
     system_scope = security_manager.is_system_principal(principal)
@@ -1900,7 +1900,7 @@ def export_audit_trail(
     request: Request,
     since: Optional[float] = None,
     limit: int = 5000,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_EXPORT_SCOPE))
 ):
     """Compliance export of audit records (tenant-scoped, bounded, time-ordered).
 
@@ -1927,7 +1927,7 @@ def export_audit_trail(
 def prune_audit_trail(
     request: Request,
     payload: Optional[Dict[str, Any]] = None,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_PRUNE_SCOPE))
 ):
     """Delete audit records older than the retention window (default 90 days).
 
@@ -1972,7 +1972,7 @@ class RotateKeyRequest(SynapseAPIModel):
 def rotate_api_key(
     request: Request,
     payload: RotateKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_ROTATE_SCOPE))
 ):
     """Rotates an API key: revokes old, issues new with same metadata. Zero-downtime rotation.
 
