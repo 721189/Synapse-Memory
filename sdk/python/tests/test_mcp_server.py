@@ -224,3 +224,28 @@ def test_mcp_subject_id_validation_rejects_invalid_identifiers():
     for value in ("", "x" * 1025, "contains\x00nul"):
         with pytest.raises(ValueError, match="subject_id"):
             _validated_subject_id(value)
+
+
+
+def test_mcp_api_refuses_redirects_without_following_them():
+    class RedirectResponse:
+        status_code = 307
+        ok = True
+
+        def json(self):
+            return {"success": True, "data": {"unexpected": "redirected"}}
+
+    class RedirectSession:
+        def __init__(self):
+            self.kwargs = None
+
+        def request(self, *args, **kwargs):
+            self.kwargs = kwargs
+            return RedirectResponse()
+
+    api = SynapseAPI("https://synapse.example.com", "secret-test-key", "tenant-a")
+    session = RedirectSession()
+    api.session = session
+    with pytest.raises(RuntimeError, match="redirect refused"):
+        api.request("POST", "/api/memories/erase-subject", json={"subject_id": "opaque"})
+    assert session.kwargs["allow_redirects"] is False
