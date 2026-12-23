@@ -359,10 +359,10 @@ class SQLiteMemoryStore:
                     UPDATE memories
                     SET superseded_by = ?
                     WHERE id = ? AND tenant_id = ?
-                      AND EXISTS (
+                      AND NOT EXISTS (
                           SELECT 1 FROM memories AS successor
                           WHERE successor.id = ?
-                            AND successor.tenant_id = memories.tenant_id
+                            AND successor.tenant_id <> memories.tenant_id
                       )
                     """,
                     (superseded_by, memory_id, tenant_id, superseded_by),
