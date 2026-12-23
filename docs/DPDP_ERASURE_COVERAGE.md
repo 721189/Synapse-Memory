@@ -15,7 +15,7 @@ This is an engineering coverage statement, not a legal conclusion or certificati
 | Embedding/vector columns stored on the memory row | Removed with the matching memory row. | Separate vector services or external indexes are not covered unless independently integrated and verified. |
 | Built-in agent-run retrieval evidence | Removes matching memory_evidence entries by memory ID or subject reference and removes matching supersedes/superseded_by lineage references. Performs an in-transaction post-check. | Run/event history and unrelated evidence remain. |
 | Legacy trace evidence without subject_ref | Attempts ownership resolution through surviving memory rows. | If an orphan cannot be attributed safely, the operation fails closed and returns PARTIAL; it does not guess ownership. |
-| Re-ingestion after successful erasure | Blocks subject-attributed writes using a stable tenant-scoped tombstone reference. | Tombstone checks share the storage transaction/lock boundary with ingestion. The dedicated tombstone key must remain stable and recoverable. |
+| Re-ingestion after successful erasure | Blocks subject-attributed writes using a stable tenant-scoped tombstone reference. | Tombstone checks share the storage transaction/lock boundary with single and bulk ingestion. The dedicated tombstone key must remain stable and recoverable. |
 | Erasure receipts and tombstones | Retained as append-only, pseudonymous audit/blocking records. | They are not erased by the subject-erasure operation. Their retention basis and duration require an approved policy. |
 | In-process caches | No universal cache purge is claimed. | Application, SDK, proxy, or custom caches outside the implemented transaction need a separately verified invalidation adapter. |
 | Backups, snapshots, WAL/PITR archives, replicas and replication slots | Not purged by v0. | Row-level SQL deletion does not sanitize historical database copies or physical storage remnants. |
@@ -33,7 +33,7 @@ Any configured target that fails or cannot be verified must produce PARTIAL or a
 ## Operational prerequisites
 
 1. Configure the subject-reference keyring, stable tombstone key, and Ed25519 receipt signer.
-2. Keep all subject-reference key versions needed to locate existing records. Do not rotate the tombstone key during ordinary key rotation.
+2. Keep all subject-reference key versions needed to locate existing records. Erasure fails closed with a signed PARTIAL receipt if an in-scope memory or trace reference uses an unknown/missing key version. Do not rotate the tombstone key during ordinary key rotation.
 3. Enable SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true when all newly ingested data must be subject-attributable. Custom writers must independently enforce the same rule.
 4. Back up and recover the encryption key, subject-reference keyring, stable tombstone key, receipt-signing private key, and historical receipt-verification public keys through protected secret-management procedures.
 5. Define retention and expiry procedures for backups, replicas, logs, receipts and tombstones before production use.
