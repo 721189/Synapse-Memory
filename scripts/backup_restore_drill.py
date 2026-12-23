@@ -232,7 +232,7 @@ def postgres_drill(database_url):
     try:
         source_count_result = subprocess.run(
             [
-                "psql", "-d", database_url, "-At", "-v", "ON_ERROR_STOP=1",
+                "psql", "-d", database_url, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
@@ -255,7 +255,7 @@ def postgres_drill(database_url):
         subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
         restored_count_result = subprocess.run(
             [
-                "psql", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",
+                "psql", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
