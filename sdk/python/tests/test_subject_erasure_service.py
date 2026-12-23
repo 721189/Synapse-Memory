@@ -114,6 +114,13 @@ def test_subject_reference_key_version_bytes_are_bound_and_immutable():
                     ("kf1:" + "0" * 64, "tenant-a", "v1"),
                 )
             conn.rollback()
+            with pytest.raises(Exception, match="append-only"):
+                conn.execute(
+                    "DELETE FROM subject_ref_key_bindings "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("tenant-a", "v1"),
+                )
+            conn.rollback()
     finally:
         store.close()
 
