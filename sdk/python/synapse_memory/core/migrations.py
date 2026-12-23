@@ -25,7 +25,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
 
 
 @dataclass
@@ -1028,6 +1028,715 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
                 "signed tenant-context verifier ownership, search_path, execute, or private-key "
                 "privilege invariant failed"
             )
+
+
+
+
+def _m14_auth_table_isolation_sqlite(cur: Any) -> None:
+    """v14: PostgreSQL runtime isolation is enforced with RLS; SQLite has no RLS."""
+    return
+
+
+def _m14_auth_table_isolation_postgres(cur: Any) -> None:
+    """v14: isolate API keys and audit rows from raw runtime-role SQL.
+
+    API-key reads are exposed through an exact-hash authentication lookup and a
+    signed-scope listing function. Mutations are exposed through narrowly scoped
+    SECURITY DEFINER functions. Audit reads/appends remain tenant-RLS protected;
+    delete/retention and unattributed failed-auth appends use dedicated functions.
+    """
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not isinstance(migration_role, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role
+    ):
+        raise RuntimeError("cannot resolve a safe migration role for auth-table isolation")
+
+    runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
+        raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
+
+    raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
+        raise RuntimeError(
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
+            "before applying migration v14."
+        )
+
+    # Create the auth tables as migration-owned objects. This also makes the
+    # migration safe on a clean database where auth provisioning follows engine
+    # schema provisioning in the same deployment workflow.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS public.api_keys (
+            key_id VARCHAR(128) PRIMARY KEY,
+            key_hash VARCHAR(128) NOT NULL UNIQUE,
+            name VARCHAR(256) NOT NULL,
+            organization_id VARCHAR(128) NOT NULL,
+            project_id VARCHAR(128) NOT NULL,
+            tenant_id VARCHAR(128) NOT NULL,
+            scopes TEXT NOT NULL,
+            role VARCHAR(64) NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            expires_at DOUBLE PRECISION,
+            created_at DOUBLE PRECISION NOT NULL,
+            last_used_at DOUBLE PRECISION,
+            owner_id TEXT
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS public.auth_audit_logs (
+            id VARCHAR(128) PRIMARY KEY,
+            timestamp DOUBLE PRECISION NOT NULL,
+            key_id VARCHAR(128),
+            tenant_id VARCHAR(128),
+            route VARCHAR(256) NOT NULL,
+            action VARCHAR(64) NOT NULL,
+            outcome VARCHAR(64) NOT NULL,
+            client_ip VARCHAR(64),
+            metadata_json TEXT
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON public.api_keys(key_hash)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_tenant ON public.api_keys(tenant_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON public.auth_audit_logs(timestamp DESC)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant_time ON public.auth_audit_logs(tenant_id, timestamp DESC)")
+
+    # The auth-specific signed scope is separate from memory RLS GUCs. The
+    # wildcard scope is accepted only with a fresh HMAC bound to this login,
+    # backend and transaction; a raw SET app.auth_scope='*' grants nothing.
+    crypto_row = None
+    cur.execute(
+        "SELECT n.nspname FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
+    )
+    crypto_row = cur.fetchone()
+    extension_schema = crypto_row[0] if crypto_row else None
+    if not isinstance(extension_schema, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema
+    ):
+        raise RuntimeError("PostgreSQL pgcrypto extension is required for auth-table isolation")
+    crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
+    role_ident = '"' + migration_role.replace('"', '""') + '"'
+    runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
+
+    cur.execute(f"""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_context_valid(p_scope_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_context$
+        DECLARE
+            v_scope text;
+            v_signature text;
+            v_key bytea;
+            v_message text;
+            v_signature_bytes bytea;
+            v_expected bytea;
+            v_mismatch integer := 0;
+            v_index integer;
+        BEGIN
+            v_scope := NULLIF(pg_catalog.current_setting('app.auth_scope', true), '');
+            v_signature := pg_catalog.current_setting('app.auth_scope_signature', true);
+            IF v_scope IS NULL OR p_scope_id IS NULL
+               OR (v_scope <> '*' AND p_scope_id IS DISTINCT FROM v_scope)
+               OR v_signature IS NULL OR v_signature !~ '^[0-9a-f]{{64}}
+    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
+    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
+    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
+    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
+    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
+    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
+    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
+    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
+    Migration(14, "auth_table_isolation", _m14_auth_table_isolation_sqlite, _m14_auth_table_isolation_postgres),
+]
+
+
+def _applied_versions(cur: Any) -> set:
+    try:
+        cur.execute("SELECT version FROM schema_migrations;")
+        rows = cur.fetchall()
+        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
+    except Exception:
+        # Ledger table doesn't exist yet -> nothing applied.
+        return set()
+
+
+def run_migrations(
+    get_connection: Callable[[], Any],
+    is_postgres: bool,
+    fail_closed: bool = False,
+    close_on_exit: bool = True,
+    owns_connection: bool = True,
+) -> int:
+    """Apply all pending forward migrations. Returns count applied. Idempotent.
+
+    Args:
+        get_connection: Callable returning a fresh connection for this run.
+        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
+        fail_closed: Raise on migration failure instead of skipping.
+        close_on_exit: If True (default), the connection is released when the run
+            finishes. Set False only when the caller keeps the connection alive
+            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
+            schema-init ':memory:' connection.
+        owns_connection: If True (default), treat the returned connection as
+            freshly-owned (non-pooled) and close it in the finally block. Set
+            False when the connection belongs to an external pool that must be
+            returned, not closed. Existing callers can rely on the default True
+            (fresh connection). PGVectorMemoryStore passes a pooled connection
+            and sets this False.
+
+        The connection is closed only when ``owns_connection`` AND
+        ``close_on_exit`` are both True. Otherwise it is handed back through the
+        factory owner's ``_return_connection`` hook (when present) or closed as
+        a last-resort fallback.
+    """
+    applied_total = 0
+    conn = get_connection()
+    should_close = owns_connection and close_on_exit
+    try:
+        cur = conn.cursor()
+        # The ledger (v2) must exist before we can read it; bootstrap directly.
+        _m2_migration_ledger(cur)
+        conn.commit()
+
+        done = _applied_versions(cur)
+        for migration in MIGRATIONS:
+            if migration.version in done:
+                continue
+            fn = migration.postgres if is_postgres else migration.sqlite
+            if fn is None:
+                continue
+            try:
+                fn(cur)
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
+                    if is_postgres
+                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
+                    (migration.version, migration.name, time.time()),
+                )
+                conn.commit()
+                applied_total += 1
+                logger.info("Applied migration v%d: %s", migration.version, migration.name)
+            except Exception as e:
+                conn.rollback()
+                if fail_closed:
+                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
+                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
+    finally:
+        try:
+            if should_close:
+                conn.close()
+            else:
+                # Return pooled connections to the pool instead of closing.
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    owner = getattr(get_connection, "__self__", None)
+                    if owner is not None:
+                        owner._return_connection(conn)
+                    else:
+                        conn.close()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return applied_total
+ THEN
+                RETURN FALSE;
+            END IF;
+            IF pg_catalog.pg_current_xact_id_if_assigned() IS NULL THEN
+                RETURN FALSE;
+            END IF;
+            SELECT hmac_key INTO v_key
+            FROM synapse_private.tenant_context_keys
+            WHERE singleton = TRUE;
+            IF v_key IS NULL OR pg_catalog.octet_length(v_key) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            v_message :=
+                'synapse-memory-auth-v1' || pg_catalog.chr(10)
+                || pg_catalog.current_database() || pg_catalog.chr(10)
+                || session_user || pg_catalog.chr(10)
+                || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
+                || pg_catalog.pg_current_xact_id_if_assigned()::text || pg_catalog.chr(10)
+                || v_scope;
+            v_signature_bytes := pg_catalog.decode(v_signature, 'hex');
+            v_expected := {crypto_schema}.hmac(
+                pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'
+            );
+            IF pg_catalog.octet_length(v_signature_bytes) <> 32
+               OR pg_catalog.octet_length(v_expected) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            FOR v_index IN 0..31 LOOP
+                v_mismatch := v_mismatch
+                    | (pg_catalog.get_byte(v_signature_bytes, v_index)
+                       # pg_catalog.get_byte(v_expected, v_index));
+            END LOOP;
+            RETURN v_mismatch = 0;
+        EXCEPTION WHEN OTHERS THEN
+            RETURN FALSE;
+        END;
+        $synapse_auth_context$;
+    """)
+
+    # API-key table access is mediated by these functions. The lookup function
+    # matches one 64-hex SHA-256 digest and never returns the stored digest.
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_lookup_key(p_key_hash text)
+        RETURNS TABLE (
+            key_id varchar(128), name varchar(256), organization_id varchar(128),
+            project_id varchar(128), tenant_id varchar(128), scopes text,
+            role varchar(64), is_active integer, expires_at double precision,
+            created_at double precision, last_used_at double precision, owner_id text
+        )
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_lookup$
+        BEGIN
+            IF p_key_hash IS NULL OR p_key_hash !~ '^[0-9a-f]{64}
+    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
+    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
+    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
+    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
+    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
+    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
+    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
+    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
+]
+
+
+def _applied_versions(cur: Any) -> set:
+    try:
+        cur.execute("SELECT version FROM schema_migrations;")
+        rows = cur.fetchall()
+        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
+    except Exception:
+        # Ledger table doesn't exist yet -> nothing applied.
+        return set()
+
+
+def run_migrations(
+    get_connection: Callable[[], Any],
+    is_postgres: bool,
+    fail_closed: bool = False,
+    close_on_exit: bool = True,
+    owns_connection: bool = True,
+) -> int:
+    """Apply all pending forward migrations. Returns count applied. Idempotent.
+
+    Args:
+        get_connection: Callable returning a fresh connection for this run.
+        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
+        fail_closed: Raise on migration failure instead of skipping.
+        close_on_exit: If True (default), the connection is released when the run
+            finishes. Set False only when the caller keeps the connection alive
+            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
+            schema-init ':memory:' connection.
+        owns_connection: If True (default), treat the returned connection as
+            freshly-owned (non-pooled) and close it in the finally block. Set
+            False when the connection belongs to an external pool that must be
+            returned, not closed. Existing callers can rely on the default True
+            (fresh connection). PGVectorMemoryStore passes a pooled connection
+            and sets this False.
+
+        The connection is closed only when ``owns_connection`` AND
+        ``close_on_exit`` are both True. Otherwise it is handed back through the
+        factory owner's ``_return_connection`` hook (when present) or closed as
+        a last-resort fallback.
+    """
+    applied_total = 0
+    conn = get_connection()
+    should_close = owns_connection and close_on_exit
+    try:
+        cur = conn.cursor()
+        # The ledger (v2) must exist before we can read it; bootstrap directly.
+        _m2_migration_ledger(cur)
+        conn.commit()
+
+        done = _applied_versions(cur)
+        for migration in MIGRATIONS:
+            if migration.version in done:
+                continue
+            fn = migration.postgres if is_postgres else migration.sqlite
+            if fn is None:
+                continue
+            try:
+                fn(cur)
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
+                    if is_postgres
+                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
+                    (migration.version, migration.name, time.time()),
+                )
+                conn.commit()
+                applied_total += 1
+                logger.info("Applied migration v%d: %s", migration.version, migration.name)
+            except Exception as e:
+                conn.rollback()
+                if fail_closed:
+                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
+                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
+    finally:
+        try:
+            if should_close:
+                conn.close()
+            else:
+                # Return pooled connections to the pool instead of closing.
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    owner = getattr(get_connection, "__self__", None)
+                    if owner is not None:
+                        owner._return_connection(conn)
+                    else:
+                        conn.close()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return applied_total
+ THEN
+                RETURN;
+            END IF;
+            RETURN QUERY
+            SELECT k.key_id, k.name, k.organization_id, k.project_id, k.tenant_id,
+                   k.scopes, k.role, k.is_active, k.expires_at, k.created_at,
+                   k.last_used_at, k.owner_id
+            FROM public.api_keys AS k
+            WHERE k.key_hash = p_key_hash
+            LIMIT 1;
+        END;
+        $synapse_auth_lookup$;
+    """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_list_keys(p_organization_id text DEFAULT NULL)
+        RETURNS TABLE (
+            key_id varchar(128), name varchar(256), organization_id varchar(128),
+            project_id varchar(128), tenant_id varchar(128), scopes text,
+            role varchar(64), is_active integer, expires_at double precision,
+            created_at double precision, last_used_at double precision, owner_id text
+        )
+        LANGUAGE sql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_list$
+            SELECT k.key_id, k.name, k.organization_id, k.project_id, k.tenant_id,
+                   k.scopes, k.role, k.is_active, k.expires_at, k.created_at,
+                   k.last_used_at, k.owner_id
+            FROM public.api_keys AS k
+            WHERE (p_organization_id IS NULL OR k.organization_id = p_organization_id)
+              AND public.synapse_auth_context_valid(k.organization_id)
+            ORDER BY k.created_at DESC
+        $synapse_auth_list$;
+    """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_create_key(
+            p_key_id text, p_key_hash text, p_name text, p_organization_id text,
+            p_project_id text, p_tenant_id text, p_scopes text, p_role text,
+            p_expires_at double precision, p_created_at double precision,
+            p_owner_id text
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_create$
+        BEGIN
+            IF p_key_hash IS NULL OR p_key_hash !~ '^[0-9a-f]{64}
+    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
+    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
+    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
+    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
+    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
+    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
+    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
+    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
+]
+
+
+def _applied_versions(cur: Any) -> set:
+    try:
+        cur.execute("SELECT version FROM schema_migrations;")
+        rows = cur.fetchall()
+        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
+    except Exception:
+        # Ledger table doesn't exist yet -> nothing applied.
+        return set()
+
+
+def run_migrations(
+    get_connection: Callable[[], Any],
+    is_postgres: bool,
+    fail_closed: bool = False,
+    close_on_exit: bool = True,
+    owns_connection: bool = True,
+) -> int:
+    """Apply all pending forward migrations. Returns count applied. Idempotent.
+
+    Args:
+        get_connection: Callable returning a fresh connection for this run.
+        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
+        fail_closed: Raise on migration failure instead of skipping.
+        close_on_exit: If True (default), the connection is released when the run
+            finishes. Set False only when the caller keeps the connection alive
+            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
+            schema-init ':memory:' connection.
+        owns_connection: If True (default), treat the returned connection as
+            freshly-owned (non-pooled) and close it in the finally block. Set
+            False when the connection belongs to an external pool that must be
+            returned, not closed. Existing callers can rely on the default True
+            (fresh connection). PGVectorMemoryStore passes a pooled connection
+            and sets this False.
+
+        The connection is closed only when ``owns_connection`` AND
+        ``close_on_exit`` are both True. Otherwise it is handed back through the
+        factory owner's ``_return_connection`` hook (when present) or closed as
+        a last-resort fallback.
+    """
+    applied_total = 0
+    conn = get_connection()
+    should_close = owns_connection and close_on_exit
+    try:
+        cur = conn.cursor()
+        # The ledger (v2) must exist before we can read it; bootstrap directly.
+        _m2_migration_ledger(cur)
+        conn.commit()
+
+        done = _applied_versions(cur)
+        for migration in MIGRATIONS:
+            if migration.version in done:
+                continue
+            fn = migration.postgres if is_postgres else migration.sqlite
+            if fn is None:
+                continue
+            try:
+                fn(cur)
+                cur.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
+                    if is_postgres
+                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
+                    (migration.version, migration.name, time.time()),
+                )
+                conn.commit()
+                applied_total += 1
+                logger.info("Applied migration v%d: %s", migration.version, migration.name)
+            except Exception as e:
+                conn.rollback()
+                if fail_closed:
+                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
+                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
+    finally:
+        try:
+            if should_close:
+                conn.close()
+            else:
+                # Return pooled connections to the pool instead of closing.
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    owner = getattr(get_connection, "__self__", None)
+                    if owner is not None:
+                        owner._return_connection(conn)
+                    else:
+                        conn.close()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return applied_total
+
+               OR p_organization_id IS NULL OR p_project_id IS NULL
+               OR p_tenant_id IS NULL
+               OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN FALSE;
+            END IF;
+            INSERT INTO public.api_keys (
+                key_id, key_hash, name, organization_id, project_id, tenant_id,
+                scopes, role, is_active, expires_at, created_at, last_used_at, owner_id
+            ) VALUES (
+                p_key_id, p_key_hash, p_name, p_organization_id, p_project_id,
+                p_tenant_id, p_scopes, p_role, 1, p_expires_at, p_created_at,
+                NULL, p_owner_id
+            );
+            RETURN TRUE;
+        END;
+        $synapse_auth_create$;
+    """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_touch_key(
+            p_key_hash text, p_last_used_at double precision
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_touch$
+        BEGIN
+            UPDATE public.api_keys AS k
+               SET last_used_at = p_last_used_at
+             WHERE k.key_hash = p_key_hash
+               AND public.synapse_auth_context_valid(k.organization_id);
+            RETURN FOUND;
+        END;
+        $synapse_auth_touch$;
+    """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_revoke_key(p_key_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_revoke$
+        BEGIN
+            UPDATE public.api_keys AS k
+               SET is_active = 0
+             WHERE k.key_id = p_key_id
+               AND public.synapse_auth_context_valid(k.organization_id);
+            RETURN FOUND;
+        END;
+        $synapse_auth_revoke$;
+    """)
+
+    # Unauthenticated failures have no trustworthy tenant. They are recorded as
+    # NULL-tenant operational events through a function that cannot attach a
+    # caller-supplied tenant or metadata. Tenant-attributed events use RLS.
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_append_unattributed(
+            p_id text, p_timestamp double precision, p_route text,
+            p_action text, p_outcome text, p_client_ip text
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_unattributed$
+        BEGIN
+            IF p_outcome NOT IN ('DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN')
+               OR p_id IS NULL OR length(p_id) > 128
+               OR p_route IS NULL OR length(p_route) > 256
+               OR p_action IS NULL OR length(p_action) > 64
+               OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64) THEN
+                RETURN FALSE;
+            END IF;
+            INSERT INTO public.auth_audit_logs (
+                id, timestamp, key_id, tenant_id, route, action, outcome,
+                client_ip, metadata_json
+            ) VALUES (
+                p_id, p_timestamp, NULL, NULL, p_route, p_action, p_outcome,
+                p_client_ip, NULL
+            );
+            RETURN TRUE;
+        END;
+        $synapse_auth_unattributed$;
+    """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_prune_audit_logs(
+            p_tenant_id text, p_before double precision
+        )
+        RETURNS bigint
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_prune$
+        DECLARE
+            v_deleted bigint;
+        BEGIN
+            DELETE FROM public.auth_audit_logs AS a
+             WHERE a.timestamp < p_before
+               AND public.synapse_auth_context_valid(a.tenant_id)
+               AND (p_tenant_id IS NULL OR p_tenant_id = '*' OR a.tenant_id = p_tenant_id);
+            GET DIAGNOSTICS v_deleted = ROW_COUNT;
+            RETURN v_deleted;
+        END;
+        $synapse_auth_prune$;
+    """)
+
+    # Runtime connections are not table owners. RLS is enabled (but not forced)
+    # so only SECURITY DEFINER functions owned by the migration role can perform
+    # the deliberately narrow pre-auth/global operations. Every tenant-facing
+    # function still checks the signed context explicitly.
+    cur.execute("ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE public.api_keys NO FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS auth_api_keys_org_policy ON public.api_keys")
+    cur.execute("""
+        CREATE POLICY auth_api_keys_org_policy ON public.api_keys
+        FOR ALL
+        USING (public.synapse_auth_context_valid(organization_id))
+        WITH CHECK (public.synapse_auth_context_valid(organization_id))
+    """)
+    cur.execute("ALTER TABLE public.auth_audit_logs ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE public.auth_audit_logs NO FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS auth_audit_logs_tenant_policy ON public.auth_audit_logs")
+    cur.execute("""
+        CREATE POLICY auth_audit_logs_tenant_policy ON public.auth_audit_logs
+        FOR ALL
+        USING (public.synapse_auth_context_valid(tenant_id))
+        WITH CHECK (public.synapse_auth_context_valid(tenant_id))
+    """)
+
+    function_specs = (
+        ("synapse_auth_context_valid", "text"),
+        ("synapse_auth_lookup_key", "text"),
+        ("synapse_auth_list_keys", "text"),
+        ("synapse_auth_create_key", "text, text, text, text, text, text, text, text, double precision, double precision, text"),
+        ("synapse_auth_touch_key", "text, double precision"),
+        ("synapse_auth_revoke_key", "text"),
+        ("synapse_auth_append_unattributed", "text, double precision, text, text, text, text"),
+        ("synapse_auth_prune_audit_logs", "text, double precision"),
+    )
+    for function_name, identity_args in function_specs:
+        cur.execute(
+            f"ALTER FUNCTION public.{function_name}({identity_args}) OWNER TO {role_ident}"
+        )
+        cur.execute(
+            f"REVOKE ALL ON FUNCTION public.{function_name}({identity_args}) FROM PUBLIC"
+        )
+        cur.execute(
+            f"GRANT EXECUTE ON FUNCTION public.{function_name}({identity_args}) TO {runtime_ident}"
+        )
+
+    # Remove all direct API-key table access. Audit SELECT/INSERT remain safe
+    # because the signed tenant policy filters rows and rejects unsigned writes;
+    # UPDATE/DELETE are not part of the runtime contract.
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
+    cur.execute("GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO " + runtime_ident)
 
 
 MIGRATIONS: List[Migration] = [
