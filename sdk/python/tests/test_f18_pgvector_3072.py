@@ -127,7 +127,7 @@ class _FakePolicyCursor:
 
 class TestSignedTenantRLSPolicyContract(unittest.TestCase):
     def test_tenant_table_policy_requires_signed_verifier(self) -> None:
-        valid_expression = "public.synapse_tenant_context_valid(tenant_id)"
+        valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
         valid = (
             "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
             valid_expression, valid_expression,
@@ -153,7 +153,7 @@ class TestSignedTenantRLSPolicyContract(unittest.TestCase):
         )
 
     def test_memories_policy_requires_signed_verifier_not_raw_guc(self) -> None:
-        valid_expression = "synapse_tenant_context_valid(tenant_id)"
+        valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
         valid = (
             "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
             valid_expression, valid_expression,
