@@ -27,7 +27,7 @@ class FakeResponse:
 class TestClientRetryPolicy(unittest.TestCase):
     def setUp(self):
         self.client = SynapseClient(
-            base_url="http://synapse.test",
+            base_url="http://127.0.0.1:8008",
             api_key="syn_live_test",
             tenant_id="tenant-test",
             timeout=1,
