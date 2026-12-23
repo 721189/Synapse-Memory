@@ -271,7 +271,7 @@ class SQLiteMemoryStore:
                 if cursor.fetchone() is not None:
                     raise RuntimeError("subject_erased")
             cursor.execute("""
-                INSERT OR REPLACE INTO memories (
+                INSERT INTO memories (
                     id, tenant_id, subject_ref, tombstone_ref, content, category, confidence, created_at,
                     last_accessed_at, access_count, token_cost,
                     embedding, feedback_multiplier, embedding_dimension, model_version,
@@ -279,6 +279,32 @@ class SQLiteMemoryStore:
                     valid_from, valid_until, trust_level, supersession_reason,
                     retracted_at, retraction_reason
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    subject_ref = excluded.subject_ref,
+                    tombstone_ref = excluded.tombstone_ref,
+                    content = excluded.content,
+                    category = excluded.category,
+                    confidence = excluded.confidence,
+                    created_at = excluded.created_at,
+                    last_accessed_at = excluded.last_accessed_at,
+                    access_count = excluded.access_count,
+                    token_cost = excluded.token_cost,
+                    embedding = excluded.embedding,
+                    feedback_multiplier = excluded.feedback_multiplier,
+                    embedding_dimension = excluded.embedding_dimension,
+                    model_version = excluded.model_version,
+                    supersedes = excluded.supersedes,
+                    superseded_by = excluded.superseded_by,
+                    source_type = excluded.source_type,
+                    source_id = excluded.source_id,
+                    observed_at = excluded.observed_at,
+                    valid_from = excluded.valid_from,
+                    valid_until = excluded.valid_until,
+                    trust_level = excluded.trust_level,
+                    supersession_reason = excluded.supersession_reason,
+                    retracted_at = excluded.retracted_at,
+                    retraction_reason = excluded.retraction_reason
+                WHERE memories.tenant_id = excluded.tenant_id
             """, (
                 memory["id"],
                 tenant_id,
@@ -307,6 +333,8 @@ class SQLiteMemoryStore:
                 memory.get("retracted_at"),
                 memory.get("retraction_reason"),
             ))
+            if cursor.rowcount == 0:
+                raise RuntimeError("memory_id_conflict")
             conn.commit()
 
     def mark_superseded(self, memory_id: str, superseded_by: str, tenant_id: Optional[str] = None) -> None:
