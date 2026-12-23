@@ -22,7 +22,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 @dataclass
@@ -513,6 +513,65 @@ def _m10_subject_erasure_tombstones_postgres(cur: Any) -> None:
     )
 
 
+def _m11_receipt_head_advance_sqlite(cur: Any) -> None:
+    """v11: Advance the per-tenant chain head only as a side effect of receipt insertion."""
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_advance_head;")
+    cur.execute(
+        """
+        CREATE TRIGGER trg_erasure_receipts_advance_head
+        AFTER INSERT ON erasure_receipts
+        BEGIN
+            UPDATE erasure_receipt_heads
+            SET last_receipt_hash = NEW.payload_sha256,
+                updated_at = NEW.created_at
+            WHERE tenant_id = NEW.tenant_id;
+            SELECT CASE WHEN changes() != 1
+                THEN RAISE(ABORT, 'erasure receipt chain head is missing')
+            END;
+        END;
+        """
+    )
+
+
+def _m11_receipt_head_advance_postgres(cur: Any) -> None:
+    """v11: Move receipt-head mutation into an owner-controlled insert trigger."""
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION advance_erasure_receipt_head()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog, public
+        AS $
+        BEGIN
+            UPDATE public.erasure_receipt_heads
+            SET last_receipt_hash = NEW.payload_sha256,
+                updated_at = NEW.created_at
+            WHERE tenant_id = NEW.tenant_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'erasure receipt chain head is missing';
+            END IF;
+            RETURN NEW;
+        END;
+        $;
+        """
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC;"
+    )
+    cur.execute(
+        "DROP TRIGGER IF EXISTS trg_erasure_receipts_advance_head ON public.erasure_receipts;"
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER trg_erasure_receipts_advance_head
+        AFTER INSERT ON public.erasure_receipts
+        FOR EACH ROW
+        EXECUTE FUNCTION public.advance_erasure_receipt_head();
+        """
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -524,6 +583,7 @@ MIGRATIONS: List[Migration] = [
     Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
     Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
     Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
 ]
 
 
