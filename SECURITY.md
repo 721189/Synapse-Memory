@@ -56,6 +56,7 @@ To help us triage and resolve the issue quickly, please include:
      export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+     # Generate once for initial provisioning; persist it and reuse unchanged.
      export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
