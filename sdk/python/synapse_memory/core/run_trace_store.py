@@ -531,21 +531,17 @@ class RunTraceStore:
             if int(run_row["schema_version"]) != schema_version:
                 raise RunConflictError("event schema version does not match the run.")
 
-            # Subject-attributed retrieval evidence must still refer to a live
-            # memory owned by that subject at the point the event is committed.
-            # The tenant trace-write lock is already held by _session(), so an
-            # erasure cannot scrub/post-check and then have stale evidence land
-            # behind it. A concurrent hard-delete either wins first (and this
-            # validation rejects the stale event) or waits for this write and
-            # then scrubs the newly committed evidence.
+            # Every retrieval evidence ID must still resolve to a live memory
+            # in this tenant when the event is committed. Public API callers may
+            # not supply subject_ref, so checking only attributed entries would
+            # allow stale orphan IDs to be appended after a completed erasure.
+            # The tenant trace-write lock is already held by _session(): erasure
+            # cannot scrub/post-check and then have stale evidence land behind it.
             if event_type == RunEventType.MEMORY_RETRIEVAL.value:
                 metadata = json.loads(metadata_json)
-                attributed = [
-                    item for item in metadata.get("memory_evidence", [])
-                    if item.get("subject_ref") is not None
-                ]
-                if attributed:
-                    evidence_ids = [item["memory_id"] for item in attributed]
+                evidence = metadata.get("memory_evidence", [])
+                if evidence:
+                    evidence_ids = [item["memory_id"] for item in evidence]
                     marks = ", ".join(p for _ in evidence_ids)
                     cur.execute(
                         f"SELECT id, subject_ref FROM memories "
@@ -557,8 +553,12 @@ class RunTraceStore:
                         memory_record = _as_dict(cur, memory_row)
                         live_refs[str(memory_record["id"])] = memory_record["subject_ref"]
                     if any(
-                        live_refs.get(item["memory_id"]) != item["subject_ref"]
-                        for item in attributed
+                        item["memory_id"] not in live_refs
+                        or (
+                            item.get("subject_ref") is not None
+                            and live_refs[item["memory_id"]] != item["subject_ref"]
+                        )
+                        for item in evidence
                     ):
                         raise RunConflictError(
                             "retrieval evidence references a missing memory or mismatched subject."
