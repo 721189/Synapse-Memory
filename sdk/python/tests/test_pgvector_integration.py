@@ -300,6 +300,56 @@ class TestPGVectorIntegration(unittest.TestCase):
                 auto_init=True
             )
 
+    def test_upsert_cannot_reassign_memory_id_across_tenants(self):
+        memory_id = "tenant_collision_" + uuid.uuid4().hex
+        original = {
+            "id": memory_id,
+            "content": "tenant A original",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant_collision_a",
+        }
+        self.store.insert_memory(original)
+
+        replacement = dict(original)
+        replacement["tenant_id"] = "tenant_collision_b"
+        replacement["content"] = "tenant B attempted overwrite"
+        with self.assertRaises(Exception):
+            self.store.insert_memory(replacement)
+
+        stored_a = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        stored_b = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_b")
+        self.assertIsNotNone(stored_a)
+        self.assertEqual(stored_a["content"], "tenant A original")
+        self.assertIsNone(stored_b)
+
+    def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
+        tenant_a = "empty_scope_a_" + uuid.uuid4().hex
+        tenant_b = "empty_scope_b_" + uuid.uuid4().hex
+        memory_a = {
+            "id": "empty_scope_mem_a_" + uuid.uuid4().hex,
+            "content": "tenant A record",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_a,
+        }
+        memory_b = dict(memory_a)
+        memory_b["id"] = "empty_scope_mem_b_" + uuid.uuid4().hex
+        memory_b["tenant_id"] = tenant_b
+        self.store.insert_memory(memory_a)
+        self.store.insert_memory(memory_b)
+
+        self.assertEqual(self.store.count_memories(tenant_id=""), 0)
+        self.store.delete_memory(memory_a["id"], tenant_id="")
+        self.assertIsNotNone(self.store.get_memory_by_id(memory_a["id"], tenant_id=tenant_a))
+        self.assertEqual(self.store.clear_memories(tenant_id=""), 0)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_a), 1)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_b), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
