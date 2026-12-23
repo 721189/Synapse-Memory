@@ -878,7 +878,14 @@ class SecurityManager:
                 record.owner_id,
             )
             if self._is_postgres:
-                self._set_auth_context(cur, record.organization_id)
+                requires_system_scope = (
+                    record.role == "platform_admin"
+                    or bool(_ADMIN_ONLY_SCOPES.intersection(record.scopes))
+                )
+                if requires_system_scope:
+                    self._set_auth_context(cur, None, system_scope=True)
+                else:
+                    self._set_auth_context(cur, record.organization_id)
                 cur.execute(
                     "SELECT public.synapse_auth_create_key("
                     "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
