@@ -309,6 +309,7 @@ jobs:
         env:
           SYNAPSE_API_KEY: ci-dummy-key
           SYNAPSE_ENCRYPTION_KEY: 2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0=
+          SYNAPSE_TENANT_CONTEXT_HMAC_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           POSTGRES_PASSWORD: ci-dummy-postgres
           SYNAPSE_ADMIN_DB_PASSWORD: ci-dummy-admin-password
           SYNAPSE_APP_DB_PASSWORD: ci-dummy-app-password
