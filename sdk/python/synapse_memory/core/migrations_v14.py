@@ -23,6 +23,8 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
         raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
+    if runtime_role == migration_role:
+        raise RuntimeError("migration and runtime database roles must be distinct")
     context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", context_key):
         raise RuntimeError(
@@ -145,6 +147,16 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
     """.replace("__CRYPTO_SCHEMA__", crypto_schema)
     cur.execute(context_function)
 
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_has_any_keys()
+        RETURNS boolean
+        LANGUAGE sql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_has_any$
+            SELECT EXISTS (SELECT 1 FROM public.api_keys)
+        $synapse_auth_has_any$;
+    """)
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.synapse_auth_lookup_key(p_key_hash text)
         RETURNS TABLE (
@@ -307,7 +319,8 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         SET search_path = pg_catalog
         AS $synapse_auth_unattributed$
         BEGIN
-            IF p_outcome IS NULL OR p_outcome NOT IN (
+            IF NOT public.synapse_auth_context_valid('*')
+               OR p_outcome IS NULL OR p_outcome NOT IN (
                 'DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN'
             ) OR p_id IS NULL OR length(p_id) > 128
                OR p_route IS NULL OR length(p_route) > 256
@@ -377,6 +390,7 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
     cur.execute("ALTER TABLE public.auth_audit_logs OWNER TO " + role_ident)
     function_specs = (
         ("synapse_auth_context_valid", "text"),
+        ("synapse_auth_has_any_keys", ""),
         ("synapse_auth_lookup_key", "text"),
         ("synapse_auth_list_keys", "text"),
         ("synapse_auth_create_key", "text, text, text, text, text, text, text, text, double precision, double precision, text"),
