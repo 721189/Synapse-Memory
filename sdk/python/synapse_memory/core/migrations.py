@@ -13,6 +13,7 @@ Adding a migration:
 Never edit an already-released migration — add a new one.
 """
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 @dataclass
@@ -572,6 +573,66 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
     )
 
 
+def _m12_tombstone_tenant_key_binding_sqlite(cur: Any) -> None:
+    """v12: Persist the tombstone-key tenant binding in the receipt-chain head."""
+    _add_column_if_missing(cur, "erasure_receipt_heads", "tenant_ref", "VARCHAR(68)")
+    cur.execute(
+        "SELECT tenant_id, payload_json FROM erasure_receipts "
+        "ORDER BY tenant_id, created_at DESC"
+    )
+    bindings = {}
+    for row in cur.fetchall():
+        tenant_id, raw_payload = row[0], row[1]
+        try:
+            payload = json.loads(raw_payload)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
+        tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+        if not isinstance(tenant_ref, str) or len(tenant_ref) != 68 or not tenant_ref.startswith("tr1:"):
+            raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
+        previous = bindings.setdefault(tenant_id, tenant_ref)
+        if previous != tenant_ref:
+            raise RuntimeError("receipt history contains multiple tenant-key bindings")
+    for tenant_id, tenant_ref in bindings.items():
+        cur.execute(
+            "UPDATE erasure_receipt_heads SET tenant_ref = ? "
+            "WHERE tenant_id = ? AND tenant_ref IS NULL",
+            (tenant_ref, tenant_id),
+        )
+        if cur.rowcount != 1:
+            raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+
+
+def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
+    """v12: Persist the tombstone-key tenant binding in the receipt-chain head."""
+    _add_column_if_missing(cur, "erasure_receipt_heads", "tenant_ref", "VARCHAR(68)")
+    cur.execute(
+        "SELECT tenant_id, payload_json FROM erasure_receipts "
+        "ORDER BY tenant_id, created_at DESC"
+    )
+    bindings = {}
+    for row in cur.fetchall():
+        tenant_id, raw_payload = row[0], row[1]
+        try:
+            payload = json.loads(raw_payload)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
+        tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+        if not isinstance(tenant_ref, str) or len(tenant_ref) != 68 or not tenant_ref.startswith("tr1:"):
+            raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
+        previous = bindings.setdefault(tenant_id, tenant_ref)
+        if previous != tenant_ref:
+            raise RuntimeError("receipt history contains multiple tenant-key bindings")
+    for tenant_id, tenant_ref in bindings.items():
+        cur.execute(
+            "UPDATE erasure_receipt_heads SET tenant_ref = %s "
+            "WHERE tenant_id = %s AND tenant_ref IS NULL",
+            (tenant_ref, tenant_id),
+        )
+        if cur.rowcount != 1:
+            raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -584,6 +645,7 @@ MIGRATIONS: List[Migration] = [
     Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
     Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
     Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
 ]
 
 
