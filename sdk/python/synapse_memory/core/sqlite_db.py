@@ -240,6 +240,19 @@ class SQLiteMemoryStore:
             tenant_id = "default"
         if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
             raise ValueError("tenant_id must match [A-Za-z0-9_.-] and be 1-128 characters")
+        lineage_refs = []
+        for lineage_field in ("supersedes", "superseded_by"):
+            lineage_id = memory.get(lineage_field)
+            if lineage_id is None:
+                continue
+            if (
+                not isinstance(lineage_id, str)
+                or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", lineage_id) is None
+            ):
+                raise ValueError(f"{lineage_field} must be a safe memory identifier")
+            if lineage_id == memory.get("id"):
+                raise ValueError(f"{lineage_field} cannot reference the memory itself")
+            lineage_refs.append(lineage_id)
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
         require_attribution = (
@@ -269,6 +282,16 @@ class SQLiteMemoryStore:
             # its subject lookup, delete, and post-check.
             conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
+            # Lineage pointers are integrity-bearing references. Validate them
+            # inside the write transaction so a caller cannot store another
+            # tenant's opaque memory ID or point at a nonexistent row.
+            for lineage_id in lineage_refs:
+                cursor.execute(
+                    "SELECT 1 FROM memories WHERE id = ? AND tenant_id = ?",
+                    (lineage_id, tenant_id),
+                )
+                if cursor.fetchone() is None:
+                    raise RuntimeError("memory_lineage_tenant_violation")
             if tombstone_ref is not None:
                 cursor.execute(
                     "SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
