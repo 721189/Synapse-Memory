@@ -332,6 +332,39 @@ class TestPGVectorIntegration(unittest.TestCase):
         self.assertIsNotNone(stored_updated)
         self.assertEqual(stored_updated["content"], "tenant A valid update")
 
+    def test_supersession_links_cannot_cross_tenant_boundaries(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_a_" + suffix
+        tenant_b = "lineage_b_" + suffix
+        old_id = "lineage_old_" + suffix
+        new_a_id = "lineage_new_a_" + suffix
+        new_b_id = "lineage_new_b_" + suffix
+
+        def create(memory_id, tenant_id):
+            self.store.insert_memory({
+                "id": memory_id,
+                "content": "synthetic lineage record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            })
+
+        create(old_id, tenant_a)
+        create(new_b_id, tenant_b)
+        self.store.mark_superseded(old_id, new_b_id, tenant_id=tenant_a)
+        old = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(old)
+        self.assertIsNone(old.get("superseded_by"))
+
+        create(new_a_id, tenant_a)
+        self.store.mark_superseded(old_id, new_a_id, tenant_id=tenant_a)
+        updated = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["superseded_by"], new_a_id)
+
+
     def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
         tenant_a = "empty_scope_a_" + uuid.uuid4().hex
         tenant_b = "empty_scope_b_" + uuid.uuid4().hex
