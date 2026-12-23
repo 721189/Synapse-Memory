@@ -1140,12 +1140,11 @@ class SecurityManager:
         outcome: str,
         client_ip: Optional[str],
         metadata_json: Optional[str] = None,
-    ) -> None:
-        """Buffer an audit row. Rows are flushed in batches (one connection,
-        one transaction) so the auth hot path never opens a dedicated
-        connection per audit event. Never raises."""
+    ) -> str:
+        """Queue an audit row and return its stable buffer identifier."""
+        record_id = f"audit_{secrets.token_hex(8)}"
         record = (
-            f"audit_{secrets.token_hex(8)}",
+            record_id,
             time.time(),
             key_id,
             tenant_id,
@@ -1162,21 +1161,24 @@ class SecurityManager:
                 or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
             ):
                 self._flush_audit_buffer_locked()
+        return record_id
 
-    def _flush_audit_buffer_locked(self) -> None:
-        """Write all buffered audit rows in a single connection/transaction.
+    def _flush_audit_buffer_locked(self) -> bool:
+        """Commit the current audit batch; retain it in memory on any failure.
 
-        Must be called with self._auth_lock held. On failure the batch is put
-        back at the head of the buffer so a later flush retries it (audit
-        evidence is never silently dropped).
+        Must be called with self._auth_lock held. Returning True means the batch
+        committed. A failed connection acquisition, insert, or commit restores
+        the full batch at the head of the buffer for a later retry.
         """
         if not self._audit_buffer:
-            return
+            return True
         batch = self._audit_buffer
         self._audit_buffer = []
         self._last_audit_flush = time.time()
-        conn = self._get_connection()
+        conn = None
+        committed = False
         try:
+            conn = self._get_connection()
             cur = conn.cursor()
             sql = self._format_sql(
                 "INSERT INTO auth_audit_logs "
@@ -1185,11 +1187,23 @@ class SecurityManager:
             )
             cur.executemany(sql, batch)
             conn.commit()
+            committed = True
         except Exception as e:
             self._audit_buffer = batch + self._audit_buffer
-            logger.warning(f"Failed to flush auth audit batch ({len(batch)} rows): {e}")
+            logger.warning(
+                "Failed to flush auth audit batch (%d rows): %s",
+                len(batch), e,
+            )
         finally:
-            self._return_connection(conn)
+            if conn is not None:
+                try:
+                    self._return_connection(conn)
+                except Exception as e:
+                    # The commit outcome is already known; a pool-release
+                    # problem must not cause a successfully committed batch to
+                    # be reinserted and duplicated.
+                    logger.warning("Failed to return auth audit connection: %s", e)
+        return committed
 
     def log_audit_action(
         self,
@@ -1201,19 +1215,19 @@ class SecurityManager:
         metadata: Optional[Dict[str, Any]] = None,
         route: str = "/",
         client_ip: Optional[str] = None,
-    ) -> None:
-        """Public action-level audit writer for gateway data-plane events.
+        force_flush: bool = False,
+    ) -> bool:
+        """Record an action; optionally require its row to be committed before returning.
 
-        Wraps the internal _log_audit record with resource/status context so
-        destructive operations (bulk clears, GDPR deletes, retention prunes)
-        leave a queryable compliance trail. Never raises — audit must not
-        break the data path it observes.
+        Subject-erasure callers use force_flush=True so the receipt digest is
+        queryable in auth_audit_logs before the HTTP response is sent. Failure
+        returns False and leaves the row buffered for retry; the signed erasure
+        receipt remains the authoritative durable evidence.
         """
         outcome = f"{action}:{status}" if resource == "memories" else f"{action}:{status}:{resource}"
         # Persist only the receipt digest for subject-erasure events. Other
         # action metadata may contain free-form/user-derived values and remains
-        # out of the structured audit table unless a future schema explicitly
-        # classifies it as safe to persist.
+        # out of the structured audit table unless explicitly classified safe.
         persisted_metadata_json = None
         safe_metadata = metadata
         if action == "SUBJECT_ERASURE":
@@ -1233,7 +1247,7 @@ class SecurityManager:
                         allow_nan=False,
                     )
         try:
-            self._log_audit(
+            record_id = self._log_audit(
                 actor_key_id, tenant_id, route, action, outcome, client_ip,
                 metadata_json=persisted_metadata_json,
             )
@@ -1242,8 +1256,16 @@ class SecurityManager:
                     "audit action=%s actor=%s tenant=%s meta=%s",
                     action, actor_key_id, tenant_id, safe_metadata,
                 )
+            if not force_flush:
+                return True
+            with self._auth_lock:
+                self._flush_audit_buffer_locked()
+                return not any(
+                    row[0] == record_id for row in self._audit_buffer
+                )
         except Exception as e:
-            logger.warning(f"Failed to record audit action {action}: {e}")
+            logger.warning("Failed to record audit action %s: %s", action, e)
+            return False
 
     def get_audit_logs(self, limit: int = 100, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         conn = self._get_connection()
