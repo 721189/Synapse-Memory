@@ -1975,7 +1975,8 @@ def bulk_ingest(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="subject_id is required for every bulk item because subject attribution is enforced.",
         )
-    if any(item.subject_id is not None for item in nonempty_items) and subject_ref_keyring is None:
+    keyring = subject_ref_keyring
+    if any(item.subject_id is not None for item in nonempty_items) and keyring is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Subject-level association is not configured.",
@@ -1985,8 +1986,9 @@ def bulk_ingest(
         subject_ref = None
         tombstone_ref = None
         if item.subject_id is not None:
-            subject_ref = subject_ref_keyring.derive(effective_tenant, item.subject_id)
-            tombstone_ref = subject_ref_keyring.derive_tombstone_ref(
+            assert keyring is not None  # narrowed by the complete-batch preflight above
+            subject_ref = keyring.derive(effective_tenant, item.subject_id)
+            tombstone_ref = keyring.derive_tombstone_ref(
                 effective_tenant, item.subject_id
             )
         try:
