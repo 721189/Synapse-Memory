@@ -195,9 +195,104 @@ class PGVectorMemoryStore:
         else:
             roles = [str(value).strip('"').lower() for value in roles_value]
 
-        def normalize(expression: Any) -> str:
-            value = re.sub(r"::(?:text|name)\b", "", str(expression or ""), flags=re.IGNORECASE)
-            return re.sub(r"[\s()]+", "", value).lower()
+        def strip_outer_parentheses(expression: str) -> str:
+            """Strip only parentheses that wrap the entire expression."""
+            value = expression.strip()
+            while value.startswith("("):
+                depth = 0
+                in_single = False
+                in_double = False
+                closes_at_end = False
+                index = 0
+                while index < len(value):
+                    character = value[index]
+                    if in_single:
+                        if character == "'" and index + 1 < len(value) and value[index + 1] == "'":
+                            index += 2
+                            continue
+                        if character == "'":
+                            in_single = False
+                    elif in_double:
+                        if character == '"' and index + 1 < len(value) and value[index + 1] == '"':
+                            index += 2
+                            continue
+                        if character == '"':
+                            in_double = False
+                    elif character == "'":
+                        in_single = True
+                    elif character == '"':
+                        in_double = True
+                    elif character == "(":
+                        depth += 1
+                    elif character == ")":
+                        depth -= 1
+                        if depth == 0:
+                            closes_at_end = index == len(value) - 1
+                            break
+                    index += 1
+                if not closes_at_end:
+                    break
+                value = value[1:-1].strip()
+            return value
+
+        def split_top_level(expression: str, keyword: str) -> List[str]:
+            """Split on a boolean operator only when outside SQL strings and groups."""
+            pieces = []
+            depth = 0
+            in_single = False
+            in_double = False
+            start = 0
+            index = 0
+            upper = expression.upper()
+            while index < len(expression):
+                character = expression[index]
+                if in_single:
+                    if character == "'" and index + 1 < len(expression) and expression[index + 1] == "'":
+                        index += 2
+                        continue
+                    if character == "'":
+                        in_single = False
+                elif in_double:
+                    if character == '"' and index + 1 < len(expression) and expression[index + 1] == '"':
+                        index += 2
+                        continue
+                    if character == '"':
+                        in_double = False
+                elif character == "'":
+                    in_single = True
+                elif character == '"':
+                    in_double = True
+                elif character == "(":
+                    depth += 1
+                elif character == ")":
+                    depth -= 1
+                elif depth == 0 and upper.startswith(keyword, index):
+                    before = expression[index - 1] if index else " "
+                    after_index = index + len(keyword)
+                    after = expression[after_index] if after_index < len(expression) else " "
+                    if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+                        pieces.append(expression[start:index].strip())
+                        start = after_index
+                        index = after_index
+                        continue
+                index += 1
+            if not pieces:
+                return [expression.strip()]
+            pieces.append(expression[start:].strip())
+            return pieces
+
+        def predicate_ast(expression: Any) -> Any:
+            """Parse policy boolean grouping so AND/OR precedence is not erased."""
+            value = strip_outer_parentheses(str(expression or ""))
+            parts = split_top_level(value, "OR")
+            if len(parts) > 1:
+                return ("OR", tuple(predicate_ast(part) for part in parts))
+            parts = split_top_level(value, "AND")
+            if len(parts) > 1:
+                return ("AND", tuple(predicate_ast(part) for part in parts))
+            atom = re.sub(r"::(?:text|name)\b", "", value, flags=re.IGNORECASE)
+            atom = re.sub(r"\s+", "", atom).lower()
+            return ("ATOM", atom)
 
         tenant_predicate = (
             "tenant_id = NULLIF(current_setting('app.current_tenant', true), '') "
@@ -209,14 +304,14 @@ class PGVectorMemoryStore:
                 f" OR (current_user = '{admin_role}' "
                 "AND current_setting('app.admin_bypass_rls', true) = 'on')"
             )
-        expected = normalize(expected_expression)
+        expected = predicate_ast(expected_expression)
         return bool(
             values.get("policyname") == expected_policy_name
             and str(values.get("cmd", "")).upper() == "ALL"
             and str(values.get("permissive", "")).upper() == "PERMISSIVE"
             and roles == ["public"]
-            and normalize(values.get("qual")) == expected
-            and normalize(values.get("with_check")) == expected
+            and predicate_ast(values.get("qual")) == expected
+            and predicate_ast(values.get("with_check")) == expected
         )
 
     def _tenant_rls_policy_is_valid(
