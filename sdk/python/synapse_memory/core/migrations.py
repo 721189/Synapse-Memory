@@ -1301,7 +1301,7 @@ def run_migrations(
         RETURNS TABLE (
             key_id varchar(128), name varchar(256), organization_id varchar(128),
             project_id varchar(128), tenant_id varchar(128), scopes text,
-            role varchar(64), is_active integer, expires_at double precision,
+            "role" varchar(64), is_active integer, expires_at double precision,
             created_at double precision, last_used_at double precision, owner_id text
         )
         LANGUAGE plpgsql
@@ -1611,6 +1611,8 @@ def run_migrations(
             UPDATE public.api_keys AS k
                SET last_used_at = p_last_used_at
              WHERE k.key_hash = p_key_hash
+               AND k.is_active = 1
+               AND (k.expires_at IS NULL OR k.expires_at > p_last_used_at)
                AND public.synapse_auth_context_valid(k.organization_id);
             RETURN FOUND;
         END;
@@ -1745,6 +1747,8 @@ def run_migrations(
     # Remove all direct API-key table access. Audit SELECT/INSERT remain safe
     # because the signed tenant policy filters rows and rejects unsigned writes;
     # UPDATE/DELETE are not part of the runtime contract.
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM PUBLIC")
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM PUBLIC")
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM " + runtime_ident)
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM " + runtime_ident)
     cur.execute("GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO " + runtime_ident)
