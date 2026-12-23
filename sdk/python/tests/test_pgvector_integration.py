@@ -841,6 +841,32 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
 
+        # The signed receipt insert must advance the tenant chain head through
+        # the owner-controlled trigger; the runtime role may read but must not
+        # directly rewrite that state.
+        head_conn = self.store._get_connection()
+        try:
+            with head_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                head = cur.fetchone()
+                self.assertIsNotNone(head)
+                self.assertEqual(head[0], result["receipt_hash"])
+            head_conn.rollback()
+            with head_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "UPDATE erasure_receipt_heads SET last_receipt_hash = %s WHERE tenant_id = %s",
+                        ("f" * 64, self.tenant_id),
+                    )
+            head_conn.rollback()
+        finally:
+            self.store._return_connection(head_conn)
+
         with self.assertRaisesRegex(RuntimeError, "subject_erased"):
             self.store.insert_memory(
                 self._memory("replay_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
