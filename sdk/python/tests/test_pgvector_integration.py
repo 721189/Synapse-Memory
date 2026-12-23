@@ -1152,6 +1152,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
     def test_runtime_auth_manager_uses_exact_hash_lookup_and_signed_org_scope(self):
         """The real runtime role can auth one known token without table enumeration."""
+        # A runtime credential must never enter the DDL/root-bootstrap path.
+        with self.assertRaisesRegex(RuntimeError, "auth schema creation/root-key bootstrap is admin-only"):
+            SecurityManager(connection_string=self.app_url, fail_closed=True)
+
         suffix = uuid.uuid4().hex[:12]
         org_a = "auth_org_a_" + suffix
         org_b = "auth_org_b_" + suffix
@@ -1197,6 +1201,28 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 role="developer",
             )
             key_ids = [record_a.key_id, record_b.key_id]
+
+            # SECURITY DEFINER functions are not generic table proxies: without
+            # a transaction-bound signed org/system scope they reveal no rows
+            # and cannot revoke or prune anything.
+            raw = psycopg2.connect(self.app_url)
+            try:
+                with raw.cursor() as cur:
+                    cur.execute("SELECT * FROM public.synapse_auth_list_keys(NULL)")
+                    self.assertEqual(cur.fetchall(), [])
+                    cur.execute(
+                        "SELECT public.synapse_auth_revoke_key(%s)",
+                        (record_a.key_id,),
+                    )
+                    self.assertFalse(cur.fetchone()[0])
+                    cur.execute(
+                        "SELECT public.synapse_auth_prune_audit_logs(NULL, %s)",
+                        (time.time(),),
+                    )
+                    self.assertEqual(cur.fetchone()[0], 0)
+                raw.rollback()
+            finally:
+                raw.close()
 
             invalid_allowed, _, invalid_reason = runtime_auth.validate_api_key(
                 "invalid-token-for-auth-isolation", route=route
