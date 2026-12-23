@@ -162,7 +162,7 @@ jobs:
           import os
           key = hashlib.sha256(b"SynapseMemory ephemeral CI tenant-context key").hexdigest()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
-              env_file.write("SYNAPSE_TENANT_CONTEXT_HMAC_KEY=" + key + "\\n")
+              env_file.write("SYNAPSE_TENANT_CONTEXT_HMAC_KEY=" + key + "\n")
           PY
 
 
