@@ -41,6 +41,7 @@ from synapse_memory.core.auth import (
     APIKeyRecord,
     can_create_api_key,
     can_assign_memory_trust,
+    effective_role,
     is_platform_admin,
     tenant_selection_allowed,
 )
@@ -803,7 +804,26 @@ class RevokeKeyRequest(SynapseAPIModel):
     key_id: str = Field(..., min_length=1, max_length=128)
 
 
+AUTH_KEYS_LIST_SCOPE = "auth:keys:list"
 AUTH_KEYS_CREATE_SCOPE = "auth:keys:create"
+AUTH_KEYS_REVOKE_SCOPE = "auth:keys:revoke"
+AUTH_KEYS_ROTATE_SCOPE = "auth:keys:rotate"
+AUDIT_READ_SCOPE = "security:audit:read"
+AUDIT_EXPORT_SCOPE = "security:audit:export"
+AUDIT_PRUNE_SCOPE = "security:audit:prune"
+
+
+def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
+    """Return only keys visible inside the caller's authorization boundary."""
+    global_scope = security_manager.can_manage_global_api_keys(principal)
+    organization_id = None if global_scope else principal.organization_id
+    keys = security_manager.list_api_keys(
+        organization_id=organization_id, system_scope=global_scope
+    )
+    if effective_role(principal) == "workspace_admin":
+        tenant_id = (principal.tenant_id or "").strip()
+        return [key for key in keys if (key.get("tenant_id") or "").strip() == tenant_id]
+    return keys
 
 
 # --- Telemetry (no auth) ---
@@ -1817,16 +1837,7 @@ def list_api_keys(
     principal: APIKeyRecord = Depends(require_scope("admin"))
 ):
     """Lists registered API keys without exposing secrets."""
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
-    return envelope(
-        {
-            "keys": security_manager.list_api_keys(
-                organization_id=scoped_org, system_scope=system_scope
-            )
-        },
-        request,
-    )
+    return envelope({"keys": _list_authorized_api_keys(principal)}, request)
 
 
 @app.post("/api/auth/keys/revoke", tags=["Enterprise Security"])
@@ -1840,12 +1851,9 @@ def revoke_api_key(
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
     target = next(
-        (k for k in security_manager.list_api_keys(
-            organization_id=scoped_org, system_scope=system_scope
-         ) if k.get("key_id") == payload.key_id),
+        (key for key in _list_authorized_api_keys(principal)
+         if key.get("key_id") == payload.key_id),
         None,
     )
     if target is None:
@@ -1972,11 +1980,7 @@ def rotate_api_key(
     principals manage everything) and inherit only hierarchy-compatible
     metadata.
     """
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
-    keys = security_manager.list_api_keys(
-        organization_id=scoped_org, system_scope=system_scope
-    )
+    keys = _list_authorized_api_keys(principal)
     old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
     if not old:
         # 404 both for missing keys and keys outside the caller's boundary.
