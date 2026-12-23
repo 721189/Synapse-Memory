@@ -297,6 +297,55 @@ def test_erasure_enabled_trace_store_rejects_stale_evidence_without_strict_attri
         store.close()
 
 
+@pytest.mark.parametrize("lineage_field", ["supersedes", "superseded_by"])
+def test_erasure_enabled_trace_store_rejects_erased_lineage_references(lineage_field):
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, _signer, service = _service(store)
+    traces = RunTraceStore(store, validate_retrieval_evidence=True)
+    try:
+        erased_subject = "subject-for-erased-lineage"
+        erased_ref = keyring.derive("tenant-a", erased_subject)
+        erased_tombstone = keyring.derive_tombstone_ref("tenant-a", erased_subject)
+        store.insert_memory(
+            _memory("mem_lineage_erased", "tenant-a", erased_ref, erased_tombstone)
+        )
+
+        surviving_subject = "subject-for-live-primary"
+        surviving_ref = keyring.derive("tenant-a", surviving_subject)
+        surviving_tombstone = keyring.derive_tombstone_ref("tenant-a", surviving_subject)
+        store.insert_memory(
+            _memory("mem_lineage_live", "tenant-a", surviving_ref, surviving_tombstone)
+        )
+        _retrieval_trace(traces, "tenant-a", "run-lineage-check", "mem_lineage_live", surviving_ref)
+
+        result = service.erase_subject("tenant-a", erased_subject)
+        assert result["status"] == "COMPLETED"
+
+        with pytest.raises(RunConflictError, match="lineage target"):
+            traces.append_event("tenant-a", "run-lineage-check", {
+                "schema_version": 1,
+                "event_id": "evt_stale_lineage",
+                "run_id": "run-lineage-check",
+                "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+                "timestamp": datetime.now(timezone.utc),
+                "run_status": RunStatus.RUNNING.value,
+                "retrieval_id": "ret_stale_lineage",
+                "memory_evidence": [{
+                    "memory_id": "mem_lineage_live",
+                    "subject_ref": surviving_ref,
+                    "rank": 1,
+                    lineage_field: "mem_lineage_erased",
+                }],
+            })
+        events = traces.list_events("tenant-a", "run-lineage-check")
+        assert all(event["event_id"] != "evt_stale_lineage" for event in events)
+    finally:
+        store.close()
+
+
 def test_legacy_orphan_trace_evidence_produces_partial_not_completed_receipt():
     store = SQLiteMemoryStore(
         ":memory:",
