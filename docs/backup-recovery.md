@@ -43,7 +43,7 @@ After restore, verify the migration ledger:
 SELECT version, name FROM schema_migrations ORDER BY version;
 ~~~
 
-The current schema version for this candidate is **10**. Do not hard-code an older expected version into operational checks; compare the restored database against the version required by the exact application build being deployed.
+The current schema version for this candidate is **11**. Migration v11 advances the per-tenant receipt-chain head from an owner-controlled database trigger when a signed receipt is inserted; the runtime role no longer receives direct `UPDATE` on `erasure_receipt_heads`. Re-run `scripts/provision_db_roles.py` after applying the migration so the runtime grants are reduced accordingly. Do not hard-code an older expected version into operational checks; compare the restored database against the version required by the exact application build being deployed.
 
 ## 3b. Automated drill
 
