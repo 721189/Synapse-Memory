@@ -149,6 +149,44 @@ class TestTenantRLSStartupContract(unittest.TestCase):
         )
 
 
+    def test_rls_validator_preserves_boolean_grouping(self) -> None:
+        tenant = (
+            "tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL"
+        )
+        admin = (
+            "current_user = 'synapse_admin'::name "
+            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
+        )
+        valid_expression = f"({tenant}) OR ({admin})"
+        valid = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression, valid_expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
+        # Same tokens and same number of AND/OR operators, but different
+        # parentheses change the policy's boolean meaning. A whitespace/
+        # parenthesis-stripping comparison would incorrectly accept this.
+        regrouped_expression = (
+            f"{tenant.split(' AND ')[0]} AND "
+            f"(tenant_id IS NOT NULL OR current_user = 'synapse_admin'::name) AND "
+            "current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
+        )
+        regrouped = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            regrouped_expression, regrouped_expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                regrouped, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
 class TestProductionDimension(unittest.TestCase):
     def test_3072_dimensional_hnsw_index_insert_and_query(self) -> None:
         import psycopg2
