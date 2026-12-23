@@ -103,6 +103,39 @@ class TestMigrations(unittest.TestCase):
         self.assertIn("trg_erasure_receipts_no_delete", triggers)
         self.assertIn("trg_subject_erasure_tombstones_no_update", triggers)
         self.assertIn("trg_subject_erasure_tombstones_no_delete", triggers)
+        self.assertIn("trg_erasure_receipts_advance_head", triggers)
+
+    def test_receipt_insert_advances_chain_head_in_database(self):
+        run_migrations(self._get_conn, is_postgres=False)
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO erasure_receipt_heads "
+                "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                ("tenant-trigger-test", None, "before"),
+            )
+            conn.execute(
+                "INSERT INTO erasure_receipts "
+                "(tenant_id, receipt_id, payload_json, payload_sha256, signing_key_id, signature, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("tenant-trigger-test", "receipt-1", "{}", "a" * 64, "key-1", "signature", "after"),
+            )
+            head = conn.execute(
+                "SELECT last_receipt_hash, updated_at FROM erasure_receipt_heads "
+                "WHERE tenant_id = ?",
+                ("tenant-trigger-test",),
+            ).fetchone()
+            self.assertEqual(head, ("a" * 64, "after"))
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO erasure_receipts "
+                    "(tenant_id, receipt_id, payload_json, payload_sha256, signing_key_id, signature, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    ("tenant-without-head", "receipt-orphan", "{}", "b" * 64, "key-1", "signature", "after"),
+                )
+        finally:
+            conn.close()
 
     def test_migrations_are_idempotent(self):
         first = run_migrations(self._get_conn, is_postgres=False)
@@ -112,7 +145,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 10)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 11)
 
 
 if __name__ == "__main__":
