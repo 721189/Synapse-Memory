@@ -650,7 +650,9 @@ class PGVectorMemoryStore:
             f"embedding::halfvec({self.dimension})"
             if self.dimension > 2000 else "embedding"
         )
-        normalize = lambda value: re.sub(r"[\s()\"]+", "", str(value or "")).lower()
+        def normalize(value):
+            return re.sub(r"[\s()\"]+", "", str(value or "")).lower()
+
         return bool(
             values.get("access_method") == "hnsw"
             and values.get("is_valid")
