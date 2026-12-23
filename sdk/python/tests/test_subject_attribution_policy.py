@@ -390,3 +390,21 @@ def test_subject_write_key_binding_mismatch_is_fail_closed(monkeypatch):
         server._verify_subject_erasure_key_binding("tenant-key-rotated")
     assert raised.value.status_code == 503
     assert "Restore the original key" in raised.value.detail
+
+
+
+def test_strict_memory_manager_requires_tombstone_key_continuity_verifier():
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    manager = MemoryManager(
+        store=None,
+        embedder=None,
+        require_subject_attribution=True,
+    )
+    with pytest.raises(ValueError, match="key continuity verifier is required"):
+        manager.ingest_with_deduplication(
+            content="synthetic attributed manager write",
+            tenant_id="tenant-manager-key-guard",
+            subject_ref="v1:" + ("a" * 64),
+            tombstone_ref="t1:" + ("b" * 64),
+        )
