@@ -185,6 +185,19 @@ class TestProvisioningContract(unittest.TestCase):
         # Runtime must not be able to inherit the admin role.
         self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', joined)
 
+    def test_runtime_membership_revocation_covers_non_admin_roles(self):
+        statements = self.mod.membership_revocation_statements(
+            RUNTIME, ("synapse_admin", "reporting_reader", "ops_operator")
+        )
+        sql = [item[1] for item in statements]
+        self.assertIn('REVOKE "reporting_reader" FROM "synapse_app"', sql)
+        self.assertIn('REVOKE "ops_operator" FROM "synapse_app"', sql)
+        self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', sql)
+
+    def test_membership_verification_checks_all_direct_grants(self):
+        self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
+        self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
+
     def test_passwords_never_appear_in_sql_text(self):
         for label, sql, params in self.plan:
             self.assertNotIn("runtime-pw", sql, label)
