@@ -151,6 +151,48 @@ def test_erasure_fails_closed_when_persisted_subject_key_version_is_missing():
         store.close()
 
 
+def test_replacement_tombstone_key_fails_closed_without_mixing_receipt_history():
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    tenant_id = "tenant-stable-key"
+    subject_id = "subject-stable-key"
+    try:
+        result = service.erase_subject(tenant_id, subject_id)
+        assert result["status"] == "COMPLETED"
+        service.verify_tombstone_key_continuity(tenant_id)
+
+        replacement_keyring = SubjectReferenceKeyring(
+            {"v1": b"subject-ref-key-material-32bytes"},
+            "v1",
+            tombstone_key=b"replacement-tombstone-key-material-32bytes",
+        )
+        replacement_service = SubjectErasureService(
+            store, replacement_keyring, signer
+        )
+        with pytest.raises(ErasureOperationError) as raised:
+            replacement_service.verify_tombstone_key_continuity(tenant_id)
+        assert raised.value.code == "tombstone_key_mismatch"
+
+        # The erasure API must not append a PARTIAL receipt under the replacement
+        # key, which would fork the tenant's receipt identity across key epochs.
+        with pytest.raises(ErasureOperationError) as raised:
+            replacement_service.erase_subject(tenant_id, subject_id)
+        assert raised.value.code == "tombstone_key_mismatch"
+        with store._get_connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+        assert row[0] == 1
+    finally:
+        store.close()
+
+
 def test_erasure_tombstone_blocks_reingestion_after_subject_key_rotation():
     store = SQLiteMemoryStore(
         ":memory:",
