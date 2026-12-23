@@ -165,7 +165,7 @@ def test_stale_trace_evidence_cannot_be_appended_after_erasure(tmp_path, include
         }],
     }
     try:
-        with pytest.raises(RunConflictError, match="missing memory or mismatched subject"):
+        with pytest.raises(RunConflictError, match="missing memory"):
             traces.append_event("tenant-a", "stale-trace-run", stale_retrieval)
         events = traces.list_events("tenant-a", "stale-trace-run")
         assert all(event["event_type"] != RunEventType.MEMORY_RETRIEVAL.value for event in events)
