@@ -451,6 +451,20 @@ class SecurityManager:
             except Exception:
                 pass
 
+    def has_api_keys(self) -> bool:
+        """Return only the configured/not-configured bit, never key metadata."""
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if self._is_postgres:
+                cur.execute("SELECT public.synapse_auth_has_any_keys()")
+                row = cur.fetchone()
+                return bool(row[0]) if row else False
+            cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+            return cur.fetchone() is not None
+        finally:
+            self._return_connection(conn)
+
     def pool_stats(self) -> Dict[str, int]:
         """Live pool utilization for /metrics (no secrets)."""
         if not self._is_postgres or self._pool is None:
@@ -650,6 +664,7 @@ class SecurityManager:
 
                 expected_functions = (
                     "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_has_any_keys()",
                     "public.synapse_auth_lookup_key(text)",
                     "public.synapse_auth_list_keys(text)",
                     "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
@@ -686,6 +701,7 @@ class SecurityManager:
                     "SELECT * FROM public.synapse_auth_lookup_key(%s)",
                     ("0" * 64,),
                 )
+                cur.execute("SELECT public.synapse_auth_has_any_keys()")
             else:
                 cur.execute("SELECT 1 FROM api_keys LIMIT 1")
 
@@ -1452,6 +1468,7 @@ class SecurityManager:
                 for record in batch:
                     record_id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json = record
                     if outcome in ("DENIED_INVALID_KEY", "DENIED_MISSING_TOKEN"):
+                        self._set_auth_context(cur, None, system_scope=True)
                         cur.execute(
                             "SELECT public.synapse_auth_append_unattributed(%s, %s, %s, %s, %s, %s)",
                             (record_id, timestamp, route, action, outcome, client_ip),
