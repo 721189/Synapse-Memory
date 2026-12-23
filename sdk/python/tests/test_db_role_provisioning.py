@@ -208,6 +208,10 @@ class TestProvisioningContract(unittest.TestCase):
             'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_admin"',
             statements,
         )
+        self.assertIn(
+            'REVOKE CREATE ON DATABASE "synapse_test" FROM "synapse_app"',
+            statements,
+        )
         self.assertNotIn(
             'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_app"',
             statements,
