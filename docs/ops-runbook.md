@@ -96,9 +96,15 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+Back up PostgreSQL data (`pg_dump -Fc`), the exact `SYNAPSE_ENCRYPTION_KEY`,
+all subject-reference key versions (`SYNAPSE_SUBJECT_REF_KEYS` and
+`SYNAPSE_SUBJECT_REF_CURRENT_VERSION`), the stable
+`SYNAPSE_SUBJECT_TOMBSTONE_KEY`, and the Ed25519 receipt-signing key material
+(`SYNAPSE_ERASURE_SIGNING_KEY_ID` / `SYNAPSE_ERASURE_SIGNING_KEY`). Keep the
+receipt public key separately for offline verification. The
+`schema_migrations` ledger is inside the dump; this release candidate expects
+schema v10: `SELECT version FROM schema_migrations;`. Retain retired
+subject-reference key versions while records still depend on them.
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere).
 For PostgreSQL, use a sanitized, disposable source database only:
