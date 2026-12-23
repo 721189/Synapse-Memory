@@ -50,10 +50,13 @@ compliance. Each item maps to the actual control in this repo.
   scoped function that rechecks row tenant ownership. Invalid/missing-token
   events use a separate bounded append function that cannot accept a caller-
   supplied tenant or metadata.
-- **Startup guard:** verifies table ownership, RLS policies, SECURITY DEFINER
-  ownership/search paths/grants, table and column privileges, and direct
-  runtime-role authentication. Global key administration (including the
-  org-root platform binding) is separate from system-wide audit access.
+- **Startup guard:** verifies migration-role table ownership, RLS policy shape
+  and owner-bypass mode, SECURITY DEFINER ownership/search paths/grants, no
+  PUBLIC function execution, table/column privileges (including TRUNCATE,
+  REFERENCES and TRIGGER), and direct runtime-role authentication. PostgreSQL
+  DDL/root-key bootstrap is restricted to the direct migration role. Global
+  key administration (including the org-root platform binding) is separate
+  from system-wide audit access.
 - **Evidence:** `test_pgvector_integration.py` uses the real `synapse_app`
   role to assert API-key enumeration/mutation denial, forged-context denial,
   exact-hash auth, cross-organization key isolation, tenant-scoped audit
