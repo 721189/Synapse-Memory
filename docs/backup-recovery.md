@@ -54,12 +54,7 @@ python scripts/backup_restore_drill.py --postgres  # + pg_dump/pg_restore/psql
 
 Exit code 0 = pass, 1 = a check failed, 2 = nothing runnable in this environment (reported, never a silent pass). The drill backs up a live store, restores it into a clean target, then verifies row counts (overall and per tenant), content decryption with the same key, schema migration state, and wrong-key failure behavior. The PostgreSQL path uses pg_dump -Fc / pg_restore and re-verifies via psycopg2; it skips cleanly when client tools or DATABASE_URL are absent.
 
-**Erasure recovery coverage:** the SQLite drill now creates and erases a synthetic subject before backup, then checks the restored tombstone, stored receipt signature and tenant binding, and re-ingestion block. The PostgreSQL path currently checks dump/restore, row counts, and migration version only; it does not yet exercise subject-erasure recovery. Before relying on PostgreSQL recovery, add an environment-specific drill that verifies:
-- a previously erased subject remains blocked from re-ingestion;
-- existing subject references remain discoverable with the restored keyring;
-- a retained receipt verifies with its historical public key;
-- tenant-aware verification succeeds with the expected tenant reference; and
-- receipt-chain continuity is intact for the restored tenant.
+**Erasure recovery coverage:** both automated drills create and erase synthetic subjects before taking the recovery snapshot. The SQLite drill verifies the restored tombstone, stored receipt signature and tenant binding, and re-ingestion block. The PostgreSQL drill restores a source snapshot into a disposable target, performs a synthetic subject erasure there, takes a second backup of the erased state, recreates the target, and verifies that the restored memory count remains zero, the tombstone and signed tenant-bound receipt remain present and valid, the tombstone hash matches the receipt hash, and re-ingestion is blocked. This validates application-level recovery state for the tested schema and role topology; it does not prove physical erasure from WAL/PITR archives, replicas, external backups, or infrastructure snapshots. The drill uses synthetic tenant and subject IDs only.
 
 Use synthetic tenant and subject IDs in a drill, never production subject identifiers.
 
