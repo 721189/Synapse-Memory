@@ -1040,7 +1040,11 @@ def _m14_subject_ref_key_bindings_sqlite(cur: Any) -> None:
             key_fingerprint VARCHAR(68) NOT NULL,
             created_at TEXT NOT NULL,
             PRIMARY KEY (tenant_id, key_version),
-            CHECK (key_fingerprint GLOB 'kf1:[0-9a-f]*')
+            CHECK (
+                length(key_fingerprint) = 68
+                AND substr(key_fingerprint, 1, 4) = 'kf1:'
+                AND substr(key_fingerprint, 5) NOT GLOB '*[^0-9a-f]*'
+            )
         );
         """
     )

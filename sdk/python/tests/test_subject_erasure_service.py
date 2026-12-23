@@ -106,6 +106,14 @@ def test_subject_reference_key_version_bytes_are_bound_and_immutable():
                 ("tenant-a", "v1"),
             ).fetchone()[0]
         assert fingerprint == original_keyring.derive_key_fingerprint("tenant-a", "v1")
+        with store._get_connection() as conn:
+            with pytest.raises(Exception, match="append-only"):
+                conn.execute(
+                    "UPDATE subject_ref_key_bindings SET key_fingerprint = ? "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("kf1:" + "0" * 64, "tenant-a", "v1"),
+                )
+            conn.rollback()
     finally:
         store.close()
 
