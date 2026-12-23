@@ -89,6 +89,12 @@ VERIFY_TABLE_PRIVS_SQL = (
 )
 VERIFY_SCHEMA_PRIVS_SQL = "SELECT has_schema_privilege(%s, 'public', 'CREATE')"
 VERIFY_MEMBERSHIP_SQL = "SELECT pg_has_role(%s, %s, 'member')"
+VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
+    "SELECT granted.rolname FROM pg_auth_members membership "
+    "JOIN pg_roles member ON member.oid = membership.member "
+    "JOIN pg_roles granted ON granted.oid = membership.roleid "
+    "WHERE member.rolname = %s ORDER BY granted.rolname"
+)
 
 
 class IdentifierError(ValueError):
@@ -130,6 +136,21 @@ def role_statements(role, password, exists):
     return [(role + ": create least-privilege login role",
              "CREATE ROLE " + ident + " WITH " + LEAST_PRIVILEGE_ATTRS + " PASSWORD %s",
              (password,))]
+
+
+def membership_revocation_statements(runtime_role, memberships):
+    """Build safe REVOKE statements for every direct role membership."""
+    rt = quote_ident(runtime_role)
+    statements = []
+    for granted_role in sorted(set(memberships)):
+        if granted_role == runtime_role:
+            continue
+        statements.append((
+            "runtime: revoke unexpected membership in " + granted_role,
+            "REVOKE " + quote_ident(granted_role) + " FROM " + rt,
+            (),
+        ))
+    return statements
 
 
 def privilege_statements(runtime_role, admin_role, has_memories_table,
@@ -472,6 +493,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
                           append_only_tables=existing_append_only_tables)
+        # NOINHERIT does not block SET ROLE. Remove every direct membership,
+        # not merely the configured migration-role membership.
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
+        memberships = [row[0] for row in cur.fetchall()]
+        plan += membership_revocation_statements(runtime_role, memberships)
 
         if not verify_only:
             for label, sql, params in plan:
@@ -493,6 +519,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         for role in (runtime_role, admin_role):
             failures += evaluate_role_row(
                 role, _fetchone(cur, VERIFY_ROLE_ATTRS_SQL, (role,)))
+
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
+        remaining_memberships = [row[0] for row in cur.fetchall()]
+        for granted_role in remaining_memberships:
+            failures.append(runtime_role + ": retains unexpected membership in " + granted_role)
 
         if has_table:
             privs = _fetchone(cur, VERIFY_TABLE_PRIVS_SQL, tuple([runtime_role] * 7))
