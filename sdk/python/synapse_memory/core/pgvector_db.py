@@ -260,6 +260,64 @@ class PGVectorMemoryStore:
                         f"current_user={effective_role!r}."
                     )
 
+                # Re-check the full provisioned role contract at startup. In
+                # particular, NOINHERIT does not remove SET ROLE capability when
+                # any direct or indirect membership remains.
+                cur.execute(
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "rolcanlogin, rolinherit, rolreplication "
+                    "FROM pg_roles WHERE rolname = %s",
+                    (self.runtime_role,),
+                )
+                role_row = cur.fetchone()
+                role_fields = (
+                    "rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb",
+                    "rolcanlogin", "rolinherit", "rolreplication",
+                )
+                if hasattr(role_row, "keys"):
+                    role_attrs = {field: role_row.get(field) for field in role_fields}
+                else:
+                    role_attrs = dict(zip(role_fields, role_row)) if role_row else {}
+                if not role_attrs:
+                    raise RuntimeError(
+                        f"Security violation: configured runtime role {self.runtime_role!r} does not exist."
+                    )
+                unsafe_attributes = [
+                    field for field, expected in (
+                        ("rolsuper", False),
+                        ("rolbypassrls", False),
+                        ("rolcreaterole", False),
+                        ("rolcreatedb", False),
+                        ("rolcanlogin", True),
+                        ("rolinherit", False),
+                        ("rolreplication", False),
+                    )
+                    if role_attrs.get(field) is not expected
+                ]
+                if unsafe_attributes:
+                    raise RuntimeError(
+                        "Security violation: runtime role attributes violate the least-privilege "
+                        "contract: " + ", ".join(unsafe_attributes) + "."
+                    )
+
+                cur.execute(
+                    "SELECT granted.rolname FROM pg_roles AS granted "
+                    "WHERE granted.rolname <> %s "
+                    "AND pg_catalog.pg_has_role(%s, granted.oid, 'MEMBER') "
+                    "ORDER BY granted.rolname",
+                    (self.runtime_role, self.runtime_role),
+                )
+                memberships = cur.fetchall()
+                if memberships:
+                    membership_names = [
+                        str(row[0] if not hasattr(row, "keys") else row.get("rolname"))
+                        for row in memberships
+                    ]
+                    raise RuntimeError(
+                        "Security violation: runtime role must have no direct or indirect "
+                        "role memberships (SET ROLE path): " + ", ".join(membership_names) + "."
+                    )
+
                 cur.execute("SELECT to_regclass('public.memories') IS NOT NULL;")
                 row = cur.fetchone()
                 present = bool(row[0]) if row else False

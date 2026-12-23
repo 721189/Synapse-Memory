@@ -684,7 +684,8 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
                 self.assertEqual(current_user, self.runtime_role)
                 cur.execute(
-                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb "
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "rolcanlogin, rolinherit, rolreplication "
                     "FROM pg_roles WHERE rolname = %s;", (self.runtime_role,))
                 row = cur.fetchone()
                 self.assertIsNotNone(row, "runtime role does not exist")
@@ -692,6 +693,20 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 self.assertFalse(row[1], "runtime role must not have BYPASSRLS")
                 self.assertFalse(row[2], "runtime role must not have CREATEROLE")
                 self.assertFalse(row[3], "runtime role must not have CREATEDB")
+                self.assertTrue(row[4], "runtime role must have LOGIN")
+                self.assertFalse(row[5], "runtime role must have NOINHERIT")
+                self.assertFalse(row[6], "runtime role must have NOREPLICATION")
+                cur.execute(
+                    "SELECT granted.rolname FROM pg_roles AS granted "
+                    "WHERE granted.rolname <> %s "
+                    "AND pg_catalog.pg_has_role(%s, granted.oid, 'MEMBER') "
+                    "ORDER BY granted.rolname",
+                    (self.runtime_role, self.runtime_role),
+                )
+                self.assertEqual(
+                    cur.fetchall(), [],
+                    "runtime role must have no direct or indirect memberships because NOINHERIT does not prevent SET ROLE",
+                )
                 cur.execute(
                     "SELECT tableowner FROM pg_tables "
                     "WHERE schemaname='public' AND tablename='memories';")
