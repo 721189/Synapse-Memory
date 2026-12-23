@@ -415,7 +415,7 @@ def postgres_drill(database_url):
             text=True,
             check=True,
             env=pg_env,
-        )
+        )  # nosec B603, B607
         source_role_identifier = source_role_result.stdout.strip()
         if not source_role_identifier:
             raise AssertionError("could not determine the PostgreSQL drill connection role")
