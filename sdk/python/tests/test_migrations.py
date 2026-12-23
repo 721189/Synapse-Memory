@@ -111,7 +111,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -156,7 +156,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -232,7 +232,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -269,7 +269,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-2]
+        migration_module.MIGRATIONS = original_registry[:-3]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -336,7 +336,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 13)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 14)
 
 
 
