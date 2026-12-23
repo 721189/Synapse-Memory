@@ -1,6 +1,6 @@
 import os
 import unittest
-from synapse_memory.core.auth import SecurityManager
+from synapse_memory.core.auth import APIKeyRecord, SecurityManager
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
@@ -44,6 +44,49 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         )
         self.assertFalse(valid)
         self.assertIn("Tenant authorization boundary violation", reason)
+
+    def test_root_platform_admin_is_not_an_infrastructure_system_principal(self):
+        """Root platform role can manage keys globally, but is not auto-granted global audit scope."""
+        root = APIKeyRecord(
+            key_id="key_root_bootstrap",
+            key_hash="0" * 64,
+            name="Root Bootstrap",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="default",
+            scopes=["admin"],
+            role="admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(self.auth.can_manage_global_api_keys(root))
+        self.assertFalse(self.auth.is_system_principal(root))
+        allowed, reason = self.auth.check_hierarchy(
+            root,
+            requested_org="org_customer_b",
+            requested_project="proj_customer_b",
+            requested_tenant="tenant_customer_b",
+        )
+        self.assertTrue(allowed, reason)
+
+        tenant_admin = APIKeyRecord(
+            key_id="key_tenant_admin",
+            key_hash="1" * 64,
+            name="Tenant Admin",
+            organization_id="org_alpha",
+            project_id="proj_alpha",
+            tenant_id="tenant_alpha",
+            scopes=["admin"],
+            role="organization_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(self.auth.can_manage_global_api_keys(tenant_admin))
+        self.assertFalse(self.auth.is_system_principal(tenant_admin))
 
     def test_sqlite_tenant_isolation(self):
         mem_a = {
