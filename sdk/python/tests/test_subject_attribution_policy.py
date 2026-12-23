@@ -342,7 +342,7 @@ def test_agent_run_delete_discloses_trace_only_scope(monkeypatch):
 
 
 
-def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_path):
+def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_path, caplog):
     import json
 
     from synapse_memory.core.auth import SecurityManager
@@ -372,5 +372,6 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
         assert rows[0]["outcome"] == "SUBJECT_ERASURE:COMPLETED:receipt-audit-test"
         assert json.loads(rows[0]["metadata_json"]) == {"receipt_hash": receipt_hash}
         assert "raw-subject-must-not-be-persisted" not in rows[0]["metadata_json"]
+        assert "raw-subject-must-not-be-persisted" not in caplog.text
     finally:
         manager.close()
