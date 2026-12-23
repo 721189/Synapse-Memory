@@ -32,13 +32,17 @@ def _set_signed_tenant_context(cur, tenant_id):
     raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
         raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
-    cur.execute("SELECT pg_backend_pid(), session_user, current_database()")
-    backend_pid, session_user, database_name = cur.fetchone()
+    cur.execute(
+        "SELECT pg_backend_pid(), session_user, current_database(), "
+        "pg_current_xact_id()::text"
+    )
+    backend_pid, session_user, database_name, transaction_id = cur.fetchone()
     message = "\n".join((
-        "synapse-memory-tenant-v1",
+        "synapse-memory-tenant-v2",
         str(database_name),
         str(session_user),
         str(backend_pid),
+        str(transaction_id),
         tenant_id,
     )).encode("utf-8")
     signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
