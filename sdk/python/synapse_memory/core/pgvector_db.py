@@ -1189,6 +1189,12 @@ class PGVectorMemoryStore:
                 conn.commit()
         except Exception as e:
             conn.rollback()
+            if isinstance(e, RuntimeError) and str(e) == "memory_id_conflict":
+                raise
+            if getattr(e, "pgcode", None) == "42501":
+                # A row-level security denial must not be swallowed by the
+                # optional fail-open storage error policy.
+                raise RuntimeError("tenant_isolation_violation") from e
             if tombstone_ref is not None:
                 if isinstance(e, RuntimeError) and str(e) == "subject_erased":
                     raise
