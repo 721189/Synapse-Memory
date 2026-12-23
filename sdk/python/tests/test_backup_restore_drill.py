@@ -214,7 +214,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "role identifier"):
             drill._postgres_clone_access_sql(
                 "synapse_drill_restore_abcdef123456",
-                'drill_user; GRANT CONNECT ON DATABASE production TO PUBLIC',
+                '"drill user"; GRANT CONNECT ON DATABASE production TO PUBLIC',
             )
 
     def test_postgres_requires_explicit_source_clone_opt_in(self):
