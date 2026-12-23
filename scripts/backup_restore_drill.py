@@ -194,6 +194,7 @@ def sqlite_drill(workdir, keep=False):
         "tombstone_reingestion_blocked": blocked,
     }
 
+
 def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
