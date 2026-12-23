@@ -1817,7 +1817,7 @@ def list_api_keys(
     principal: APIKeyRecord = Depends(require_scope("admin"))
 ):
     """Lists registered API keys without exposing secrets."""
-    system_scope = security_manager.is_system_principal(principal)
+    system_scope = security_manager.can_manage_global_api_keys(principal)
     scoped_org = None if system_scope else principal.organization_id
     return envelope(
         {
@@ -1840,7 +1840,7 @@ def revoke_api_key(
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
-    system_scope = security_manager.is_system_principal(principal)
+    system_scope = security_manager.can_manage_global_api_keys(principal)
     scoped_org = None if system_scope else principal.organization_id
     target = next(
         (k for k in security_manager.list_api_keys(
@@ -1972,7 +1972,7 @@ def rotate_api_key(
     principals manage everything) and inherit only hierarchy-compatible
     metadata.
     """
-    system_scope = security_manager.is_system_principal(principal)
+    system_scope = security_manager.can_manage_global_api_keys(principal)
     scoped_org = None if system_scope else principal.organization_id
     keys = security_manager.list_api_keys(
         organization_id=scoped_org, system_scope=system_scope
