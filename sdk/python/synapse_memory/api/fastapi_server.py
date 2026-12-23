@@ -1027,6 +1027,19 @@ def erase_subject_memories(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    # Record the durable operation outcome separately from the authentication
+    # audit entry. Do not include the caller's raw subject identifier.
+    receipt_payload = result.get("receipt", {}).get("payload", {})
+    security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=effective_tenant,
+        action="SUBJECT_ERASURE",
+        resource=receipt_payload.get("receipt_id", "receipt_unavailable"),
+        status=result["status"],
+        route=request.url.path if request is not None else "/api/memories/erase-subject",
+        client_ip=request.client.host if request is not None and request.client else None,
+        metadata={"receipt_hash": result.get("receipt_hash")},
+    )
     return envelope(result, request)
 
 
@@ -1605,8 +1618,12 @@ def gdpr_delete(
     principal: APIKeyRecord = Depends(require_scope("memories:delete"))
 ):
     """
-    Executes an authenticated GDPR Right to be Forgotten deletion path.
-    Performs PostgreSQL transaction DELETE on tenant memories and returns actual deleted row count.
+    Legacy tenant-wide memory-store clear retained for compatibility.
+
+    This operation is NOT subject-scoped erasure: it does not scrub trace
+    evidence, create per-subject tombstones, block re-ingestion, or issue a
+    signed subject-erasure receipt. New subject-erasure integrations must use
+    POST /api/memories/erase-subject.
     """
     requested_tenant = payload.get("tenant_id") or payload.get("tenantId")
     effective_tenant = resolve_tenant(principal, requested_tenant)
@@ -1614,18 +1631,23 @@ def gdpr_delete(
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant or "all",
-        action="GDPR_RIGHT_TO_BE_FORGOTTEN_DELETE",
+        action="LEGACY_TENANT_MEMORY_CLEAR",
         resource="memories",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted_count}
+        status="COMPLETED_MEMORY_STORE_ONLY",
+        metadata={"deleted_count": deleted_count},
+        route=request.url.path if request is not None else "/api/security/gdpr-delete",
+        client_ip=request.client.host if request is not None and request.client else None,
     )
     return envelope(
         {
-            "status": "SUCCESS",
+            "status": "MEMORIES_CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "audit_logged": True,
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
