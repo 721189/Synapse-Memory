@@ -1,12 +1,15 @@
 """Regression tests for granular API-key and audit authorization (issue #118)."""
 import uuid
 import unittest
+import os
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from synapse_memory.api.fastapi_server import app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
+    SecurityManager,
     scope_satisfied,
     tenant_selection_allowed,
 )
@@ -125,6 +128,56 @@ class TestGranularAuthzScopes(unittest.TestCase):
             "/api/auth/audit", headers=self.headers(token, "*")
         )
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_environment_master_supports_only_explicit_granular_privileges(self):
+        token = "test-env-master-token"
+        scopes = [
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+            "security:audit:read",
+            "security:audit:export",
+            "security:audit:prune",
+        ]
+        with patch.dict(os.environ, {
+            "SYNAPSE_API_KEY": token,
+            "SYNAPSE_ALLOW_ENV_MASTER_KEY": "true",
+        }), patch.object(
+            security_manager, "_env_master_revoked_or_expired", return_value=None
+        ), patch.object(security_manager, "_log_audit"):
+            for required_scope in scopes:
+                with self.subTest(required_scope=required_scope):
+                    valid, record, reason = security_manager.validate_api_key(
+                        token=token,
+                        required_scope=required_scope,
+                        requested_tenant_id="tenant_issue118_system",
+                        route="/test",
+                        action="GET",
+                    )
+                    self.assertTrue(valid, reason)
+                    self.assertIsNotNone(record)
+                    self.assertEqual(record.key_id, "key_env_master")
+                    self.assertTrue(security_manager.is_system_principal(record))
+
+    def test_environment_master_does_not_gain_unknown_scope(self):
+        token = "test-env-master-token"
+        with patch.dict(os.environ, {
+            "SYNAPSE_API_KEY": token,
+            "SYNAPSE_ALLOW_ENV_MASTER_KEY": "true",
+        }), patch.object(
+            security_manager, "_env_master_revoked_or_expired", return_value=None
+        ), patch.object(security_manager, "_log_audit"):
+            valid, record, reason = security_manager.validate_api_key(
+                token=token,
+                required_scope="security:audit:delete",
+                requested_tenant_id="tenant_issue118_system",
+                route="/test",
+                action="DELETE",
+            )
+            self.assertFalse(valid)
+            self.assertIsNone(record)
+            self.assertIn("Insufficient scopes", reason)
 
     def test_admin_scope_does_not_satisfy_new_authz_scopes(self):
         legacy = APIKeyRecord(
