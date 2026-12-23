@@ -1065,7 +1065,7 @@ def erase_subject_memories(
     # Record the durable operation outcome separately from the authentication
     # audit entry. Do not include the caller's raw subject identifier.
     receipt_payload = result.get("receipt", {}).get("payload", {})
-    security_manager.log_audit_action(
+    audit_persisted = security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant,
         action="SUBJECT_ERASURE",
@@ -1074,7 +1074,12 @@ def erase_subject_memories(
         route=request.url.path if request is not None else "/api/memories/erase-subject",
         client_ip=request.client.host if request is not None and request.client else None,
         metadata={"receipt_hash": result.get("receipt_hash")},
+        force_flush=True,
     )
+    # This is supplementary audit logging, not part of the signed erasure
+    # transaction. Expose its commit outcome without changing a verified
+    # erasure result if the independent auth-audit store is unavailable.
+    result["operation_audit_persisted"] = bool(audit_persisted)
     return envelope(result, request)
 
 
