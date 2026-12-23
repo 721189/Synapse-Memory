@@ -27,12 +27,12 @@ import os
 import shutil
 import sqlite3
 # Operator-run drill: the subprocess calls below are intentional and reviewed.
-# Justification for the blanket suppression markers below:
+# Justification for the targeted suppression markers below:
 #   * argv lists with shell=False (never a shell string) — no shell injection;
-#   * target_db is the hardcoded literal "synapse_drill_restore", and the DSNs
-#     come from the operator's own --database-url/DATABASE_URL (the operator
-#     already holds those credentials — this tool cannot elevate anything);
-#   * client tools are resolved on PATH (verified via shutil.which first).
+#   * target_db uses a fixed safe prefix plus hexadecimal UUID characters and is
+#     quoted as a SQL identifier; subprocess DSNs have URI passwords removed;
+#   * client tools are resolved on PATH (verified via shutil.which first);
+#   * password auth uses a temporary owner-only PGPASSFILE, removed in finally.
 import subprocess  # nosec B404
 import sys
 import tempfile
