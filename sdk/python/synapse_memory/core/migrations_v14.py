@@ -228,6 +228,7 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
                OR p_organization_id IS NULL OR length(p_organization_id) > 128
                OR p_project_id IS NULL OR length(p_project_id) > 128
                OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR p_role IS NULL
                OR p_role NOT IN (
                    'platform_admin', 'organization_admin', 'workspace_admin',
                    'developer', 'service', 'viewer'
@@ -245,7 +246,7 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
                OR EXISTS (
                    SELECT 1
                    FROM pg_catalog.jsonb_array_elements_text(v_scopes) AS scope(value)
-                   WHERE scope.value NOT IN (
+                   WHERE scope.value IS NULL OR scope.value NOT IN (
                        'admin', 'security:audit', 'auth:keys:create',
                        'auth:keys:rotate', 'auth:keys:revoke', 'memories:read',
                        'memories:write', 'memories:delete', 'memories:list',
