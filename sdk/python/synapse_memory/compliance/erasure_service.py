@@ -373,6 +373,7 @@ class SubjectErasureService:
             trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
+                tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
                 subject_ref=subject_refs[0],
                 status="COMPLETED",
                 memory_target={
@@ -426,6 +427,7 @@ class SubjectErasureService:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
             payload = build_receipt_payload(
+                tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
                 subject_ref=subject_ref,
                 status="PARTIAL",
                 memory_target={
