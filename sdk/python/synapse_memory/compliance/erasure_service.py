@@ -117,6 +117,15 @@ class SubjectErasureService:
     def _lock_chain_head(self, cur: Any, tenant_id: str) -> Optional[str]:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
         expected_tenant_ref = self.keyring.derive_tenant_ref(tenant_id)
+        if self.is_postgres:
+            # Serialize all receipt-chain writers for this tenant without
+            # requiring SELECT FOR UPDATE / UPDATE privileges on the
+            # append-only receipt-head table. The v11 SECURITY DEFINER trigger
+            # performs the actual head advance after the receipt INSERT.
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"synapse-memory:receipt-chain:{tenant_id}",),
+            )
         # Do not recreate a missing chain head over existing erasure history:
         # that would silently bind old tombstones to whichever key happens to
         # be configured now.
@@ -160,7 +169,7 @@ class SubjectErasureService:
         if self.is_postgres:
             cur.execute(
                 "SELECT last_receipt_hash, tenant_ref FROM erasure_receipt_heads "
-                "WHERE tenant_id = %s FOR UPDATE",
+                "WHERE tenant_id = %s",
                 (tenant_id,),
             )
         else:
@@ -187,6 +196,11 @@ class SubjectErasureService:
             conn, cur = self._open(tenant_id)
             p = self._placeholder()
             expected = self.keyring.derive_tenant_ref(tenant_id)
+            if self.is_postgres:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"synapse-memory:receipt-chain:{tenant_id}",),
+                )
             cur.execute(
                 f"SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = {p}",
                 (tenant_id,),
@@ -217,7 +231,7 @@ class SubjectErasureService:
                         (tenant_id, None, now, expected),
                     )
                     cur.execute(
-                        "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = %s FOR UPDATE",
+                        "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = %s",
                         (tenant_id,),
                     )
                 else:
