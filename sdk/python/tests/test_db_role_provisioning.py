@@ -325,6 +325,8 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("rolbypassrls", self.mod.VERIFY_ROLE_ATTRS_SQL)
         self.assertIn("rolcreaterole", self.mod.VERIFY_ROLE_ATTRS_SQL)
         self.assertIn("rolcreatedb", self.mod.VERIFY_ROLE_ATTRS_SQL)
+        self.assertIn("rolinherit", self.mod.VERIFY_ROLE_ATTRS_SQL)
+        self.assertIn("rolreplication", self.mod.VERIFY_ROLE_ATTRS_SQL)
         self.assertIn("tableowner", self.mod.VERIFY_TABLE_OWNER_SQL)
         self.assertIn("has_table_privilege", self.mod.VERIFY_TABLE_PRIVS_SQL)
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
@@ -346,14 +348,16 @@ class TestVerificationLogic(unittest.TestCase):
         cls.mod = load_module()
 
     def test_evaluate_role_row_flags_superuser_and_bypassrls(self):
-        clean = (False, False, False, False, True)
+        clean = (False, False, False, False, True, False, False)
         self.assertEqual(self.mod.evaluate_role_row(RUNTIME, clean), [])
         for bad_row, marker in (
-            ((True, False, False, False, True), "SUPERUSER"),
-            ((False, True, False, False, True), "BYPASSRLS"),
-            ((False, False, True, False, True), "CREATEROLE"),
-            ((False, False, False, True, True), "CREATEDB"),
-            ((False, False, False, False, False), "cannot LOGIN"),
+            ((True, False, False, False, True, False, False), "SUPERUSER"),
+            ((False, True, False, False, True, False, False), "BYPASSRLS"),
+            ((False, False, True, False, True, False, False), "CREATEROLE"),
+            ((False, False, False, True, True, False, False), "CREATEDB"),
+            ((False, False, False, False, False, False, False), "cannot LOGIN"),
+            ((False, False, False, False, True, True, False), "NOINHERIT"),
+            ((False, False, False, False, True, False, True), "NOREPLICATION"),
         ):
             failures = self.mod.evaluate_role_row(RUNTIME, bad_row)
             self.assertTrue(failures, bad_row)
