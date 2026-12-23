@@ -49,6 +49,26 @@ class TestRuntimeDatabaseTopology(unittest.TestCase):
             )
         )
 
+    def test_production_sqlite_keeps_schema_initialization_default(self):
+        self.assertTrue(
+            resolve_apply_db_schema(
+                None,
+                is_production=True,
+                has_database_url=True,
+                storage_backend="sqlite",
+            )
+        )
+
+    def test_production_without_postgres_url_keeps_default_initialization(self):
+        self.assertTrue(
+            resolve_apply_db_schema(
+                None,
+                is_production=True,
+                has_database_url=False,
+                storage_backend="auto",
+            )
+        )
+
     def test_non_postgres_backend_is_not_subject_to_postgres_migration_guard(self):
         self.assertTrue(
             resolve_apply_db_schema(

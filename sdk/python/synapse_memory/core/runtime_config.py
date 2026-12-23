@@ -18,13 +18,16 @@ def resolve_apply_db_schema(
     PostgreSQL traffic must use a pre-migrated schema and the least-privilege
     runtime DSN; schema changes belong in a separate migration process.
     """
-    default_value = "false" if is_production else "true"
+    postgres_backend = (
+        has_database_url
+        and str(storage_backend or "").strip().lower() in {"auto", "pgvector"}
+    )
+    default_value = "false" if is_production and postgres_backend else "true"
     apply_schema = (
         (configured_value if configured_value is not None else default_value).lower()
         == "true"
     )
-    postgres_backend = str(storage_backend or "").strip().lower() in {"auto", "pgvector"}
-    if is_production and has_database_url and postgres_backend and apply_schema:
+    if is_production and postgres_backend and apply_schema:
         raise RuntimeError(
             "Production PostgreSQL API runtime must set SYNAPSE_APPLY_DB_SCHEMA=false "
             "and use the pre-migrated least-privilege runtime DATABASE_URL; run DDL "
