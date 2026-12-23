@@ -75,6 +75,10 @@ def test_pgvector_offline_cache_mutations_require_matching_tenant():
 
     store.update_access_count("memory-a", 2, tenant_id="tenant-a")
     store.update_confidence("memory-a", 0.7, tenant_id="tenant-a")
+    # A missing successor is indistinguishable from an RLS-hidden foreign
+    # successor in the offline cache; do not persist an unverifiable link.
+    store.mark_superseded("memory-a", "not-yet-present", tenant_id="tenant-a")
+    assert store._fallback_cache["memory-a"].get("superseded_by") is None
     store.mark_superseded("memory-a", "successor-a", tenant_id="tenant-a")
     updated = store._fallback_cache["memory-a"]
     assert updated["access_count"] == 2
