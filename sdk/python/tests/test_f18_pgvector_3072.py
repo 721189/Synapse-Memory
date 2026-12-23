@@ -93,8 +93,10 @@ class TestProductionDimension(unittest.TestCase):
                     )
                     row = cur.fetchone()
             self.assertIsNotNone(row, "HNSW index was not created")
+            # pg_indexes deparses a halfvec column index without repeating
+            # the column typmod; the column type is verified by store startup.
             self.assertIn("halfvec_cosine_ops", row[0])
-            self.assertIn("halfvec(3072)", row[0])
+            self.assertIn("(embedding", row[0])
 
             # The hybrid SQL path uses the same expression/operator, not just
             # the direct vector_search implementation.
