@@ -25,8 +25,9 @@ jobs:
   python-lint-and-type:
     # Static analysis is interpreter-independent; run it once. Runtime compatibility
     # remains covered by the full Python 3.10/3.11/3.12 test matrix below.
+    # Pin to 24.04 while this job installs PostgreSQL 16 client packages.
     name: Python 3.11 Lint & Type Check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -138,7 +139,8 @@ jobs:
 
   python-pgvector-integration-tests:
     name: Python PGVector Integration Tests
-    runs-on: ubuntu-latest
+    # PostgreSQL 16 client tools are available in the Ubuntu 24.04 archive.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: pgvector/pgvector:pg16
