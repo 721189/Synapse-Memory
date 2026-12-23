@@ -367,6 +367,32 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
 
     cur.execute("ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY")
     cur.execute("ALTER TABLE public.api_keys NO FORCE ROW LEVEL SECURITY")
+    # Remove every prior policy, not only this migration's known names.
+    # A legacy permissive policy would be OR-combined with the new restrictive
+    # policy and silently widen access.
+    cur.execute("""
+        DO $synapse_drop_auth_policies$
+        DECLARE
+            policy_row record;
+        BEGIN
+            FOR policy_row IN
+                SELECT n.nspname, t.relname, p.polname
+                FROM pg_policy p
+                JOIN pg_class t ON t.oid = p.polrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'public'
+                  AND t.relname IN ('api_keys', 'auth_audit_logs')
+            LOOP
+                EXECUTE format(
+                    'DROP POLICY %I ON %I.%I',
+                    policy_row.polname,
+                    policy_row.nspname,
+                    policy_row.relname
+                );
+            END LOOP;
+        END;
+        $synapse_drop_auth_policies$;
+    """)
     cur.execute("DROP POLICY IF EXISTS auth_api_keys_org_policy ON public.api_keys")
     cur.execute("""
         CREATE POLICY auth_api_keys_org_policy ON public.api_keys
