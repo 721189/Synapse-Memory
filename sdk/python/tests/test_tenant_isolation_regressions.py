@@ -39,6 +39,11 @@ def test_sqlite_upsert_cannot_reassign_memory_id_to_another_tenant():
     )
     try:
         store.insert_memory(_memory("shared-id", "tenant-a", "tenant A original"))
+        store.insert_memory(_memory("shared-id", "tenant-a", "tenant A updated"))
+        same_tenant = store.get_memory_by_id("shared-id", tenant_id="tenant-a")
+        assert same_tenant is not None
+        assert same_tenant["content"] == "tenant A updated"
+
         with pytest.raises(RuntimeError, match="memory_id_conflict"):
             store.insert_memory(_memory("shared-id", "tenant-b", "tenant B overwrite"))
 
@@ -109,3 +114,17 @@ def test_pgvector_offline_cache_rejects_cross_tenant_memory_id_collision():
 
     assert store._fallback_cache["shared-id"]["tenant_id"] == "tenant-a"
     assert store._fallback_cache["shared-id"]["content"] == "tenant A original"
+
+
+@pytest.mark.parametrize("tenant_id", ["", "tenant/escape", "tenant with spaces"])
+def test_storage_insert_rejects_empty_or_malformed_tenant_ids(tenant_id):
+    sqlite_store = SQLiteMemoryStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="tenant_id must match"):
+            sqlite_store.insert_memory(_memory("bad-tenant", tenant_id))
+    finally:
+        sqlite_store.close()
+
+    pg_store = _offline_pg_store()
+    with pytest.raises(ValueError, match="tenant_id must match"):
+        pg_store.insert_memory(_memory("bad-tenant", tenant_id))
