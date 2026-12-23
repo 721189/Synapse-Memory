@@ -24,6 +24,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         self.assertEqual(evidence["tenants"], {"acme": 3, "globex": 3})
         self.assertEqual(evidence["erasure_tombstones"], 1)
         self.assertEqual(evidence["verified_receipts"], 1)
+        self.assertTrue(evidence["tombstone_receipt_hash_matches"])
         self.assertTrue(evidence["tombstone_reingestion_blocked"])
 
     def test_restored_ledger_is_current(self):
