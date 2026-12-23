@@ -228,6 +228,7 @@ def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
             detail="The durable subject-erasure key check is unavailable.",
         ) from exc
 
+
 run_trace_store = RunTraceStore(
     store,
     require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
