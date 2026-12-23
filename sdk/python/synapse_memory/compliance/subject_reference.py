@@ -151,6 +151,33 @@ class SubjectReferenceKeyring:
             for version in self.key_versions
         )
 
+    def derive_key_fingerprint(self, tenant_id: str, version: str) -> str:
+        """Return a stable, tenant-bound fingerprint of one key version's bytes.
+
+        The fingerprint is keyed with the independent tombstone key, so the
+        database stores neither the subject-reference secret nor an unkeyed
+        hash that could be used to test guesses about operator key material.
+        A version label is immutable once bound for a tenant.
+        """
+        if self._tombstone_key is None:
+            raise SubjectReferenceConfigurationError(
+                "a stable tombstone key is required for subject-reference key binding"
+            )
+        if not isinstance(version, str) or version not in self._keys:
+            raise ValueError("version must identify a configured subject-reference key")
+        tenant = self._encode_component(tenant_id, "tenant_id", 128)
+        version_bytes = self._encode_component(version, "key version", 32)
+        key = self._keys[version]
+        message = (
+            b"synapse-memory:subject-ref-key-binding:v1\\x00"
+            + struct.pack("!I", len(tenant)) + tenant
+            + struct.pack("!I", len(version_bytes)) + version_bytes
+            + struct.pack("!I", len(key)) + key
+        )
+        return "kf1:" + hmac.new(
+            self._tombstone_key, message, hashlib.sha256
+        ).hexdigest()
+
     def derive_tenant_ref(self, tenant_id: str) -> str:
         """Return a stable, pseudonymous tenant binding for signed receipts."""
         if self._tombstone_key is None:
