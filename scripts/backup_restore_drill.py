@@ -229,13 +229,13 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
         safe_netloc = username + "@" + hostport
 
         def escape_pgpass(value):
-            return str(value).replace("\\\\", "\\\\\\\\").replace(":", "\\:")
+            return str(value).replace("\\", "\\\\").replace(":", "\\:")
 
         passfile = os.path.join(workdir, "pgpass")
-        with open(passfile, "w", encoding="utf-8", newline="\\n") as handle:
+        with open(passfile, "w", encoding="utf-8", newline="\n") as handle:
             # Restrict the file to this drill process; wildcard fields support
             # libpq multi-host URIs without putting the secret in process argv.
-            handle.write("*:*:*:*:" + escape_pgpass(unquote(parsed.password)) + "\\n")
+            handle.write("*:*:*:*:" + escape_pgpass(unquote(parsed.password)) + "\n")
         os.chmod(passfile, 0o600)
         pg_env["PGPASSFILE"] = passfile
 
@@ -246,7 +246,7 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
         parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
         parsed.query, "",
     ))
-    if parsed.password is not None and parsed.password in safe_source_dsn:
+    if urlsplit(safe_source_dsn).password is not None:
         raise AssertionError("password unexpectedly remains in source DSN")
     return safe_source_dsn, target_dsn, pg_env
 
