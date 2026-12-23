@@ -82,7 +82,13 @@ class SynapseAPI:
             json=json,
             headers=self.headers,
             timeout=self.timeout,
+            allow_redirects=False,
         )
+        if 300 <= response.status_code < 400:
+            raise RuntimeError(
+                "Synapse API redirect refused for an authenticated request; "
+                "configure the final HTTPS endpoint directly."
+            )
         try:
             body = response.json()
         except ValueError:
