@@ -417,8 +417,44 @@ class SecurityManager:
             self._validate_auth_tables()
             self._verify_db_usable()
         else:
+            if self._is_postgres:
+                try:
+                    self._verify_admin_bootstrap_role()
+                except Exception:
+                    if self._pool is not None:
+                        try:
+                            self._pool.closeall()
+                        except Exception:
+                            pass
+                    raise
             self._initialize_auth_tables()
             self._bootstrap_root_key()
+
+    def _verify_admin_bootstrap_role(self) -> None:
+        """Permit PostgreSQL DDL/bootstrap only through the direct migration role."""
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+            cur.execute(
+                "SELECT session_user, current_user, r.rolsuper, r.rolbypassrls, "
+                "r.rolinherit, r.rolreplication, r.rolcreatedb, r.rolcreaterole "
+                "FROM pg_roles r WHERE r.rolname = current_user"
+            )
+            row = cur.fetchone()
+            if (
+                not row
+                or row[0] != expected_admin
+                or row[1] != expected_admin
+                or any(bool(value) for value in row[2:])
+            ):
+                raise RuntimeError(
+                    "PostgreSQL auth schema creation/root-key bootstrap is admin-only. "
+                    "Connect directly as SYNAPSE_DB_ADMIN_ROLE or use "
+                    "validate_schema_only=True with the runtime role."
+                )
+        finally:
+            self._return_connection(conn)
 
     def _get_connection(self) -> Any:
         if self._is_postgres and self._pool is not None:
