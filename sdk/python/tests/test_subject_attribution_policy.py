@@ -353,7 +353,7 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
     )
     receipt_hash = "a" * 64
     try:
-        manager.log_audit_action(
+        persisted = manager.log_audit_action(
             actor_key_id="key-audit-test",
             tenant_id="tenant-audit-test",
             action="SUBJECT_ERASURE",
@@ -365,7 +365,9 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
             },
             route="/api/memories/erase-subject",
             client_ip="127.0.0.1",
+            force_flush=True,
         )
+        assert persisted is True
         rows = manager.get_audit_logs(limit=10, tenant_id="tenant-audit-test")
         assert len(rows) == 1
         assert rows[0]["action"] == "SUBJECT_ERASURE"
