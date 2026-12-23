@@ -462,7 +462,8 @@ class PGVectorMemoryStore:
                 cur.execute(
                     "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
                     "has_schema_privilege(current_user, 'synapse_private', 'USAGE'), "
-                    "has_table_privilege(current_user, 'synapse_private.tenant_context_keys', 'SELECT') "
+                    "has_table_privilege(current_user, 'synapse_private.tenant_context_keys', 'SELECT'), "
+                    "has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                     "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
                     "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'"
@@ -474,6 +475,7 @@ class PGVectorMemoryStore:
                     or verifier[1] != self.admin_role
                     or "search_path=pg_catalog" not in str(verifier_config)
                     or bool(verifier[3]) or bool(verifier[4])
+                    or not bool(verifier[5])
                 ):
                     raise RuntimeError(
                         "Security violation: signed tenant verifier must be SECURITY DEFINER, "
