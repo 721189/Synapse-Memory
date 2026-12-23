@@ -2,10 +2,10 @@ name: Synapse CI/CD Matrix Pipeline
 
 on:
   push:
-    branches: [main, master, develop, 'production-*']
+    branches: [main, master, develop, 'production-*', 'security/**']
   pull_request:
     # Include the DPDP feature branch so its stacked assurance PR receives CI.
-    branches: [main, master, 'feat/dpdp-erasure-receipt']
+    branches: [main, master, 'feat/dpdp-erasure-receipt', 'security/**']
   schedule:
     # Expensive retrieval and deployment validation runs once daily, not on every commit.
     - cron: '0 2 * * *'
