@@ -151,6 +151,16 @@ class SubjectReferenceKeyring:
             for version in self.key_versions
         )
 
+    def derive_tenant_ref(self, tenant_id: str) -> str:
+        """Return a stable, pseudonymous tenant binding for signed receipts."""
+        if self._tombstone_key is None:
+            raise SubjectReferenceConfigurationError(
+                "a stable tombstone key is required for receipt tenant binding"
+            )
+        tenant = self._encode_component(tenant_id, "tenant_id", 128)
+        message = b"synapse-memory:erasure-receipt-tenant\\x00" + struct.pack("!I", len(tenant)) + tenant
+        return "tr1:" + hmac.new(self._tombstone_key, message, hashlib.sha256).hexdigest()
+
     def derive_tombstone_ref(self, tenant_id: str, subject_id: str) -> str:
         """Derive a stable tenant-bound erasure-block reference.
 
