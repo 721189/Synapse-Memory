@@ -534,14 +534,11 @@ class PGVectorMemoryStore:
         precision and can still be used for reranking when desired.
         """
         if self.dimension > 2000:
-            return (
-                f"(embedding::halfvec({self.dimension})) <=> "
-                f"({placeholder})::halfvec({self.dimension})"
-            )
+            return f"embedding <=> {placeholder}::halfvec({self.dimension})"
         return f"embedding <=> {placeholder}::vector"
 
     def _hnsw_index_is_compatible(self, cur: Any) -> bool:
-        """Return whether the named HNSW index covers the exact full embedding vector."""
+        """Return whether the named HNSW index covers the exact embedding column."""
         cur.execute(
             """
             SELECT
@@ -586,10 +583,8 @@ class PGVectorMemoryStore:
         expected_opclass = (
             "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
         )
-        expected_expression = (
-            f"embedding::halfvec({self.dimension})"
-            if self.dimension > 2000 else "embedding"
-        )
+        # Above 2,000 dimensions the column itself is halfvec, so index it directly.
+        expected_expression = "embedding"
 
         def normalize(value):
             return re.sub(r"[\s()\"]+", "", str(value or "")).lower()
@@ -608,7 +603,7 @@ class PGVectorMemoryStore:
     def _hnsw_index_sql(self) -> str:
         """DDL for an HNSW index supported by the configured vector width."""
         if self.dimension > 2000:
-            expression = f"(embedding::halfvec({self.dimension})) halfvec_cosine_ops"
+            expression = "embedding halfvec_cosine_ops"
         else:
             expression = "embedding vector_cosine_ops"
         return (
