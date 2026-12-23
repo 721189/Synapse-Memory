@@ -422,7 +422,9 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
             "ALTER TABLE public.erasure_receipt_heads ALTER COLUMN tenant_ref SET NOT NULL",
             commands,
         )
-        self.assertTrue(any(sql.startswith("DELETE FROM erasure_receipt_heads") for sql in commands))
+        self.assertTrue(
+            any(sql.lstrip().startswith("DELETE FROM erasure_receipt_heads") for sql in commands)
+        )
         self.assertEqual(cur.updated_rows, 1)
 
     def test_v12_backfill_restores_force_rls_when_history_is_unbound(self):
