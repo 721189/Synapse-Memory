@@ -292,6 +292,17 @@ def postgres_drill(database_url):
         recovery_dump = os.path.join(tmp, "synapse-erased-state.dump")
         subprocess.run(["pg_dump", "-Fc", "-d", target_dsn, "-f", recovery_dump], check=True)  # nosec
         assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
+        # PGVectorMemoryStore keeps an idle connection pool. Terminate those
+        # disposable-target sessions before DROP DATABASE so the drill is
+        # deterministic on PostgreSQL versions that reject active connections.
+        terminate_sql = (
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+        )
+        subprocess.run(
+            ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+            check=True,
+        )  # nosec
         subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
         subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
         subprocess.run(["pg_restore", "-d", target_dsn, recovery_dump], check=True)  # nosec
