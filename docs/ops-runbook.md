@@ -117,10 +117,12 @@ cleanup may leave the printed target name behind. The explicit opt-in is not a
 sanitization check; never point it at production or data you are not prepared
 to duplicate.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
-(`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
-the real `deleted_count`; no background hard-delete job ships — retention
-windows are operator policy.
+pass). Retention: `clear_memories(tenant_id)` and the legacy
+`POST /api/security/gdpr-delete` clear only the authenticated tenant's memory
+rows. That endpoint does not scrub trace evidence, create subject tombstones,
+block re-ingestion, or issue a signed subject-erasure receipt. Use
+`POST /api/memories/erase-subject` for the configured subject-scoped workflow.
+No background hard-delete job ships — retention windows remain operator policy.
 
 ### 4d. Rate limiting
 
