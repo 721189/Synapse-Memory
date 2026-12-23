@@ -74,7 +74,18 @@ _KEY_MINT_ROLES = frozenset({"platform_admin", "organization_admin", "workspace_
 
 # Scopes a non-platform caller may delegate. "admin" is never delegable
 # except by a platform_admin holding it.
-_ADMIN_ONLY_SCOPES = frozenset({"admin", "security:audit", "memories:trust"})
+_ADMIN_ONLY_SCOPES = frozenset({
+    "admin",
+    "security:audit",
+    "auth:keys:list",
+    "auth:keys:create",
+    "auth:keys:revoke",
+    "auth:keys:rotate",
+    "security:audit:read",
+    "security:audit:export",
+    "security:audit:prune",
+    "memories:trust",
+})
 
 # Canonical, closed allow-lists (F-01). Authorization is deny-by-default: a
 # role or scope that is not listed here is never granted, never delegated and
