@@ -106,6 +106,96 @@ class TestMigrations(unittest.TestCase):
         self.assertIn("trg_subject_erasure_tombstones_no_delete", triggers)
         self.assertIn("trg_erasure_receipts_advance_head", triggers)
 
+    def test_v12_backfills_tenant_ref_from_existing_receipt_history(self):
+        import json
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        migration_module.MIGRATIONS = original_registry[:-1]
+        try:
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+            conn = self._get_conn()
+            try:
+                conn.execute(
+                    "INSERT INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                    ("tenant-v12-backfill", None, "before"),
+                )
+                tenant_ref = "tr1:" + ("c" * 64)
+                payload = json.dumps({"tenant_ref": tenant_ref})
+                conn.execute(
+                    "INSERT INTO erasure_receipts "
+                    "(tenant_id, receipt_id, payload_json, payload_sha256, signing_key_id, signature, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    ("tenant-v12-backfill", "receipt-v12-backfill", payload,
+                     "d" * 64, "test-key", "signature", "after"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        finally:
+            migration_module.MIGRATIONS = original_registry
+
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
+                ("tenant-v12-backfill",),
+            ).fetchone()
+            self.assertEqual(row, (tenant_ref,))
+            version = conn.execute(
+                "SELECT MAX(version) FROM schema_migrations"
+            ).fetchone()[0]
+            self.assertEqual(version, 12)
+        finally:
+            conn.close()
+
+    def test_v12_refuses_receipt_history_with_multiple_tenant_key_bindings(self):
+        import json
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        migration_module.MIGRATIONS = original_registry[:-1]
+        try:
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+            conn = self._get_conn()
+            try:
+                conn.execute(
+                    "INSERT INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                    ("tenant-v12-conflict", None, "before"),
+                )
+                for index, tenant_ref in enumerate(("tr1:" + ("a" * 64), "tr1:" + ("b" * 64))):
+                    conn.execute(
+                        "INSERT INTO erasure_receipts "
+                        "(tenant_id, receipt_id, payload_json, payload_sha256, signing_key_id, signature, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            "tenant-v12-conflict", f"receipt-v12-{index}",
+                            json.dumps({"tenant_ref": tenant_ref}),
+                            (str(index + 1) * 64), "test-key", "signature", f"after-{index}",
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        finally:
+            migration_module.MIGRATIONS = original_registry
+
+        with self.assertRaisesRegex(RuntimeError, "multiple tenant-key bindings"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            versions = {
+                row[0] for row in conn.execute(
+                    "SELECT version FROM schema_migrations"
+                ).fetchall()
+            }
+            self.assertNotIn(12, versions)
+        finally:
+            conn.close()
+
     def test_receipt_insert_advances_chain_head_in_database(self):
         run_migrations(self._get_conn, is_postgres=False)
         conn = self._get_conn()
