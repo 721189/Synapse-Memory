@@ -15,15 +15,21 @@ compliance. Each item maps to the actual control in this repo.
   GUC is not trusted. HMAC-SHA256 assertions bind tenant, database, authenticated
   login, backend PID, and current transaction ID. The key is held in a private
   schema inaccessible to the DML-only runtime role.
+- **Runtime startup guard:** the API requires `session_user = current_user =
+  configured runtime role`, checks the full least-privilege role attributes,
+  and rejects direct or indirect memberships that could permit `SET ROLE`.
+  Production PostgreSQL API processes require migrate-then-run
+  (`SYNAPSE_APPLY_DB_SCHEMA=false`); production SQLite remains supported.
 - **Evidence:** `test_pgvector_integration.py::TestRuntimeRoleIsolation`
   (cross-tenant read/write rejection, raw-SQL isolation), load tests assert
   cross-tenant invisibility on a 400-row 2-tenant matrix.
-- **Previous P1 (caller-controlled tenant GUC):** closed in schema migration v13
-  by a database-owned SECURITY DEFINER verifier using a private HMAC key. The
+- **Previous P1 (caller-controlled tenant GUC):** the implementation is closed by
+  schema migration v13 and is covered by live PostgreSQL integration CI. The
+  database-owned SECURITY DEFINER verifier uses a private HMAC key; the
   application signs database, session login, backend PID, transaction ID, and
-  tenant ID; raw GUC changes, cross-backend replay, and post-commit replay fail
-  closed. Independent security review and PostgreSQL integration CI are required
-  before declaring this control release-ready.
+  tenant ID. Raw GUC changes, cross-backend replay, and post-commit replay fail
+  closed. Independent human security review is still outstanding before merge
+  or release.
 
 ## API2 Broken Authentication
 
@@ -125,5 +131,7 @@ compliance. Each item maps to the actual control in this repo.
 - Independent penetration test before storing regulated data (recommended,
   not yet commissioned).
 - Route-vs-doc drift detection in CI (recommended job).
-- Role-gated RLS admin path (implementing v1.3.0 fix recorded in `SECURITY.md`).
+- Independent external security review/penetration test of signed PostgreSQL RLS,
+  runtime-role isolation, tenant storage boundaries, and DPDP erasure assurance
+  (not yet commissioned).
 - Step-up auth / MFA for destructive admin flows (operator IdP concern).
