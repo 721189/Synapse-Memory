@@ -513,7 +513,9 @@ def postgres_drill(database_url):
         verify_conn = psycopg2.connect(target_dsn)
         try:
             with verify_conn.cursor() as cur:
-                cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
+                # Raw tenant GUCs are caller-controlled. Use the production
+                # signed, transaction-bound assertion for restore verification.
+                restored_store._set_tenant_context(cur, tenant_id)
                 cur.execute(
                     "SELECT tombstone_ref, receipt_hash FROM subject_erasure_tombstones "
                     "WHERE tenant_id = %s AND tombstone_ref = %s",
