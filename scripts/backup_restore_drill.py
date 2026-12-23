@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 import uuid
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -206,36 +206,76 @@ def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
+def _libpq_uri_query_items(query):
+    """Return raw query components with libpq-style percent decoding.
+
+    urllib.parse.parse_qsl uses HTML form semantics and converts '+' to a
+    space. libpq URI query values use percent decoding, where '+' is literal.
+    Raw components are retained so unrelated options are never re-encoded.
+    """
+    items = []
+    for component in query.split("&") if query else ():
+        raw_key, separator, raw_value = component.partition("=")
+        items.append((
+            component,
+            unquote(raw_key),
+            unquote(raw_value) if separator else "",
+        ))
+    return items
+
+
 def _postgres_drill_dsns(database_url, target_db, workdir):
-    """Parse a PostgreSQL URI, preserve options, and keep passwords out of argv."""
+    """Parse a PostgreSQL URI, preserve libpq options, and keep credentials out of argv."""
     parsed = urlsplit(database_url)
-    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+    if parsed.scheme not in {"postgres", "postgresql"}:
         raise ValueError("PostgreSQL drill requires a postgresql:// or postgres:// DATABASE_URL")
     if parsed.fragment:
         raise ValueError("DATABASE_URL must not contain a URI fragment")
-    source_db = unquote(parsed.path.lstrip("/"))
+
+    query_items = _libpq_uri_query_items(parsed.query)
+    dbname_values = [
+        value for _raw, key, value in query_items if key.lower() == "dbname"
+    ]
+    if len(dbname_values) > 1:
+        raise ValueError("DATABASE_URL must specify dbname at most once")
+    # libpq applies URI query options after the path; dbname therefore overrides
+    # the path when present. Use the effective source name for the safety guard.
+    source_db = dbname_values[0] if dbname_values else unquote(parsed.path.lstrip("/"))
     if not source_db:
         raise ValueError("DATABASE_URL must include a database name")
-    if source_db == target_db:
+    if source_db == target_db or unquote(parsed.path.lstrip("/")) == target_db:
         raise ValueError("DATABASE_URL points at the drill target; refusing to overwrite the source")
 
-    safe_netloc = parsed.netloc
-    pg_env = os.environ.copy()
-    query_items = parse_qsl(parsed.query, keep_blank_values=True)
-    query_passwords = [value for key, value in query_items if key.lower() == "password"]
-    if len(query_passwords) > 1 or (parsed.password is not None and query_passwords):
-        raise ValueError("DATABASE_URL must specify its password in only one location")
-    if any(key.lower() == "sslpassword" for key, _ in query_items):
+    if any(key.lower() == "oauth_client_secret" for _raw, key, _value in query_items):
+        raise ValueError(
+            "Do not place oauth_client_secret in DATABASE_URL; configure OAuth "
+            "credentials through a protected libpq service or credential provider."
+        )
+    if any(key.lower() == "sslpassword" for _raw, key, _value in query_items):
         raise ValueError(
             "Do not place sslpassword in DATABASE_URL; configure TLS key credentials "
             "through a protected libpq service configuration."
         )
+
+    safe_netloc = parsed.netloc
+    pg_env = os.environ.copy()
+    query_passwords = [
+        value for _raw, key, value in query_items if key.lower() == "password"
+    ]
+    if len(query_passwords) > 1 or (parsed.password is not None and query_passwords):
+        raise ValueError("DATABASE_URL must specify its password in only one location")
     password = unquote(parsed.password) if parsed.password is not None else (
         query_passwords[0] if query_passwords else None
     )
-    safe_query = urlencode([
-        (key, value) for key, value in query_items if key.lower() != "password"
-    ])
+    safe_source_query = "&".join(
+        raw for raw, key, _value in query_items if key.lower() != "password"
+    )
+    # The target URI path must be authoritative. A retained dbname query option
+    # would override that path in libpq and could redirect pg_restore to source.
+    safe_target_query = "&".join(
+        raw for raw, key, _value in query_items
+        if key.lower() not in {"password", "dbname"}
+    )
 
     if password is not None:
         # A pre-existing PGPASSWORD would take precedence over the password
@@ -256,21 +296,24 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
         passfile = os.path.join(workdir, "pgpass")
         with open(passfile, "w", encoding="utf-8", newline="\n") as handle:
             # Restrict the file to this drill process; wildcard fields support
-            # libpq multi-host URIs without putting the secret in process argv.
+            # multi-host and Unix-socket URIs without putting secrets in argv.
             handle.write("*:*:*:*:" + escape_pgpass(password) + "\n")
         os.chmod(passfile, 0o600)
         pg_env["PGPASSFILE"] = passfile
 
     safe_source_dsn = urlunsplit((
-        parsed.scheme, safe_netloc, parsed.path, safe_query, "",
+        parsed.scheme, safe_netloc, parsed.path, safe_source_query, "",
     ))
     target_dsn = urlunsplit((
         parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
-        safe_query, "",
+        safe_target_query, "",
     ))
     if urlsplit(safe_source_dsn).password is not None:
         raise AssertionError("password unexpectedly remains in source DSN")
-    if any(key.lower() == "password" for key, _ in parse_qsl(urlsplit(safe_source_dsn).query)):
+    if any(
+        key.lower() == "password"
+        for _raw, key, _value in _libpq_uri_query_items(urlsplit(safe_source_dsn).query)
+    ):
         raise AssertionError("password query parameter unexpectedly remains in source DSN")
     return safe_source_dsn, target_dsn, pg_env
 
