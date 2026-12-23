@@ -962,6 +962,15 @@ def _apply_migrations(dsn, runtime_role, admin_role):
         return 2
     os.environ["SYNAPSE_DB_ADMIN_ROLE"] = admin_role
 
+    configured_admin_role = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "").strip()
+    if configured_admin_role and configured_admin_role != admin_role:
+        print(
+            "FAIL SYNAPSE_DB_ADMIN_ROLE does not match the provisioned migration role "
+            + admin_role
+        )
+        return 2
+    os.environ["SYNAPSE_DB_ADMIN_ROLE"] = admin_role
+
     configured_runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "").strip()
     if configured_runtime_role and configured_runtime_role != runtime_role:
         print(
