@@ -214,6 +214,61 @@ class TestProvisioningContract(unittest.TestCase):
         # Runtime must not be able to inherit the admin role.
         self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', joined)
 
+    def test_security_table_ownership_moves_auth_and_erasure_ledgers_to_admin(self):
+        statements = self.mod.ownership_statements(
+            RUNTIME,
+            ADMIN,
+            current_owner=None,
+            table_owners={
+                "api_keys": RUNTIME,
+                "auth_audit_logs": RUNTIME,
+                "erasure_receipt_heads": RUNTIME,
+                "erasure_receipts": "legacy_migration",
+                "subject_erasure_tombstones": ADMIN,
+                "agent_run_events": RUNTIME,
+            },
+        )
+        sql = [statement[1] for statement in statements]
+        self.assertIn(
+            'ALTER TABLE public."api_keys" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."auth_audit_logs" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."erasure_receipt_heads" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."erasure_receipts" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertNotIn(
+            'ALTER TABLE public."subject_erasure_tombstones" OWNER TO "synapse_admin"',
+            sql,
+        )
+
+    def test_build_plan_accepts_security_table_owner_inventory(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("api_keys", "auth_audit_logs", "erasure_receipt_heads"),
+            trace_tables=("agent_runs", "agent_run_events"),
+            append_only_tables=("erasure_receipts", "subject_erasure_tombstones"),
+            table_owners={
+                "auth_audit_logs": RUNTIME,
+                "erasure_receipt_heads": RUNTIME,
+                "agent_run_events": RUNTIME,
+                "erasure_receipts": RUNTIME,
+            },
+        )
+        ownership = [sql for _label, sql, _params in plan if " OWNER TO " in sql]
+        self.assertEqual(len(ownership), 4)
+        self.assertTrue(all('"synapse_admin"' in sql for sql in ownership))
+
     def test_runtime_membership_revocation_covers_non_admin_roles(self):
         statements = self.mod.membership_revocation_statements(
             RUNTIME, ("synapse_admin", "reporting_reader", "ops_operator")
