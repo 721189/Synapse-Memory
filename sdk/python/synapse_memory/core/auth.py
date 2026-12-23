@@ -1187,9 +1187,9 @@ class SecurityManager:
             if revoked_or_expired is not None:
                 self._log_audit("key_env_master", requested_tenant_id or "default", route, action, revoked_or_expired, client_ip)
                 return False, None, "Environment master key is revoked or expired"
-            if required_scope and required_scope not in ("admin", "memories:read", "memories:write", "memories:delete", "security:audit"):
-                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
-                return False, None, f"Insufficient scopes. Required: {required_scope}"
+            # The environment master key is a platform-internal principal.
+            # Give it the granular operational scopes explicitly; do not treat
+            # legacy "admin" or "security:audit" as wildcard grants.
             admin_record = APIKeyRecord(
                 key_id="key_env_master",
                 key_hash=self.hash_secret(token),
@@ -1197,13 +1197,23 @@ class SecurityManager:
                 organization_id="org_system",
                 project_id="proj_system",
                 tenant_id=requested_tenant_id or "default",
-                scopes=["admin", "memories:read", "memories:write", "memories:delete", "security:audit"],
+                scopes=[
+                    "admin", "memories:read", "memories:write", "memories:delete",
+                    "security:audit",
+                    "auth:keys:list", "auth:keys:create",
+                    "auth:keys:revoke", "auth:keys:rotate",
+                    "security:audit:read", "security:audit:export",
+                    "security:audit:prune",
+                ],
                 role="platform_admin",
                 is_active=True,
                 expires_at=None,
                 created_at=time.time(),
                 last_used_at=time.time()
             )
+            if required_scope and not scope_satisfied(admin_record, required_scope):
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
+                return False, None, f"Insufficient scopes. Required: {required_scope}"
             self._log_audit(admin_record.key_id, requested_tenant_id or admin_record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, admin_record, "Authenticated"
 
