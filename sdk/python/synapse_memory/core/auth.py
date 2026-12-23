@@ -651,7 +651,7 @@ class SecurityManager:
                         )
                     if table == "auth_audit_logs" and (
                         "tenant_id is null" not in using_expr
-                        or "synapse_auth_context_valid('*')" not in using_expr
+                        or "'*'" not in using_expr
                         or "tenant_id is not null" not in check_expr
                     ):
                         raise RuntimeError(
