@@ -1126,6 +1126,18 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
                 cur.execute("SELECT id FROM public.auth_audit_logs")
                 self.assertEqual(cur.fetchall(), [])
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed(%s, %s, %s, %s, %s, %s)",
+                    (
+                        "raw_failed_" + uuid.uuid4().hex,
+                        time.time(),
+                        "/raw",
+                        "AUTH",
+                        "DENIED_INVALID_KEY",
+                        "127.0.0.1",
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
                 with self.assertRaises(psycopg2.Error) as caught:
                     cur.execute(
                         "INSERT INTO public.auth_audit_logs "
@@ -1185,6 +1197,11 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 role="developer",
             )
             key_ids = [record_a.key_id, record_b.key_id]
+
+            invalid_allowed, _, invalid_reason = runtime_auth.validate_api_key(
+                "invalid-token-for-auth-isolation", route=route
+            )
+            self.assertFalse(invalid_allowed, invalid_reason)
 
             allowed_a, authenticated_a, reason_a = runtime_auth.validate_api_key(
                 token_a, requested_tenant_id=self.TENANT_A, route=route
