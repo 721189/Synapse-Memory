@@ -3,6 +3,8 @@ Production PostgreSQL + pgvector + HNSW Memory Store with Database-Level Multi-T
 and PostgreSQL Row-Level Security (RLS).
 """
 
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -699,8 +701,10 @@ class PGVectorMemoryStore:
                 except Exception as fts_err:
                     logger.warning(f"Full-Text Search column initialization deferred: {fts_err}")
 
-                # 6. Database Row-Level Security (RLS)
-                self._apply_rls_policy(cur)
+                # 6. Private tenant-context HMAC key store. The forward
+                # migration v13 installs the SECURITY DEFINER verifier and
+                # replaces every legacy GUC-only RLS policy before startup.
+                self._ensure_tenant_context_key_store(cur)
                 conn.commit()
         except Exception as e:
             conn.rollback()
@@ -812,6 +816,105 @@ class PGVectorMemoryStore:
         else:
             ctx = tenant_id
         cur.execute("SET LOCAL app.current_tenant = %s;", (ctx,))
+
+    @staticmethod
+    def _tenant_context_hmac_key() -> bytes:
+        """Load the 256-bit application/database tenant-context key."""
+        raw = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+            raise RuntimeError(
+                "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must be exactly 64 hexadecimal characters "
+                "(32 random bytes); tenant-scoped PostgreSQL access is disabled without it."
+            )
+        return bytes.fromhex(raw)
+
+    def _ensure_tenant_context_key_store(self, cur: Any) -> None:
+        """Create the private key store on first bootstrap, never silently rotate it."""
+        key = self._tenant_context_hmac_key()
+        cur.execute("CREATE SCHEMA IF NOT EXISTS synapse_private")
+        cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS synapse_private.tenant_context_keys (
+                singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton IS TRUE),
+                hmac_key BYTEA NOT NULL CHECK (octet_length(hmac_key) = 32),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+        cur.execute(
+            "INSERT INTO synapse_private.tenant_context_keys (singleton, hmac_key) "
+            "VALUES (TRUE, %s) ON CONFLICT (singleton) DO NOTHING",
+            (key,),
+        )
+        cur.execute(
+            "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+        )
+        row = cur.fetchone()
+        if not row or bytes(row[0]) != key:
+            raise RuntimeError(
+                "configured tenant-context HMAC key does not match the database key store; "
+                "coordinate key rotation across all application instances and the database."
+            )
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (self.runtime_role,))
+        if cur.fetchone() and self.runtime_role != self._connection_login(cur):
+            runtime_ident = '"' + self.runtime_role.replace('"', '""') + '"'
+            cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM " + runtime_ident)
+            cur.execute(
+                "REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM " + runtime_ident
+            )
+
+    @staticmethod
+    def _connection_login(cur: Any) -> str:
+        cur.execute("SELECT session_user")
+        row = cur.fetchone()
+        return str(row[0]) if row else ""
+
+    def _set_tenant_context(self, cur: Any, tenant_id: Optional[str]) -> None:
+        """Set tenant GUCs with a backend-bound HMAC assertion.
+
+        Custom PostgreSQL GUCs are caller-controlled. RLS therefore validates
+        this HMAC using a database-owned secret, binding it to the tenant,
+        database, authenticated login and current backend PID.
+        """
+        if tenant_id is None or tenant_id == "*":
+            cur.execute(
+                "SELECT set_config('app.current_tenant', '', true), "
+                "set_config('app.tenant_context_signature', '', true), "
+                "set_config('app.admin_bypass_rls', 'on', true)"
+            )
+            return
+        if not isinstance(tenant_id, str):
+            raise ValueError("tenant_id must be a string")
+        if tenant_id == "":
+            cur.execute(
+                "SELECT set_config('app.current_tenant', '', true), "
+                "set_config('app.tenant_context_signature', '', true), "
+                "set_config('app.admin_bypass_rls', 'off', true)"
+            )
+            return
+
+        key = self._tenant_context_hmac_key()
+        cur.execute("SELECT pg_backend_pid(), session_user, current_database()")
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL backend identity for tenant context")
+        backend_pid, session_user, database_name = row
+        message = "\n".join((
+            "synapse-memory-tenant-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            tenant_id,
+        )).encode("utf-8")
+        signature = hmac.new(key, message, hashlib.sha256).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.current_tenant', %s, true), "
+            "set_config('app.tenant_context_signature', %s, true), "
+            "set_config('app.admin_bypass_rls', 'off', true)",
+            (tenant_id, signature),
+        )
 
     def _cache_fallback(self, memory: Dict[str, Any]) -> None:
         """Bounded insert into the offline fallback cache (F-15)."""
