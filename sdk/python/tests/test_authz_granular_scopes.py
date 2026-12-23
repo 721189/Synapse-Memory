@@ -245,6 +245,34 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertIsNone(record)
             self.assertIn("Insufficient scopes", reason)
 
+    def test_tenant_audit_scope_cannot_read_another_tenant(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read"],
+        )
+        with patch.object(
+            security_manager, "get_audit_logs", return_value=[]
+        ) as get_logs:
+            response = self.client.get(
+                "/api/auth/audit",
+                headers=self.headers(token, "tenant_issue118_a"),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            get_logs.assert_called_once_with(
+                limit=50,
+                tenant_id="tenant_issue118_a",
+                system_scope=False,
+            )
+
+            get_logs.reset_mock()
+            cross_tenant = self.client.get(
+                "/api/auth/audit",
+                headers=self.headers(token, "tenant_issue118_b"),
+            )
+            self.assertEqual(cross_tenant.status_code, 403, cross_tenant.text)
+            get_logs.assert_not_called()
+
     def test_admin_scope_does_not_satisfy_new_authz_scopes(self):
         legacy = APIKeyRecord(
             key_id="legacy-admin",
