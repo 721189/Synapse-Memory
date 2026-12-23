@@ -798,6 +798,42 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
         raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
+    raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
+        raise RuntimeError(
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
+            "(32 random bytes) before applying migration v13."
+        )
+    context_key = bytes.fromhex(raw_context_key)
+
+    # The migration runs as the schema owner; only that role can read this
+    # table. The runtime role receives no schema/table privileges.
+    cur.execute("CREATE SCHEMA IF NOT EXISTS synapse_private")
+    cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS synapse_private.tenant_context_keys (
+            singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton IS TRUE),
+            hmac_key BYTEA NOT NULL CHECK (octet_length(hmac_key) = 32),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+    cur.execute(
+        "INSERT INTO synapse_private.tenant_context_keys (singleton, hmac_key) "
+        "VALUES (TRUE, %s) ON CONFLICT (singleton) DO NOTHING",
+        (context_key,),
+    )
+    cur.execute(
+        "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+    )
+    configured_key = cur.fetchone()
+    if not configured_key or bytes(configured_key[0]) != context_key:
+        raise RuntimeError(
+            "database tenant-context HMAC key does not match configured secret; "
+            "coordinate rotation across all application instances before migration."
+        )
 
     cur.execute(
         "SELECT n.nspname FROM pg_extension e "
