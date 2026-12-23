@@ -358,6 +358,12 @@ def can_create_api_key(
     if target_org != principal.organization_id:
         return False, f"Organization boundary violation. Key organization {target_org} not controlled by caller {principal.organization_id}."
 
+    # Organization administrators may administer any project/workspace inside
+    # their own organization, but _can_delegate above still prevents them from
+    # granting a role or privileged scope above their authority.
+    if caller_role == "organization_admin":
+        return True, f"Organization admin for {target_org} allowed."
+
     # Workspace admins and below may only mint into workspaces they control:
     # the same workspace they are bound to (plus org-scoped workspaces where the
     # caller is a workspace admin). For the v1 check, require exact workspace match.
