@@ -21,6 +21,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import shutil
 import sqlite3
@@ -45,6 +46,10 @@ from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring  # noqa: E402
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner, verify_signed_receipt  # noqa: E402
+from synapse_memory.compliance.erasure_service import SubjectErasureService  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey  # noqa: E402
 
 
 def _memory(i, tenant):
@@ -74,10 +79,7 @@ def ledger_version(db_path):
 
 
 def sqlite_drill(workdir, keep=False):
-    """Execute the full backup/restore drill against a throwaway SQLite store.
-
-    Returns a dict of evidence. Raises AssertionError on any failed check.
-    """
+    """Run backup/restore plus durable-erasure recovery checks on SQLite."""
     key = Fernet.generate_key().decode()
     wrong = Fernet.generate_key().decode()
     src = os.path.join(workdir, "source.db")
@@ -88,18 +90,28 @@ def sqlite_drill(workdir, keep=False):
     tenants = ["acme", "globex"]
     for i in range(6):
         store.insert_memory(_memory(i, tenants[i % 2]))
+
+    # Exercise the real subject-erasure service with synthetic identifiers.
+    keyring = SubjectReferenceKeyring({"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32)
+    signer = ErasureReceiptSigner("drill-signing-v1", Ed25519PrivateKey.generate())
+    subject_id = "synthetic-erasure-subject"
+    subject_ref = keyring.derive("acme", subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref("acme", subject_id)
+    erased_memory = _memory("erased", "acme")
+    erased_memory.update({"subject_ref": subject_ref, "tombstone_ref": tombstone_ref})
+    store.insert_memory(erased_memory)
+    erasure = SubjectErasureService(store, keyring, signer).erase_subject("acme", subject_id)
+    assert erasure["status"] == "COMPLETED", "synthetic subject erasure did not complete"
     before = store.count_memories()
     store.close()
-    assert before == 6, "expected 6 seeded rows, wrote " + str(before)
+    assert before == 6, "expected 6 remaining rows after synthetic erasure, wrote " + str(before)
 
-    # 1. Backup: copy the data file (WAL is checkpointed on close()).
+    # Backup after closing/checkpointing the SQLite store.
     shutil.copy2(src, bak)
     assert os.path.getsize(bak) > 0, "backup file is empty"
-
-    # 2. Restore into a CLEAN target.
     shutil.copy2(bak, dst)
 
-    # 3. Reopen with the SAME key; counts + content must survive.
+    # Restore into a clean target and verify ordinary data.
     restored = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(key))
     after = restored.count_memories()
     assert after == before, "row count mismatch: " + str(before) + " -> " + str(after)
@@ -108,15 +120,55 @@ def sqlite_drill(workdir, keep=False):
     rec = restored.get_memory_by_id("drill-0", tenant_id="acme")
     assert rec is not None, "restored record missing"
     assert rec["content"] == "drill record 0 for acme", "content did not decrypt correctly"
+
+    # Verify the tombstone and signed receipt were included in the backup.
+    conn = restored._get_connection()
+    try:
+        tombstone_count = conn.execute(
+            "SELECT COUNT(*) FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
+            ("acme", tombstone_ref),
+        ).fetchone()[0]
+        assert tombstone_count == 1, "restored erasure tombstone missing"
+        receipt_row = conn.execute(
+            "SELECT payload_json, payload_sha256, signing_key_id, signature "
+            "FROM erasure_receipts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1",
+            ("acme",),
+        ).fetchone()
+        assert receipt_row is not None, "restored signed receipt missing"
+        receipt = {
+            "payload": json.loads(receipt_row[0]),
+            "payload_sha256": receipt_row[1],
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": receipt_row[2],
+            "signature": receipt_row[3],
+        }
+        expected_tenant_ref = keyring.derive_tenant_ref("acme")
+        verify_signed_receipt(
+            receipt,
+            Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
+            expected_tenant_ref=expected_tenant_ref,
+        )
+    finally:
+        conn.close()
+
+    # The restored tombstone must still reject re-ingestion for this subject.
+    blocked = False
+    try:
+        restored.insert_memory({
+            **_memory("reintroduced", "acme"),
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+        })
+    except RuntimeError as exc:
+        blocked = str(exc) == "subject_erased"
+    assert blocked, "restored tombstone did not block subject re-ingestion"
     restored.close()
 
-    # 4. Schema ledger present and current.
     version = ledger_version(dst)
     assert version == CURRENT_SCHEMA_VERSION, (
         "ledger v" + str(version) + " != current v" + str(CURRENT_SCHEMA_VERSION)
     )
 
-    # 5. Wrong key must fail safe rather than silently return garbage.
     bad = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(wrong))
     failed_safe = False
     try:
@@ -130,8 +182,14 @@ def sqlite_drill(workdir, keep=False):
     if not keep:
         shutil.rmtree(workdir, ignore_errors=True)
 
-    return {"rows": before, "ledger": version, "tenants": {"acme": 3, "globex": 3}}
-
+    return {
+        "rows": before,
+        "ledger": version,
+        "tenants": {"acme": 3, "globex": 3},
+        "erasure_tombstones": int(tombstone_count),
+        "verified_receipts": 1,
+        "tombstone_reingestion_blocked": blocked,
+    }
 
 def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
