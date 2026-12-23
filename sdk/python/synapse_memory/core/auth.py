@@ -245,6 +245,15 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
     # security:audit:* scope and the route separately enforces system identity.
     if is_platform_admin(principal) and required_scope.startswith("auth:keys:"):
         return True
+    # The pre-granular security:audit scope was an explicit broad audit grant.
+    # Preserve it only for the canonical platform-root principal; ordinary
+    # principals must receive each operation-specific audit scope explicitly.
+    if (
+        is_platform_admin(principal)
+        and "security:audit" in scopes
+        and required_scope.startswith("security:audit:")
+    ):
+        return True
     # Legacy admin is a memory-domain superuser, but trust elevation remains
     # an explicit capability: callers cannot self-promote evidence to medium,
     # high, or authoritative merely by holding the broad memory admin scope.
@@ -1099,7 +1108,14 @@ class SecurityManager:
                         "org_root",
                         "proj_root",
                         "default",
-                        json.dumps(["admin", "memories:read", "memories:write", "memories:delete", "security:audit"]),
+                        json.dumps([
+                            "admin", "memories:read", "memories:write", "memories:delete",
+                            "security:audit",
+                            "auth:keys:list", "auth:keys:create",
+                            "auth:keys:revoke", "auth:keys:rotate",
+                            "security:audit:read", "security:audit:export",
+                            "security:audit:prune",
+                        ]),
                         "admin",
                         time.time()
                     ))
