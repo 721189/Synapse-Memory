@@ -488,7 +488,8 @@ class PGVectorMemoryStore:
 
                 cur.execute(
                     """
-                    SELECT r.rolsuper, r.rolbypassrls, t.tableowner, current_user
+                    SELECT r.rolsuper, r.rolbypassrls, t.tableowner, current_user,
+                           has_database_privilege(current_user, current_database(), 'CREATE')
                     FROM pg_roles r
                     CROSS JOIN (
                         SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'memories'
@@ -502,6 +503,10 @@ class PGVectorMemoryStore:
                     has_bypassrls = res[1] if isinstance(res, (tuple, list)) else res.get("rolbypassrls")
                     owner = res[2] if isinstance(res, (tuple, list)) else res.get("tableowner")
                     curr_user = res[3] if isinstance(res, (tuple, list)) else res.get("current_user")
+                    has_database_create = (
+                        res[4] if isinstance(res, (tuple, list))
+                        else res.get("has_database_privilege")
+                    )
                     if is_super:
                         raise RuntimeError(f"Security violation: runtime connection user '{curr_user}' is a SUPERUSER.")
                     if has_bypassrls:
@@ -510,6 +515,11 @@ class PGVectorMemoryStore:
                         raise RuntimeError(f"Security violation: runtime connection user '{curr_user}' owns table 'memories'.")
                     if curr_user == self.admin_role:
                         raise RuntimeError(f"Security violation: runtime connections must not use admin role '{curr_user}'.")
+                    if has_database_create:
+                        raise RuntimeError(
+                            f"Security violation: runtime connection user '{curr_user}' "
+                            "must not have CREATE on the current database."
+                        )
         finally:
             self._return_connection(conn)
 
