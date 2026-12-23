@@ -487,7 +487,6 @@ class SubjectErasureService:
         try:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
-            self._validate_subject_key_inventory(cur, tenant_id)
             if self.is_postgres:
                 # Stable tombstone lock shared with every subject-attributed insert.
                 lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
@@ -495,6 +494,10 @@ class SubjectErasureService:
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                     (f"synapse-memory:tombstone:{lock_scope}",),
                 )
+                # Inventory validation must happen AFTER the subject lock: an
+                # older worker may still write a retained key version between
+                # an unlocked scan and the erasure lock otherwise.
+                self._validate_subject_key_inventory(cur, tenant_id)
                 # TraceStore write sessions acquire this same tenant-scoped
                 # lock before inserting events. Hold it through scrub + post-check.
                 cur.execute(
@@ -506,6 +509,9 @@ class SubjectErasureService:
                     (tenant_id, list(subject_refs)),
                 )
             else:
+                # SQLite BEGIN IMMEDIATE was acquired in _open, so no writer can
+                # add a new key-version row during this inventory check.
+                self._validate_subject_key_inventory(cur, tenant_id)
                 marks = ", ".join("?" for _ in subject_refs)
                 cur.execute(
                     f"SELECT id FROM memories WHERE tenant_id = ? AND subject_ref IN ({marks}) ORDER BY id",
