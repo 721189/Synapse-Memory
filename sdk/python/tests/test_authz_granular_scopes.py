@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from synapse_memory.api.fastapi_server import app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
-    SecurityManager,
     scope_satisfied,
     tenant_selection_allowed,
 )
