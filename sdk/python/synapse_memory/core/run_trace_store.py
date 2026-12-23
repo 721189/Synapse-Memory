@@ -560,7 +560,17 @@ class RunTraceStore:
                 metadata = json.loads(metadata_json)
                 evidence = metadata.get("memory_evidence", [])
                 if evidence:
-                    evidence_ids = [item["memory_id"] for item in evidence]
+                    # Validate primary IDs and both lineage endpoints. A live primary
+                    # memory must not be used to smuggle a stale, already-erased ID
+                    # into persisted trace metadata via supersedes/superseded_by.
+                    evidence_ids = sorted({
+                        value
+                        for item in evidence
+                        for value in (
+                            item["memory_id"], item.get("supersedes"), item.get("superseded_by")
+                        )
+                        if value is not None
+                    })
                     marks = ", ".join(p for _ in evidence_ids)
                     cur.execute(
                         f"SELECT id, subject_ref FROM memories "
@@ -572,15 +582,20 @@ class RunTraceStore:
                         memory_record = _as_dict(cur, memory_row)
                         live_refs[str(memory_record["id"])] = memory_record["subject_ref"]
                     if any(
-                        item["memory_id"] not in live_refs
+                        any(
+                            reference is not None and reference not in live_refs
+                            for reference in (
+                                item["memory_id"], item.get("supersedes"), item.get("superseded_by")
+                            )
+                        )
                         or (
                             item.get("subject_ref") is not None
-                            and live_refs[item["memory_id"]] != item["subject_ref"]
+                            and live_refs.get(item["memory_id"]) != item["subject_ref"]
                         )
                         for item in evidence
                     ):
                         raise RunConflictError(
-                            "retrieval evidence references a missing memory or mismatched subject."
+                            "retrieval evidence references a missing memory, lineage target, or mismatched subject."
                         )
 
             cur.execute(
