@@ -86,7 +86,8 @@ APPEND_ONLY_TABLES = (
 )
 
 VERIFY_ROLE_ATTRS_SQL = (
-    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin "
+    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin, "
+    "rolinherit, rolreplication "
     "FROM pg_roles WHERE rolname = %s"
 )
 VERIFY_TABLE_OWNER_SQL = (
@@ -336,7 +337,7 @@ def evaluate_role_row(role, row):
     """
     if row is None:
         return [role + ": role does not exist"]
-    rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin = row
+    rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin, rolinherit, rolreplication = row
     failures = []
     if rolsuper:
         failures.append(role + ": is a SUPERUSER (bypasses row-level security)")
@@ -348,6 +349,10 @@ def evaluate_role_row(role, row):
         failures.append(role + ": has CREATEDB")
     if not rolcanlogin:
         failures.append(role + ": cannot LOGIN")
+    if rolinherit:
+        failures.append(role + ": must be NOINHERIT (implicit privilege pickup is forbidden)")
+    if rolreplication:
+        failures.append(role + ": must be NOREPLICATION (replication access can expose tenant data)")
     return failures
 
 
