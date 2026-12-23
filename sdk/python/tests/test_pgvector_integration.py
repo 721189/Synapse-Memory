@@ -1,5 +1,8 @@
+import hashlib
+import hmac
 import math
 import os
+import re
 import time
 import unittest
 import uuid
@@ -15,6 +18,36 @@ except ImportError:
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.run_trace_store import RunTraceStore
+
+
+def _set_signed_tenant_context(cur, tenant_id):
+    """Test helper matching the production backend-bound tenant assertion."""
+    if not tenant_id:
+        cur.execute(
+            "SELECT set_config('app.current_tenant', '', true), "
+            "set_config('app.tenant_context_signature', '', true), "
+            "set_config('app.admin_bypass_rls', 'off', true)"
+        )
+        return
+    raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+        raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
+    cur.execute("SELECT pg_backend_pid(), session_user, current_database()")
+    backend_pid, session_user, database_name = cur.fetchone()
+    message = "\\n".join((
+        "synapse-memory-tenant-v1",
+        str(database_name),
+        str(session_user),
+        str(backend_pid),
+        tenant_id,
+    )).encode("utf-8")
+    signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+    cur.execute(
+        "SELECT set_config('app.current_tenant', %s, true), "
+        "set_config('app.tenant_context_signature', %s, true), "
+        "set_config('app.admin_bypass_rls', 'off', true)",
+        (tenant_id, signature),
+    )
 
 
 class TestPGVectorIntegration(unittest.TestCase):
@@ -92,7 +125,7 @@ class TestPGVectorIntegration(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 # Set tenant context to tenant_a
-                cur.execute("SET LOCAL app.current_tenant = 'tenant_a';")
+                _set_signed_tenant_context(cur, "tenant_a")
                 # Try inserting a record with tenant_id='tenant_b'
                 with self.assertRaises(psycopg2.Error) as ctx:
                     cur.execute("""
@@ -122,7 +155,7 @@ class TestPGVectorIntegration(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 # Set local app.current_tenant to empty
-                cur.execute("SET LOCAL app.current_tenant = '';")
+                _set_signed_tenant_context(cur, "")
                 cur.execute("SELECT * FROM memories;")
                 rows = cur.fetchall()
                 self.assertEqual(len(rows), 0)
@@ -151,13 +184,13 @@ class TestPGVectorIntegration(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 # Tenant A context sees only its own row.
-                cur.execute("SET LOCAL app.current_tenant = 'tenant_rls_a';")
+                _set_signed_tenant_context(cur, "tenant_rls_a")
                 cur.execute("SELECT id FROM memories;")
                 a_rows = [r[0] if isinstance(r, (tuple, list)) else r["id"] for r in cur.fetchall()]
                 self.assertEqual(a_rows, ["rls_tenant_rls_a"])
 
                 # Tenant B context sees only its own row.
-                cur.execute("SET LOCAL app.current_tenant = 'tenant_rls_b';")
+                _set_signed_tenant_context(cur, "tenant_rls_b")
                 cur.execute("SELECT id FROM memories;")
                 b_rows = [r[0] if isinstance(r, (tuple, list)) else r["id"] for r in cur.fetchall()]
                 self.assertEqual(b_rows, ["rls_tenant_rls_b"])
@@ -498,7 +531,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 if tenant_context is not None:
-                    cur.execute("SET LOCAL app.current_tenant = %s;", (tenant_context,))
+                    _set_signed_tenant_context(cur, tenant_context)
                 cur.execute("SELECT id FROM memories;")
                 return sorted(r[0] for r in cur.fetchall())
         finally:
@@ -586,13 +619,95 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         self.assertEqual(
             len(store.query_candidates(tenant_id=self.TENANT_A, limit=50)), 2)
 
+    def test_runtime_role_cannot_forge_a_tenant_context(self):
+        """Raw custom GUC writes do not authenticate a tenant."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (self.TENANT_A, "0" * 64),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO memories (id, tenant_id, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, "
+                        "access_count, token_cost, feedback_multiplier) "
+                        "VALUES ('rt_forged', %s, 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
+                        (self.TENANT_A, time.time(), time.time()),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_signed_tenant_context_cannot_be_retargeted(self):
+        """Changing tenant GUC after signing invalidates the assertion."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true)",
+                    (self.TENANT_B,),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_signed_tenant_context_cannot_be_replayed_on_another_backend(self):
+        """A captured assertion is bound to its originating PostgreSQL backend."""
+        original = psycopg2.connect(self.app_url)
+        replay = psycopg2.connect(self.app_url)
+        try:
+            with original.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT current_setting('app.current_tenant'), "
+                    "current_setting('app.tenant_context_signature')"
+                )
+                tenant, signature = cur.fetchone()
+            with replay.cursor() as cur:
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (tenant, signature),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            replay.rollback()
+        finally:
+            original.rollback()
+            original.close()
+            replay.close()
+
+    def test_runtime_role_cannot_read_private_tenant_context_key(self):
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "SELECT hmac_key FROM synapse_private.tenant_context_keys"
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
     def test_runtime_store_cross_tenant_write_rejected(self):
         """A write whose row tenant does not match the session context is refused
         by the RLS WITH CHECK clause, not merely by application logic."""
         conn = psycopg2.connect(self.app_url)
         try:
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL app.current_tenant = %s;", (self.TENANT_A,))
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 with self.assertRaises(psycopg2.Error) as ctx:
                     cur.execute(
                         "INSERT INTO memories (id, tenant_id, content, content_plain, "
