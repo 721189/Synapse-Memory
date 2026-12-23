@@ -1,8 +1,7 @@
-"""Tests for the executable backup/restore drill (scripts/backup_restore_drill.py).
+"""Tests for the executable backup/restore drill.
 
-Runs the SQLite drill end-to-end (backup -> clean restore -> decrypt with the
-same key -> ledger check -> wrong-key fail-safe) and asserts the Postgres path
-degrades to a reported SKIP rather than raising.
+Covers ordinary database recovery plus persistence of DPDP erasure tombstones
+and signed, tenant-bound receipts across a clean SQLite restore.
 """
 
 import os
@@ -23,6 +22,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
         evidence = drill.sqlite_drill(workdir)
         self.assertEqual(evidence["rows"], 6)
         self.assertEqual(evidence["tenants"], {"acme": 3, "globex": 3})
+        self.assertEqual(evidence["erasure_tombstones"], 1)
+        self.assertEqual(evidence["verified_receipts"], 1)
+        self.assertTrue(evidence["tombstone_reingestion_blocked"])
 
     def test_restored_ledger_is_current(self):
         workdir = tempfile.mkdtemp(prefix="drill-test-")
