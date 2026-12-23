@@ -204,6 +204,30 @@ erasure_service = (
     if subject_ref_keyring is not None and erasure_receipt_signer is not None
     else None
 )
+
+
+def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
+    """Reject subject-attributed API operations if stable key history changed."""
+    if erasure_service is None:
+        return
+    try:
+        erasure_service.verify_tombstone_key_continuity(tenant_id)
+    except ErasureOperationError as exc:
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before accepting "
+                    "subject-attributed operations."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The durable subject-erasure key check is unavailable.",
+        ) from exc
+
+
 run_trace_store = RunTraceStore(
     store,
     require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
@@ -927,6 +951,8 @@ def ingest_memory(
         raise HTTPException(status_code=400, detail="Content string cannot be empty.")
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if payload.subject_id is not None:
+        _verify_subject_erasure_key_binding(effective_tenant)
     if REQUIRE_SUBJECT_ATTRIBUTION and payload.subject_id is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1016,6 +1042,14 @@ def erase_subject_memories(
     try:
         result = erasure_service.erase_subject(effective_tenant, payload.subject_id)
     except ErasureOperationError as exc:
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before retrying."
+                ),
+            ) from exc
         if exc.code == "receipt_persistence_failed":
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1981,6 +2015,8 @@ def bulk_ingest(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Subject-level association is not configured.",
         )
+    if any(item.subject_id is not None for item in nonempty_items):
+        _verify_subject_erasure_key_binding(effective_tenant)
     results = []
     for item in nonempty_items:
         subject_ref = None
