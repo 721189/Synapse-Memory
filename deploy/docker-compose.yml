@@ -22,6 +22,7 @@ services:
       # Migrations run separately as SYNAPSE_DB_ADMIN_ROLE; POSTGRES_USER is only
       # the bootstrap account and must remain distinct from that migration role.
       - SYNAPSE_DB_ADMIN_ROLE=${SYNAPSE_DB_ADMIN_ROLE:-synapse_admin}
+      - SYNAPSE_DB_RUNTIME_ROLE=${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}
       - DATABASE_URL=postgresql://${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}:${SYNAPSE_APP_DB_PASSWORD:?SYNAPSE_APP_DB_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_APP_DATABASE_URL=postgresql://${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}:${SYNAPSE_APP_DB_PASSWORD:?SYNAPSE_APP_DB_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_STORAGE_BACKEND=${SYNAPSE_STORAGE_BACKEND:-pgvector}
