@@ -1104,8 +1104,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     "VALUES ('raw_key', repeat('0', 64), 'raw', 'org_raw', 'proj_raw', 'tenant_raw', '[]', 'developer', 1)",
                     "UPDATE public.api_keys SET is_active = 0",
                     "DELETE FROM public.api_keys",
+                    "TRUNCATE public.api_keys",
                     "UPDATE public.auth_audit_logs SET outcome = 'rewritten'",
                     "DELETE FROM public.auth_audit_logs",
+                    "TRUNCATE public.auth_audit_logs",
                 ):
                     with self.subTest(sql=sql), self.assertRaises(psycopg2.Error) as caught:
                         cur.execute(sql)
@@ -1220,6 +1222,18 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                         (time.time(),),
                     )
                     self.assertEqual(cur.fetchone()[0], 0)
+
+                    # A valid signed scope for tenant A still cannot append a
+                    # row attributed to tenant B through direct table SQL.
+                    runtime_auth._set_auth_context(cur, self.TENANT_A)
+                    with self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(
+                            "INSERT INTO public.auth_audit_logs "
+                            "(id, timestamp, key_id, tenant_id, route, action, outcome) "
+                            "VALUES (%s, %s, NULL, %s, '/cross-tenant', 'WRITE', 'FORGED')",
+                            ("cross_tenant_audit_" + uuid.uuid4().hex, time.time(), self.TENANT_B),
+                        )
+                    self.assertEqual(caught.exception.pgcode, "42501")
                 raw.rollback()
             finally:
                 raw.close()
