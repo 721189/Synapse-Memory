@@ -1,6 +1,7 @@
 """Atomic subject erasure, trace-evidence scrubbing, and signed receipt ledger."""
 from __future__ import annotations
 
+import hmac
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -54,6 +55,10 @@ class SubjectErasureService:
                 "receipt_hash": receipt["payload_sha256"],
             }
         except Exception as exc:
+            if isinstance(exc, ErasureOperationError) and exc.code == "tombstone_key_mismatch":
+                # Do not append a new receipt under a replacement key: that
+                # would make one tenant's history carry conflicting bindings.
+                raise
             code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
             try:
                 receipt = self._record_partial_receipt(tenant_id, refs[0], requested_at, code)
@@ -111,31 +116,93 @@ class SubjectErasureService:
 
     def _lock_chain_head(self, cur: Any, tenant_id: str) -> Optional[str]:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        expected_tenant_ref = self.keyring.derive_tenant_ref(tenant_id)
         if self.is_postgres:
             cur.execute(
-                "INSERT INTO erasure_receipt_heads (tenant_id, last_receipt_hash, updated_at) "
-                "VALUES (%s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
-                (tenant_id, None, now),
+                "INSERT INTO erasure_receipt_heads "
+                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id) DO NOTHING",
+                (tenant_id, None, now, expected_tenant_ref),
             )
             cur.execute(
-                "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = %s FOR UPDATE",
+                "SELECT last_receipt_hash, tenant_ref FROM erasure_receipt_heads "
+                "WHERE tenant_id = %s FOR UPDATE",
                 (tenant_id,),
             )
         else:
             cur.execute(
                 "INSERT OR IGNORE INTO erasure_receipt_heads "
-                "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
-                (tenant_id, None, now),
+                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
+                (tenant_id, None, now, expected_tenant_ref),
             )
             cur.execute(
-                "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
+                "SELECT last_receipt_hash, tenant_ref FROM erasure_receipt_heads WHERE tenant_id = ?",
                 (tenant_id,),
             )
         row = cur.fetchone()
         if row is None:
             raise ErasureOperationError("storage_unavailable")
-        previous = row[0] if not hasattr(row, "keys") else row["last_receipt_hash"]
+        previous = self._row_value(row, 0, "last_receipt_hash")
+        stored_tenant_ref = self._row_value(row, 1, "tenant_ref")
+        if (
+            not isinstance(stored_tenant_ref, str)
+            or not hmac.compare_digest(stored_tenant_ref, expected_tenant_ref)
+        ):
+            raise ErasureOperationError("tombstone_key_mismatch")
         return str(previous) if previous is not None else None
+
+    def verify_tombstone_key_continuity(self, tenant_id: str) -> None:
+        """Fail closed if this tenant's stored erasure history uses another stable key."""
+        conn = cur = None
+        try:
+            conn, cur = self._open(tenant_id)
+            p = self._placeholder()
+            cur.execute(
+                f"SELECT tenant_ref FROM erasure_receipt_heads WHERE tenant_id = {p}",
+                (tenant_id,),
+            )
+            head = cur.fetchone()
+            if head is not None:
+                stored = self._row_value(head, 0, "tenant_ref")
+                expected = self.keyring.derive_tenant_ref(tenant_id)
+                if (
+                    not isinstance(stored, str)
+                    or not hmac.compare_digest(stored, expected)
+                ):
+                    raise ErasureOperationError("tombstone_key_mismatch")
+            else:
+                # A tombstone or receipt without its tenant-bound chain head is
+                # inconsistent state. Do not assume a new key is safe.
+                cur.execute(
+                    f"SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = {p} LIMIT 1",
+                    (tenant_id,),
+                )
+                has_tombstones = cur.fetchone() is not None
+                cur.execute(
+                    f"SELECT 1 FROM erasure_receipts WHERE tenant_id = {p} LIMIT 1",
+                    (tenant_id,),
+                )
+                has_receipts = cur.fetchone() is not None
+                if has_tombstones or has_receipts:
+                    raise ErasureOperationError("tombstone_key_mismatch")
+            conn.rollback()
+        except ErasureOperationError:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise ErasureOperationError("storage_unavailable") from exc
+        finally:
+            if conn is not None:
+                self._release(conn, cur)
 
     def _append_receipt(self, cur: Any, tenant_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         p = self._placeholder()
