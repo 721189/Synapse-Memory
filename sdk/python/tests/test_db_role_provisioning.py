@@ -255,9 +255,11 @@ class TestProvisioningContract(unittest.TestCase):
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
             has_memories_table=True, current_owner=ADMIN,
-            auth_tables=("api_keys", "auth_audit_logs", "erasure_receipt_heads"),
+            auth_tables=("api_keys", "auth_audit_logs"),
             trace_tables=("agent_runs", "agent_run_events"),
-            append_only_tables=("erasure_receipts", "subject_erasure_tombstones"),
+            append_only_tables=(
+                "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"
+            ),
             table_owners={
                 "auth_audit_logs": RUNTIME,
                 "erasure_receipt_heads": RUNTIME,
