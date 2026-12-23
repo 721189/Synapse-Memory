@@ -57,8 +57,9 @@ RUNTIME_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE")
 # Privileges the runtime role must NOT hold (they escape tenant row policies).
 FORBIDDEN_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
-# Auth tables owned by the admin migration role; runtime needs only
-# key lookup (SELECT), last-used update (UPDATE), and audit insert (INSERT).
+# Auth tables owned by the migration role. API-key state is readable,
+# insertable and updateable; audit rows are readable/appendable and can be
+# deleted only through the explicitly authorized retention operation.
 AUTH_TABLE_PRIVILEGES = {
     # API-key rows need UPDATE for last_used_at and INSERT for key creation.
     "api_keys": {
