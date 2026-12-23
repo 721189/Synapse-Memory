@@ -245,6 +245,43 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertIsNone(record)
             self.assertIn("Insufficient scopes", reason)
 
+    def test_lower_role_cannot_revoke_or_rotate_higher_privilege_key(self):
+        target_token, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(revoke.status_code, 403, revoke.text)
+
+        rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(rotate.status_code, 403, rotate.text)
+
+        valid, record, reason = security_manager.validate_api_key(
+            token=target_token,
+            required_scope="memories:read",
+            requested_tenant_id="tenant_issue118_a",
+            route="/test/target-still-active",
+            action="GET",
+        )
+        self.assertTrue(valid, reason)
+        self.assertEqual(record.key_id, target.key_id)
+
     def test_tenant_audit_scope_cannot_read_another_tenant(self):
         token, _ = self.mint(
             tenant="tenant_issue118_a",
