@@ -196,7 +196,7 @@ class TestPGVectorIntegration(unittest.TestCase):
                 self.assertEqual(b_rows, ["rls_tenant_rls_b"])
 
                 # Empty context sees nothing at all.
-                cur.execute("SET LOCAL app.current_tenant = '';")
+                _set_signed_tenant_context(cur, "")
                 cur.execute("SELECT id FROM memories;")
                 self.assertEqual(cur.fetchall(), [])
             conn.rollback()
@@ -830,7 +830,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 cur.execute("SELECT tenant_id FROM agent_run_events WHERE run_id = %s;", (run_id,))
                 self.assertEqual(cur.fetchall(), [])
 
-                cur.execute("SET LOCAL app.current_tenant = %s;", (self.TENANT_A,))
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 cur.execute("SELECT tenant_id FROM agent_runs WHERE run_id = %s;", (run_id,))
                 self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
                 cur.execute("SELECT tenant_id FROM agent_run_events WHERE run_id = %s;", (run_id,))
@@ -839,7 +839,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
             # RLS WITH CHECK must reject a run row for B while context is A.
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL app.current_tenant = %s;", (self.TENANT_A,))
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 with self.assertRaises(psycopg2.Error) as run_error:
                     cur.execute(
                         "INSERT INTO agent_runs "
@@ -853,7 +853,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
             # Event-table WITH CHECK is independently enforced (B's parent run exists).
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL app.current_tenant = %s;", (self.TENANT_A,))
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 with self.assertRaises(psycopg2.Error) as event_error:
                     cur.execute(
                         "INSERT INTO agent_run_events "
