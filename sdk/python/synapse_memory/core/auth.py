@@ -775,8 +775,15 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
+            expected_runtime = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+            expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
             cur.execute(
-                "SELECT rolsuper, rolcanlogin FROM pg_roles WHERE rolname = current_user;"
+                "SELECT r.rolsuper, r.rolcanlogin, r.rolbypassrls, r.rolinherit, "
+                "r.rolreplication, r.rolcreatedb, r.rolcreaterole, "
+                "session_user = current_user, current_user, "
+                "pg_has_role(current_user, %s, 'MEMBER') "
+                "FROM pg_roles r WHERE r.rolname = current_user",
+                (expected_admin,),
             )
             row = cur.fetchone()
             if row is None:
@@ -784,19 +791,31 @@ class SecurityManager:
                     "Cannot resolve the current PostgreSQL role; authentication "
                     "store is unusable. Run the migration step as a DBA role first."
                 )
-            is_super, can_login = row
-            if is_super:
+            (
+                is_super, can_login, bypass_rls, inherit, replication,
+                create_db, create_role, direct_session, current_role, admin_member
+            ) = row
+            if (
+                is_super or bypass_rls or inherit or replication
+                or create_db or create_role
+            ):
                 raise RuntimeError(
-                    "Authentication store is connected as a superuser. The runtime "
-                    "role must be a least-privilege non-superuser with no "
-                    "BYPASSRLS. Do not run the engine as 'synapse_admin'."
+                    "Authentication store role must be NOSUPERUSER, NOBYPASSRLS, "
+                    "NOINHERIT, NOREPLICATION, NOCREATEDB and NOCREATEROLE."
                 )
-            if not can_login:
+            if not can_login or not direct_session or current_role != expected_runtime:
                 raise RuntimeError(
-                    "Authentication store role is not a login role. "
-                    "Run the migration step as a DBA role first."
+                    f"Authentication store must connect directly as runtime role {expected_runtime}; "
+                    "session_user/current_user role switching is not accepted."
                 )
-            logger.info("Auth store verification passed: non-superuser, login role is usable.")
+            if admin_member:
+                raise RuntimeError(
+                    f"Authentication runtime role must not be a member of migration role {expected_admin}."
+                )
+            logger.info(
+                "Auth store verification passed: direct least-privilege runtime role %s.",
+                current_role,
+            )
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth store verification failed: {e}") from e
@@ -1415,10 +1434,6 @@ class SecurityManager:
         return (
             record.key_id == "key_env_master"
             or record.organization_id == "org_system"
-            or (
-                record.organization_id == "org_root"
-                and record.project_id == "proj_root"
-            )
         )
 
     def list_api_keys(
