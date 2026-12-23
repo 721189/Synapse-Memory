@@ -238,6 +238,9 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
     ])
 
     if password is not None:
+        # A pre-existing PGPASSWORD would take precedence over the password
+        # file and silently override the credentials supplied in DATABASE_URL.
+        pg_env.pop("PGPASSWORD", None)
         if parsed.password is not None:
             if "@" not in parsed.netloc:
                 raise ValueError("DATABASE_URL password requires a username")
@@ -295,6 +298,7 @@ def postgres_drill(database_url):
     pg_env = os.environ.copy()
     target_created = False
     original_pgpass = os.environ.get("PGPASSFILE")
+    original_pgpassword = os.environ.get("PGPASSWORD")
     drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
     terminate_sql = (
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
@@ -306,6 +310,8 @@ def postgres_drill(database_url):
         )
         if pg_env.get("PGPASSFILE") != original_pgpass and "PGPASSFILE" in pg_env:
             os.environ["PGPASSFILE"] = pg_env["PGPASSFILE"]
+            if "PGPASSWORD" not in pg_env:
+                os.environ.pop("PGPASSWORD", None)
 
         source_count_result = subprocess.run(
             [
@@ -526,6 +532,10 @@ def postgres_drill(database_url):
             os.environ.pop("PGPASSFILE", None)
         else:
             os.environ["PGPASSFILE"] = original_pgpass
+        if original_pgpassword is None:
+            os.environ.pop("PGPASSWORD", None)
+        else:
+            os.environ["PGPASSWORD"] = original_pgpassword
         shutil.rmtree(tmp, ignore_errors=True)
 
 
