@@ -270,9 +270,11 @@ def postgres_drill(database_url):
 
         try:
             import psycopg2  # type: ignore
-        except Exception:
-            print("[postgres] restored OK; psycopg2 not installed, skipping erasure recovery verification.")
-            return True
+        except Exception as exc:
+            raise AssertionError(
+                "psycopg2 is required for PostgreSQL erasure recovery verification; "
+                "install the PostgreSQL test dependencies instead of treating the drill as passed."
+            ) from exc
 
         # Exercise the real erasure service only inside the disposable restore
         # database. The source database is never modified by this drill.
@@ -285,9 +287,9 @@ def postgres_drill(database_url):
                     "AND a.attname = 'embedding' AND NOT a.attisdropped"
                 )
                 vector_type = cur.fetchone()[0]
-                if not vector_type.startswith("vector(") or not vector_type.endswith(")"):
+                if not vector_type.endswith(")") or not vector_type.startswith(("vector(", "halfvec(")):
                     raise AssertionError("unexpected restored embedding type: " + str(vector_type))
-                vector_dimension = int(vector_type[7:-1])
+                vector_dimension = int(vector_type[vector_type.index("(") + 1:-1])
                 restored_rows = restored_rows_from_psql
                 cur.execute("SELECT max(version) FROM schema_migrations")
                 ver = cur.fetchone()[0]
