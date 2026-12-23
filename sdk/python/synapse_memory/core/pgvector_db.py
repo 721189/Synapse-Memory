@@ -235,10 +235,13 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                expected_vector_type = f"vector({self.dimension})"
-                if actual_vector_type != expected_vector_type:
+                expected_embedding_type = (
+                    f"halfvec({self.dimension})" if self.dimension > 2000
+                    else f"vector({self.dimension})"
+                )
+                if actual_vector_type != expected_embedding_type:
                     raise RuntimeError(
-                        f"Schema embedding type mismatch: expected {expected_vector_type}, "
+                        f"Schema embedding type mismatch: expected {expected_embedding_type}, "
                         f"found {actual_vector_type!r}. Re-embed and migrate intentionally "
                         "before changing the configured model width."
                     )
@@ -569,18 +572,25 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                type_match = re.fullmatch(r"vector(?:\((\d+)\))?", str(type_name or ""))
+                type_match = re.fullmatch(
+                    r"(vector|halfvec)(?:\((\d+)\))?", str(type_name or "")
+                )
                 if not type_match:
                     raise RuntimeError(
                         "Unsupported PostgreSQL memories.embedding type "
                         + repr(type_name)
-                        + "; expected vector or vector(N)."
+                        + "; expected vector, vector(N), halfvec, or halfvec(N)."
                     )
-                current_dim = int(type_match.group(1)) if type_match.group(1) else None
-                if current_dim != self.dimension:
+                current_kind = type_match.group(1)
+                current_dim = int(type_match.group(2)) if type_match.group(2) else None
+                expected_kind = "halfvec" if self.dimension > 2000 else "vector"
+                if current_dim != self.dimension or current_kind != expected_kind:
+                    dimension_function = (
+                        "halfvec_dims" if current_kind == "halfvec" else "vector_dims"
+                    )
                     cur.execute(
-                        "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
-                        "AND vector_dims(embedding) <> %s;",
+                        f"SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
+                        f"AND {dimension_function}(embedding) <> %s;",
                         (self.dimension,),
                     )
                     incompatible = int(cur.fetchone()[0])
@@ -592,8 +602,10 @@ class PGVectorMemoryStore:
                             "run a deliberate re-embedding migration before switching providers."
                         )
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
+                    target_type = "halfvec" if self.dimension > 2000 else "vector"
                     cur.execute(
-                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE vector({self.dimension});"
+                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE "
+                        f"{target_type}({self.dimension});"
                     )
 
                 # 4. HNSW vector index. Rebuild only if its operator class no longer
