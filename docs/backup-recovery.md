@@ -54,7 +54,7 @@ python scripts/backup_restore_drill.py --postgres  # + pg_dump/pg_restore/psql
 
 Exit code 0 = pass, 1 = a check failed, 2 = nothing runnable in this environment (reported, never a silent pass). The drill backs up a live store, restores it into a clean target, then verifies row counts (overall and per tenant), content decryption with the same key, schema migration state, and wrong-key failure behavior. The PostgreSQL path uses pg_dump -Fc / pg_restore and re-verifies via psycopg2; it skips cleanly when client tools or DATABASE_URL are absent.
 
-**Important:** the generic backup drill does not by itself prove that subject-erasure keys, tombstones, receipt chains, or historical public-key archives have been restored correctly. Add an environment-specific recovery exercise that verifies:
+**Erasure recovery coverage:** the SQLite drill now creates and erases a synthetic subject before backup, then checks the restored tombstone, stored receipt signature and tenant binding, and re-ingestion block. The PostgreSQL path currently checks dump/restore, row counts, and migration version only; it does not yet exercise subject-erasure recovery. Before relying on PostgreSQL recovery, add an environment-specific drill that verifies:
 - a previously erased subject remains blocked from re-ingestion;
 - existing subject references remain discoverable with the restored keyring;
 - a retained receipt verifies with its historical public key;
