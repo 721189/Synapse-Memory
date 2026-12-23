@@ -5,6 +5,10 @@
 
 This is an engineering coverage statement, not a legal conclusion or certification.
 
+## PostgreSQL tenant isolation prerequisite
+
+Schema migration v13 uses signed tenant-context assertions for every tenant-scoped PostgreSQL RLS policy. The assertion binds tenant ID, database name, authenticated database login, backend PID and transaction ID. The HMAC key is stored in a private schema and is not readable by the runtime role. A raw `app.current_tenant` GUC is not an authenticated identity. Deployment and recovery must preserve the exact `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` across the database and every engine replica; see `SECURITY.md` and `docs/backup-recovery.md`.
+
 ## Coverage matrix
 
 | Data surface | v0 behavior | Evidence / boundary |
