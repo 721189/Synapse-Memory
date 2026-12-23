@@ -1,24 +1,24 @@
 # DPDP Erasure Receipt v0 — Operator Guide
 
-This feature adds subject-scoped deletion and a signed evidence receipt to Synapse Memory. It is technical infrastructure, not a legal certification or a guarantee about systems outside the configured database.
+This feature adds subject-scoped deletion and a signed evidence receipt to Synapse Memory. It is technical infrastructure, not a legal certification or a guarantee about systems outside the configured database and built-in trace store.
 
 ## 1. Configure subject-reference keys
 
 Generate at least 32 random bytes and base64-encode them:
 
-```powershell
+~~~powershell
 python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
-```
+~~~
 
 Configure the keyring as JSON. The first version is used for new records. All configured versions are used when locating records for both subject-scoped retrieval and deletion.
 
-```text
+~~~text
 SYNAPSE_SUBJECT_REF_KEYS={"v1":"<base64-encoded-32-byte-or-longer-secret>"}
 SYNAPSE_SUBJECT_REF_CURRENT_VERSION=v1
 SYNAPSE_SUBJECT_TOMBSTONE_KEY=<base64-encoded-stable-32-byte-or-longer-secret>
-```
+~~~
 
-Generate the tombstone key independently using the same `secrets.token_bytes(32)` command. It must not be reused from the rotating subject-reference keyring. Back it up as a long-lived secret: losing or rotating it without a controlled tombstone migration would make existing erasure blocks undiscoverable. Do not rotate this key as part of ordinary subject-reference key rotation.
+Generate the tombstone key independently using the same secrets.token_bytes(32) command. It must not be reused from the rotating subject-reference keyring. Back it up as a long-lived secret: losing or rotating it without a controlled tombstone migration would make existing erasure blocks undiscoverable. Do not rotate this key as part of ordinary subject-reference key rotation.
 
 Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable.
 
@@ -26,101 +26,111 @@ Keep retired key versions in the keyring until every record derived with them ha
 
 Generate an Ed25519 key pair and print the raw private seed and public key as base64:
 
-```powershell
+~~~powershell
 python -c "import base64; from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption; k=Ed25519PrivateKey.generate(); print('PRIVATE='+base64.b64encode(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())).decode()); print('PUBLIC='+base64.b64encode(k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())"
-```
+~~~
 
 Set the private seed only as a protected server secret:
 
-```text
+~~~text
 SYNAPSE_ERASURE_SIGNING_KEY_ID=signing-v1
 SYNAPSE_ERASURE_SIGNING_KEY=<base64-encoded-32-byte-private-seed>
-```
+~~~
 
-Keep the public key separately and distribute it to receipt verifiers. Do not reuse the subject-reference HMAC key as the signing key.
+Keep the public key separately and distribute it to receipt verifiers. Retain historical public keys for as long as receipts signed by their corresponding private keys must remain verifiable. Do not reuse the subject-reference HMAC key as the signing key.
 
 ## 3. Associate memories with a subject
 
 When ingesting a memory through the API, include the same stable, opaque external subject identifier:
 
-```json
+~~~json
 {
   "content": "A memory to associate with an external subject",
   "subject_id": "customer-record-opaque-id"
 }
-```
+~~~
 
-The API derives both a versioned tenant-scoped `subject_ref` and a stable tenant-scoped `tombstone_ref` at the trusted boundary. The raw identifier and both derivation inputs are not stored in the memory row or receipt. Subject-attributed writes require both references; a subject reference without its tombstone reference is rejected. Do not use an email address or phone number unless the integrating application deliberately chooses it as its opaque stable identifier and protects it in transit; prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
+The API derives both a versioned tenant-scoped subject_ref and a stable tenant-scoped tombstone_ref at the trusted boundary. The raw identifier and both derivation inputs are not stored in the memory row or receipt. Subject-attributed writes require both references; a subject reference without its tombstone reference is rejected. Prefer an internal random subject ID. Synapse does not normalize identifiers, so use the same exact identifier for ingestion and deletion.
 
-Records ingested without `subject_id` remain unclassified and cannot be found by a subject-scoped deletion request. For a deployment that processes only data covered by its subject-erasure workflow, enable strict attribution:
+Records ingested without subject_id remain unclassified and cannot be found by a subject-scoped deletion request. For a deployment that processes only data covered by its subject-erasure workflow, enable strict attribution:
 
-```text
+~~~text
 SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true
-```
+~~~
 
-Strict mode fails startup unless the subject-reference keyring, stable tombstone key, and Ed25519 receipt-signing key are configured. It rejects API ingestion without `subject_id`, unclassified calls made directly through `MemoryManager`, and unclassified inserts made directly through the SQLite/PostgreSQL store APIs. Generic deployments leave the setting unset/false and retain backward-compatible unclassified ingestion. This setting governs the Synapse API and manager boundary; applications with separate/custom storage writers must enforce the same attribution policy in those writers.
+Strict mode fails startup unless the subject-reference keyring, stable tombstone key, and Ed25519 receipt-signing key are configured. It rejects API ingestion without subject_id, unclassified calls made directly through MemoryManager, and unclassified inserts made directly through the SQLite/PostgreSQL store APIs. Generic deployments leave the setting unset/false and retain backward-compatible unclassified ingestion. This setting governs the Synapse API and manager boundary; applications with separate/custom storage writers must enforce the same attribution policy in those writers.
 
 Subject-attributed writes fail closed when PostgreSQL is unavailable because an in-process fallback cache cannot verify the durable tombstone ledger.
 
 Python SDK callers can use the same association consistently:
 
-```python
+~~~python
 client.create_memory("A memory", subject_id="customer-record-opaque-id")
 result = client.retrieve("What do we know?", subject_id="customer-record-opaque-id")
 receipt_result = client.erase_subject("customer-record-opaque-id")
-```
+~~~
 
 ## 4. Request deletion
 
 The endpoint is:
 
-```http
+~~~http
 POST /api/memories/erase-subject
-```
+~~~
 
-It requires the `memories:delete` API scope. Example body:
+It requires the memories:delete API scope. Tenant identity is resolved from the authenticated API key. A caller cannot widen the deletion scope by supplying another tenant. The identifier is in the request body rather than the URL to avoid putting it in ordinary access-log paths.
 
-```json
-{
-  "subject_id": "customer-record-opaque-id"
-}
-```
-
-Tenant identity is resolved from the authenticated API key. A caller cannot widen the deletion scope by supplying another tenant. The identifier is in the request body rather than the URL to avoid putting it in ordinary access-log paths.
-
-A successful response contains a signed receipt with status `COMPLETED`. A recoverable operation failure may return a signed `PARTIAL` receipt. If the database is unavailable and no receipt can be durably written, the API returns an error instead of claiming success.
+A successful response contains a signed receipt with status COMPLETED. A recoverable operation failure may return a signed PARTIAL receipt. If the database is unavailable and no receipt can be durably written, the API returns an error instead of claiming success.
 
 ## 5. Verify a receipt offline
 
-Save the returned `receipt` object as a JSON file and save the base64 public key in a separate text file. Then run:
+Save the returned receipt object as a JSON file and save the base64 public key in a separate text file. Then run:
 
-```powershell
+~~~powershell
 synapse-memory-verify-erasure-receipt .\receipt.json --public-key .\erasure-public-key.txt
-```
+~~~
 
 To verify that a receipt links to a known prior receipt, supply its payload hash:
 
-```powershell
+~~~powershell
 synapse-memory-verify-erasure-receipt .\receipt-2.json --public-key .\erasure-public-key.txt --expected-previous-hash <prior-payload-sha256>
-```
+~~~
 
-The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature (including the signing-key ID), and optional previous-hash link. A signature authenticates the receipt; it does not independently prove physical deletion.
+Schema-v2 receipts include a signed pseudonymous tenant_ref. For a tenant-specific archive, derive the expected value inside the trusted environment that holds the stable tombstone key, then pass it to the verifier. Do not put the raw tenant ID in an archive or receipt:
+
+~~~python
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+keyring = SubjectReferenceKeyring.from_env()
+expected_tenant_ref = keyring.derive_tenant_ref("internal-tenant-id")
+print(expected_tenant_ref)
+~~~
+
+~~~powershell
+synapse-memory-verify-erasure-receipt .\receipt.json --public-key .\erasure-public-key.txt --expected-tenant-ref tr1:<64-hex-digest>
+~~~
+
+The verifier checks the strict receipt schema, canonical payload digest, Ed25519 signature (including the signing-key ID), and optional previous-hash and expected-tenant links. Supplying --expected-tenant-ref verifies the signed tenant association for schema-v2 receipts. Legacy schema-v1 receipts remain signature-verifiable for compatibility, but cannot satisfy an expected-tenant check because they contain no signed tenant binding.
+
+A signature authenticates the receipt; it does not independently prove physical deletion or deletion outside the documented in-scope targets.
 
 ## 6. Storage and deployment notes
 
-- Schema migration v8 adds nullable `subject_ref` and its tenant index.
+- Schema migration v8 adds nullable subject_ref and its tenant index.
 - Schema migration v9 adds the per-tenant receipt-chain head and append-only receipt ledger.
-- Schema migration v10 adds the stable tombstone reference to memories and a tenant-isolated, append-only `subject_erasure_tombstones` ledger.
-- Subject-scoped retrieval events persist each evidence item's tenant-scoped pseudonymous `subject_ref` (never the raw external subject ID). Erasure scrubs evidence by both memory ID and subject reference, so a trace remains attributable even if its memory row was hard-deleted earlier.
+- Schema migration v10 adds the stable tombstone reference to memories and a tenant-isolated, append-only subject_erasure_tombstones ledger.
+- Subject-scoped retrieval events persist each evidence item's tenant-scoped pseudonymous subject_ref (never the raw external subject ID). Erasure scrubs evidence by both memory ID and subject reference, so a trace remains attributable even if its memory row was hard-deleted earlier.
 - A successful erasure atomically commits memory deletion, trace-evidence scrubbing, the signed receipt, and the tombstone. Later writes for the same stable tombstone reference are rejected, including after ordinary subject-reference key rotation.
-- Legacy trace evidence without a `subject_ref` can be resolved while its referenced memory row still exists. If a legacy memory/lineage reference is already orphaned, its subject cannot be established; the operation returns a signed `PARTIAL` receipt with `trace_attribution_unverifiable` rather than claiming completion. Reconcile such records using an independently trusted lineage source before retrying.
+- Legacy trace evidence without a subject_ref can be resolved while its referenced memory row still exists. If a legacy memory/lineage reference is already orphaned, its subject cannot be established; the operation returns a signed PARTIAL receipt with trace_attribution_unverifiable rather than claiming completion.
 - The tombstone ledger is append-only. There is no normal restore/unblock API in v0; do not delete tombstones manually to permit re-ingestion.
-- PostgreSQL runtime roles need the updated table grants. In migrate-then-run deployments, rerun `scripts/provision_db_roles.py` after migrations so the runtime role receives the explicit receipt-head and append-only receipt privileges.
+- PostgreSQL runtime roles need the updated table grants. In migrate-then-run deployments, rerun scripts/provision_db_roles.py after migrations so the runtime role receives explicit receipt-head, append-only receipt and tombstone privileges.
 - Memory deletion, removal of matching subject-attributed evidence and memory-ID lineage references, post-checks, receipt insertion, and chain-head advancement share one database transaction. The trace post-check also verifies that no evidence still carries the erased subject reference.
-- v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit receipt exclusions and require separate controls.
-- SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. Use the receipt's exclusions and your own retention/backup procedures when assessing coverage.
-- Tombstones contain stable pseudonymous references and receipt hashes. They are not anonymous data. Their long-lived blocking purpose must be assessed in the controller's retention policy and with qualified counsel; v0 does not establish a legal retention basis or implement expiry.
+- v0 does not purge backups, replicas, infrastructure snapshots, application logs, external processors, or model weights. These remain explicit coverage exclusions and require separate controls.
+- SQLite row deletion does not guarantee secure erasure from WAL files, backups, filesystem snapshots, or storage media. PostgreSQL row deletion does not sanitize dead tuples, WAL/PITR archives, replication slots, replicas, backups, or infrastructure snapshots.
+- Tombstones and receipt subject/tenant references are pseudonymous/linkable data, not anonymous data. Their retention and purge obligations must be assessed under the controller's approved policy and with qualified counsel; v0 does not implement expiry.
 
 ## 7. Receipt retention
 
-The receipt ledger is append-only in v0 and stores the pseudonymous subject_ref for audit linkage. That value is still pseudonymous personal data, not anonymous data. v0 does not implement a retention schedule or purge workflow for receipts. Define and approve a retention policy before production use; do not assume the ledger can be retained indefinitely or is exempt from applicable retention and deletion obligations.
+The receipt ledger is append-only in v0 and stores pseudonymous references for tenant and subject audit linkage. v0 does not implement a retention schedule or purge workflow for receipts or tombstones. Define and approve a retention policy before production use; do not assume the ledger can be retained indefinitely or is exempt from applicable retention and deletion obligations.
+
+For the complete target-by-target coverage statement, see [DPDP Erasure v0 — Deletion Coverage and Evidence Matrix](DPDP_ERASURE_COVERAGE.md).
