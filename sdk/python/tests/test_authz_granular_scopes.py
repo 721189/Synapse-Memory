@@ -84,6 +84,24 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertIn(own.key_id, visible_ids)
         self.assertNotIn(other.key_id, visible_ids)
 
+        # A lower-level principal with a deliberately provisioned list scope
+        # must still remain tenant-scoped; the scope alone cannot widen RBAC.
+        developer_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["auth:keys:list"],
+        )
+        developer_response = self.client.get(
+            "/api/auth/keys",
+            headers=self.headers(developer_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(developer_response.status_code, 200, developer_response.text)
+        developer_ids = {
+            item["key_id"] for item in developer_response.json()["data"]["keys"]
+        }
+        self.assertIn(own.key_id, developer_ids)
+        self.assertNotIn(other.key_id, developer_ids)
+
     def test_organization_admin_can_list_only_its_organization(self):
         _, same_org = self.mint(tenant="tenant_issue118_b")
         _, other_org = self.mint(org="org_issue118_other", tenant="tenant_issue118_c")
