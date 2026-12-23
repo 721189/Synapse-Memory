@@ -353,6 +353,8 @@ class TestPGVectorIntegration(unittest.TestCase):
 
         create(old_id, tenant_a)
         create(new_b_id, tenant_b)
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            self.store.mark_superseded(old_id, old_id, tenant_id=tenant_a)
         self.store.mark_superseded(old_id, new_b_id, tenant_id=tenant_a)
         old = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
         self.assertIsNotNone(old)

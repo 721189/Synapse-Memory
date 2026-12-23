@@ -66,6 +66,8 @@ def test_pgvector_offline_cache_mutations_require_matching_tenant():
     store.update_access_count("memory-a", 4, tenant_id="tenant-b")
     store.update_confidence("memory-a", 0.1, tenant_id="tenant-b")
     store.mark_superseded("memory-a", "successor-b", tenant_id="tenant-a")
+    with pytest.raises(ValueError, match="cannot reference the memory itself"):
+        store.mark_superseded("memory-a", "memory-a", tenant_id="tenant-a")
     store.delete_memory("memory-a", tenant_id="tenant-b")
 
     unchanged = store._fallback_cache["memory-a"]
@@ -182,6 +184,8 @@ def test_sqlite_supersession_cannot_link_across_tenants():
     try:
         store.insert_memory(_memory("old-a", "tenant-a"))
         store.insert_memory(_memory("new-b", "tenant-b"))
+        with pytest.raises(ValueError, match="cannot reference the memory itself"):
+            store.mark_superseded("old-a", "old-a", tenant_id="tenant-a")
         store.mark_superseded("old-a", "new-b", tenant_id="tenant-a")
 
         old = store.get_memory_by_id("old-a", tenant_id="tenant-a")

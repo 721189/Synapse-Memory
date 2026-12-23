@@ -1244,6 +1244,11 @@ class PGVectorMemoryStore:
         Failure is non-fatal for ingestion (the caller guards with try/except),
         but DB errors still flow through _handle_db_error for observability.
         """
+        for value, field_name in ((memory_id, "memory_id"), (superseded_by, "superseded_by")):
+            if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) is None:
+                raise ValueError(f"{field_name} must be a safe memory identifier")
+        if superseded_by == memory_id:
+            raise ValueError("superseded_by cannot reference the memory itself")
         cached = self._fallback_cache.get(memory_id)
         successor = self._fallback_cache.get(superseded_by)
         if (
