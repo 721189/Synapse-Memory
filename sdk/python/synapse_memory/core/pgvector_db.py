@@ -175,6 +175,167 @@ class PGVectorMemoryStore:
                 f"PostgreSQL/pgvector connection unviable ({e}); operating in fallback mode."
             )
 
+    @staticmethod
+    def _rls_policy_row_matches(row: Any, expected_policy_name: str, admin_role: Optional[str] = None) -> bool:
+        """Validate the sole tenant policy's command, audience and exact predicates."""
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = {
+                "policyname": row[0],
+                "cmd": row[1],
+                "permissive": row[2],
+                "roles": row[3],
+                "qual": row[4],
+                "with_check": row[5],
+            }
+        roles_value = values.get("roles") or []
+        if isinstance(roles_value, str):
+            roles = [value.strip().strip('"').lower() for value in roles_value.strip("{}").split(",") if value]
+        else:
+            roles = [str(value).strip('"').lower() for value in roles_value]
+
+        def strip_outer_parentheses(expression: str) -> str:
+            """Strip only parentheses that wrap the entire expression."""
+            value = expression.strip()
+            while value.startswith("("):
+                depth = 0
+                in_single = False
+                in_double = False
+                closes_at_end = False
+                index = 0
+                while index < len(value):
+                    character = value[index]
+                    if in_single:
+                        if character == "'" and index + 1 < len(value) and value[index + 1] == "'":
+                            index += 2
+                            continue
+                        if character == "'":
+                            in_single = False
+                    elif in_double:
+                        if character == '"' and index + 1 < len(value) and value[index + 1] == '"':
+                            index += 2
+                            continue
+                        if character == '"':
+                            in_double = False
+                    elif character == "'":
+                        in_single = True
+                    elif character == '"':
+                        in_double = True
+                    elif character == "(":
+                        depth += 1
+                    elif character == ")":
+                        depth -= 1
+                        if depth == 0:
+                            closes_at_end = index == len(value) - 1
+                            break
+                    index += 1
+                if not closes_at_end:
+                    break
+                value = value[1:-1].strip()
+            return value
+
+        def split_top_level(expression: str, keyword: str) -> List[str]:
+            """Split on a boolean operator only when outside SQL strings and groups."""
+            pieces = []
+            depth = 0
+            in_single = False
+            in_double = False
+            start = 0
+            index = 0
+            upper = expression.upper()
+            while index < len(expression):
+                character = expression[index]
+                if in_single:
+                    if character == "'" and index + 1 < len(expression) and expression[index + 1] == "'":
+                        index += 2
+                        continue
+                    if character == "'":
+                        in_single = False
+                elif in_double:
+                    if character == '"' and index + 1 < len(expression) and expression[index + 1] == '"':
+                        index += 2
+                        continue
+                    if character == '"':
+                        in_double = False
+                elif character == "'":
+                    in_single = True
+                elif character == '"':
+                    in_double = True
+                elif character == "(":
+                    depth += 1
+                elif character == ")":
+                    depth -= 1
+                elif depth == 0 and upper.startswith(keyword, index):
+                    before = expression[index - 1] if index else " "
+                    after_index = index + len(keyword)
+                    after = expression[after_index] if after_index < len(expression) else " "
+                    if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+                        pieces.append(expression[start:index].strip())
+                        start = after_index
+                        index = after_index
+                        continue
+                index += 1
+            if not pieces:
+                return [expression.strip()]
+            pieces.append(expression[start:].strip())
+            return pieces
+
+        def predicate_ast(expression: Any) -> Any:
+            """Parse policy boolean grouping so AND/OR precedence is not erased."""
+            value = strip_outer_parentheses(str(expression or ""))
+            parts = split_top_level(value, "OR")
+            if len(parts) > 1:
+                return ("OR", tuple(predicate_ast(part) for part in parts))
+            parts = split_top_level(value, "AND")
+            if len(parts) > 1:
+                return ("AND", tuple(predicate_ast(part) for part in parts))
+            atom = re.sub(r"::(?:text|name)\b", "", value, flags=re.IGNORECASE)
+            # PostgreSQL may deparse varchar column comparisons with
+            # parentheses around a bare identifier and a text cast. Removing
+            # these identifier parentheses is semantics-preserving; boolean
+            # grouping parentheses are retained by predicate_ast.
+            atom = re.sub(r"\(([a-z_][a-z0-9_]*)\)", r"\1", atom, flags=re.IGNORECASE)
+            atom = re.sub(r"\s+", "", atom).lower()
+            return ("ATOM", atom)
+
+        tenant_predicate = (
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '') "
+            "AND tenant_id IS NOT NULL"
+        )
+        expected_expression = tenant_predicate
+        if admin_role is not None:
+            expected_expression += (
+                f" OR (current_user = '{admin_role}' "
+                "AND current_setting('app.admin_bypass_rls', true) = 'on')"
+            )
+        expected = predicate_ast(expected_expression)
+        return bool(
+            values.get("policyname") == expected_policy_name
+            and str(values.get("cmd", "")).upper() == "ALL"
+            and str(values.get("permissive", "")).upper() == "PERMISSIVE"
+            and roles == ["public"]
+            and predicate_ast(values.get("qual")) == expected
+            and predicate_ast(values.get("with_check")) == expected
+        )
+
+    def _tenant_rls_policy_is_valid(
+        self, cur: Any, table: str, policy_name: str, admin_bypass: bool = False
+    ) -> bool:
+        """Require exactly one correctly-scoped, PUBLIC FOR ALL policy on a table."""
+        cur.execute(
+            "SELECT policyname, cmd, permissive, roles, qual, with_check "
+            "FROM pg_policies WHERE schemaname = 'public' AND tablename = %s "
+            "ORDER BY policyname",
+            (table,),
+        )
+        rows = cur.fetchall()
+        if len(rows) != 1:
+            return False
+        return self._rls_policy_row_matches(
+            rows[0], policy_name, self.admin_role if admin_bypass else None,
+        )
+
     def _verify_schema_present(self) -> None:
         """Read-only guard for the ``apply_schema=False`` (runtime-role) topology.
 
@@ -269,40 +430,25 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                expected_vector_type = f"vector({self.dimension})"
-                if actual_vector_type != expected_vector_type:
+                expected_embedding_type = (
+                    f"halfvec({self.dimension})" if self.dimension > 2000
+                    else f"vector({self.dimension})"
+                )
+                if actual_vector_type != expected_embedding_type:
                     raise RuntimeError(
-                        f"Schema embedding type mismatch: expected {expected_vector_type}, "
+                        f"Schema embedding type mismatch: expected {expected_embedding_type}, "
                         f"found {actual_vector_type!r}. Re-embed and migrate intentionally "
                         "before changing the configured model width."
                     )
 
-                cur.execute(
-                    "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
-                )
-                index_row = cur.fetchone()
-                index_def = (
-                    index_row[0] if isinstance(index_row, (tuple, list))
-                    else (index_row.get("indexdef") if index_row else None)
-                ) if index_row else None
-                expected_opclass = (
-                    "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
-                )
-                expected_expression = (
-                    f"halfvec({self.dimension})"
-                    if self.dimension > 2000
-                    else "vector_cosine_ops"
-                )
-                if (
-                    not index_def
-                    or expected_opclass not in index_def
-                    or expected_expression not in index_def
-                ):
+                if not self._hnsw_index_is_compatible(cur):
+                    expected_opclass = (
+                        "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
+                    )
                     raise RuntimeError(
                         "Schema HNSW index is missing or incompatible with "
-                        f"{self.dimension}-dimensional embeddings (expected {expected_opclass}). "
-                        "Rebuild the HNSW index before enabling traffic."
+                        f"{self.dimension}-dimensional embeddings (expected an exact full-embedding "
+                        f"expression using {expected_opclass}). Rebuild the index before enabling traffic."
                     )
 
                 cur.execute(
@@ -315,13 +461,12 @@ class PGVectorMemoryStore:
                     raise RuntimeError(
                         "Security violation: public.memories must have ENABLE and FORCE ROW LEVEL SECURITY."
                     )
-                cur.execute(
-                    "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                    "AND tablename = 'memories' AND policyname = 'tenant_isolation_policy';"
-                )
-                if not cur.fetchone():
+                if not self._tenant_rls_policy_is_valid(
+                    cur, "memories", "tenant_isolation_policy", admin_bypass=True
+                ):
                     raise RuntimeError(
-                        "Security violation: tenant_isolation_policy is missing from public.memories."
+                        "Security violation: public.memories must have exactly one valid "
+                        "tenant_isolation_policy with the configured, explicit admin bypass."
                     )
 
                 # Agent traces and erasure receipt tables are required schema surfaces.
@@ -370,14 +515,12 @@ class PGVectorMemoryStore:
                             f"Security violation: runtime connection user '{trace_current_user}' "
                             f"owns public.{trace_table}."
                         )
-                    cur.execute(
-                        "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                        "AND tablename = %s AND policyname = %s;",
-                        (trace_table, trace_policy),
-                    )
-                    if not cur.fetchone():
+                    if not self._tenant_rls_policy_is_valid(
+                        cur, trace_table, trace_policy
+                    ):
                         raise RuntimeError(
-                            f"Security violation: {trace_policy} is missing from public.{trace_table}."
+                            f"Security violation: public.{trace_table} must have exactly one "
+                            f"valid tenant policy ({trace_policy}) with no additional permissive policies."
                         )
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
@@ -496,6 +639,71 @@ class PGVectorMemoryStore:
             )
         return f"embedding <=> {placeholder}::vector"
 
+    def _hnsw_index_is_compatible(self, cur: Any) -> bool:
+        """Return whether the named HNSW index covers the exact full embedding vector."""
+        cur.execute(
+            """
+            SELECT
+                am.amname AS access_method,
+                i.indisvalid AS is_valid,
+                i.indisready AS is_ready,
+                i.indnkeyatts AS key_count,
+                i.indnatts AS total_count,
+                i.indpred IS NULL AS is_unconditional,
+                opc.opcname AS operator_class,
+                pg_get_indexdef(i.indexrelid, 1, true) AS indexed_expression
+            FROM pg_index i
+            JOIN pg_class idx ON idx.oid = i.indexrelid
+            JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+            JOIN pg_class tbl ON tbl.oid = i.indrelid
+            JOIN pg_namespace tbl_ns ON tbl_ns.oid = tbl.relnamespace
+            JOIN pg_am am ON am.oid = idx.relam
+            JOIN pg_opclass opc ON opc.oid = i.indclass[0]
+            WHERE idx_ns.nspname = 'public'
+              AND idx.relname = 'idx_memories_hnsw'
+              AND tbl_ns.nspname = 'public'
+              AND tbl.relname = 'memories'
+            """
+        )
+        row = cur.fetchone()
+        if row is None:
+            return False
+
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = {
+                "access_method": row[0],
+                "is_valid": row[1],
+                "is_ready": row[2],
+                "key_count": row[3],
+                "total_count": row[4],
+                "is_unconditional": row[5],
+                "operator_class": row[6],
+                "indexed_expression": row[7],
+            }
+        expected_opclass = (
+            "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
+        )
+        expected_expression = (
+            f"embedding::halfvec({self.dimension})"
+            if self.dimension > 2000 else "embedding"
+        )
+
+        def normalize(value):
+            return re.sub(r"[\s()\"]+", "", str(value or "")).lower()
+
+        return bool(
+            values.get("access_method") == "hnsw"
+            and values.get("is_valid")
+            and values.get("is_ready")
+            and int(values.get("key_count") or 0) == 1
+            and int(values.get("total_count") or 0) == 1
+            and values.get("is_unconditional")
+            and values.get("operator_class") == expected_opclass
+            and normalize(values.get("indexed_expression")) == normalize(expected_expression)
+        )
+
     def _hnsw_index_sql(self) -> str:
         """DDL for an HNSW index supported by the configured vector width."""
         if self.dimension > 2000:
@@ -603,15 +811,20 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                type_match = re.fullmatch(r"vector(?:\((\d+)\))?", str(type_name or ""))
+                type_match = re.fullmatch(
+                    r"(vector|halfvec)(?:\((\d+)\))?", str(type_name or "")
+                )
                 if not type_match:
                     raise RuntimeError(
                         "Unsupported PostgreSQL memories.embedding type "
                         + repr(type_name)
-                        + "; expected vector or vector(N)."
+                        + "; expected vector, vector(N), halfvec, or halfvec(N)."
                     )
-                current_dim = int(type_match.group(1)) if type_match.group(1) else None
-                if current_dim != self.dimension:
+                current_kind = type_match.group(1)
+                current_dim = int(type_match.group(2)) if type_match.group(2) else None
+                expected_kind = "halfvec" if self.dimension > 2000 else "vector"
+                if current_dim != self.dimension or current_kind != expected_kind:
+                    # pgvector exposes vector_dims() for both vector and halfvec.
                     cur.execute(
                         "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
                         "AND vector_dims(embedding) <> %s;",
@@ -626,32 +839,17 @@ class PGVectorMemoryStore:
                             "run a deliberate re-embedding migration before switching providers."
                         )
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
+                    target_type = "halfvec" if self.dimension > 2000 else "vector"
                     cur.execute(
-                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE vector({self.dimension});"
+                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE "
+                        f"{target_type}({self.dimension});"
                     )
 
-                # 4. HNSW vector index. Rebuild only if its operator class no longer
-                # matches the configured dimension (vector <= 2000; halfvec <= 4000).
-                cur.execute(
-                    "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
-                )
-                index_row = cur.fetchone()
-                existing_index = None
-                if index_row:
-                    existing_index = index_row[0] if isinstance(index_row, (tuple, list)) else index_row.get("indexdef")
-                expected_halfvec = self.dimension > 2000
-                existing_halfvec = bool(existing_index and "halfvec_cosine_ops" in existing_index)
-                expected_index_expression = (
-                    f"halfvec({self.dimension})" if expected_halfvec else "vector_cosine_ops"
-                )
-                if existing_index and (
-                    existing_halfvec != expected_halfvec
-                    or expected_index_expression not in existing_index
-                ):
+                # 4. HNSW vector index. Validate the exact indexed expression,
+                # operator class, access method and validity; a substring match can
+                # accept an unusable subvector/partial index.
+                if not self._hnsw_index_is_compatible(cur):
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
-                    existing_index = None
-                if not existing_index:
                     cur.execute(self._hnsw_index_sql())
 
                 # 5. Relational and tenant indexes

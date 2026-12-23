@@ -96,17 +96,40 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+Back up PostgreSQL data (`pg_dump -Fc`), the exact `SYNAPSE_ENCRYPTION_KEY`,
+all subject-reference key versions (`SYNAPSE_SUBJECT_REF_KEYS` and
+`SYNAPSE_SUBJECT_REF_CURRENT_VERSION`), the stable
+`SYNAPSE_SUBJECT_TOMBSTONE_KEY`, and the Ed25519 receipt-signing key material
+(`SYNAPSE_ERASURE_SIGNING_KEY_ID` / `SYNAPSE_ERASURE_SIGNING_KEY`). Keep the
+receipt public key separately for offline verification. The
+`schema_migrations` ledger is inside the dump; this release candidate expects
+schema v12: `SELECT version FROM schema_migrations;`. Migration v11 advances
+the receipt-chain head using a database trigger after receipt insertion;
+migration v12 binds each tenant's chain head to the stable tombstone key and
+fails when prior receipt history has conflicting tenant bindings. The API
+rejects subject-attributed writes if the configured stable key no longer
+matches stored history. The runtime role must not have direct UPDATE on
+`erasure_receipt_heads`; re-run the role provisioner after migrations. Retain
+retired subject-reference key versions and the original tombstone key while
+their records/erasure blocks remain active.
 Drill before every release:
-`python scripts/backup_restore_drill.py` (SQLite, anywhere) and
-`python scripts/backup_restore_drill.py --postgres` (+ client tools).
+`python scripts/backup_restore_drill.py` (SQLite, anywhere).
+For PostgreSQL, use a sanitized, disposable source database only:
+`python scripts/backup_restore_drill.py --postgres --allow-source-clone`
+(+ PostgreSQL client tools). The drill clones the entire source database
+into a uniquely named temporary target and removes it during cleanup. It
+preserves URI TLS options and uses a temporary owner-only password file so
+URI passwords do not appear in subprocess arguments. A host crash or failed
+cleanup may leave the printed target name behind. The explicit opt-in is not a
+sanitization check; never point it at production or data you are not prepared
+to duplicate.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
-(`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
-the real `deleted_count`; no background hard-delete job ships — retention
-windows are operator policy.
+pass). Retention: `clear_memories(tenant_id)` and the legacy
+`POST /api/security/gdpr-delete` clear only the authenticated tenant's memory
+rows. That endpoint does not scrub trace evidence, create subject tombstones,
+block re-ingestion, or issue a signed subject-erasure receipt. Use
+`POST /api/memories/erase-subject` for the configured subject-scoped workflow.
+No background hard-delete job ships — retention windows remain operator policy.
 
 ### 4d. Rate limiting
 
