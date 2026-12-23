@@ -532,11 +532,28 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
                 (table,)))
 
+        security_tables = (
+            set(existing_auth_tables)
+            | set(existing_trace_tables)
+            | set(existing_append_only_tables)
+        )
+        security_table_owners = {}
+        for table in sorted(security_tables):
+            owner_row = _fetchone(
+                cur,
+                "SELECT tableowner FROM pg_tables "
+                "WHERE schemaname = 'public' AND tablename = %s;",
+                (table,),
+            )
+            if owner_row:
+                security_table_owners[table] = owner_row[0]
+
         plan = build_plan(runtime_role, admin_role, runtime_password, admin_password,
                           runtime_exists, admin_exists, has_table, current_owner,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
-                          append_only_tables=existing_append_only_tables)
+                          append_only_tables=existing_append_only_tables,
+                          table_owners=security_table_owners)
         # NOINHERIT does not block SET ROLE. Remove every direct membership,
         # not merely the configured migration-role membership.
         cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
@@ -579,7 +596,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             # tables that exist (a pre-migration run has none to check).
             auth_table_privs = {}
             for table in existing_auth_tables:
-                # Verify only the per-table privileges required by that surface.
+                # Verify per-table privileges and keep ownership with the
+                # migration role. Ownership can bypass ordinary GRANT
+                # restrictions and permit rewriting API-key/audit controls.
                 policy = AUTH_TABLE_PRIVILEGES.get(table)
                 if policy is None:
                     failures.append(runtime_role + ": no explicit privilege policy for public." + table)
@@ -593,6 +612,18 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     )
                     auth_privs[priv] = bool(row[0]) if row else False
                 auth_table_privs[table] = auth_privs
+                owner_row = _fetchone(
+                    cur,
+                    "SELECT tableowner FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename = %s;",
+                    (table,),
+                )
+                auth_owner = owner_row[0] if owner_row else None
+                if auth_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(auth_owner)
+                        + ", expected migration role " + admin_role
+                    )
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
@@ -610,11 +641,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     (table,),
                 )
                 trace_owner = owner_row[0] if owner_row else None
-                if trace_owner == runtime_role:
-                    failures.append(runtime_role + ": OWNS public." + table + " (may alter tenant RLS policies)")
-                elif trace_owner and trace_owner != admin_role:
-                    advisories.append("public." + table + " owner is " + str(trace_owner)
-                                      + ", expected " + admin_role + " (FORCE RLS must stay enabled)")
+                if trace_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(trace_owner)
+                        + ", expected migration role " + admin_role
+                    )
             append_only_table_privs = {}
             for table in existing_append_only_tables:
                 append_privs = {}
@@ -632,11 +663,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     (table,),
                 )
                 append_owner = owner_row[0] if owner_row else None
-                if append_owner == runtime_role:
-                    failures.append(runtime_role + ": OWNS public." + table + " (may alter append-only receipt controls)")
-                elif append_owner and append_owner != admin_role:
-                    advisories.append("public." + table + " owner is " + str(append_owner)
-                                      + ", expected " + admin_role)
+                if append_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(append_owner)
+                        + ", expected migration role " + admin_role
+                    )
             priv_failures, priv_advisories = evaluate_privileges(
                 runtime_role, privs, can_create, in_admin, current_owner, admin_role,
                 auth_table_privs=auth_table_privs,
