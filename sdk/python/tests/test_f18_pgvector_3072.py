@@ -97,6 +97,58 @@ class TestHNSWDimensionContract(unittest.TestCase):
     not LIVE,
     reason="set DATABASE_URL and SYNAPSE_LIVE_PGVECTOR_3072=1 for isolated live pgvector validation",
 )
+class TestTenantRLSStartupContract(unittest.TestCase):
+    def test_tenant_table_policy_must_match_exact_tenant_predicate(self) -> None:
+        expression = (
+            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL)"
+        )
+        valid = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "agent_runs_tenant_policy"
+            )
+        )
+        widened = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression + " OR true", expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                widened, "agent_runs_tenant_policy"
+            )
+        )
+
+    def test_memories_policy_requires_explicit_admin_bypass_guard(self) -> None:
+        expression = (
+            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL) OR (current_user = 'synapse_admin'::name "
+            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text)"
+        )
+        valid = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+        missing_bypass_flag = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            expression.replace("current_setting('app.admin_bypass_rls'::text, true) = 'on'::text", "true"),
+            expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                missing_bypass_flag, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
+
 class TestProductionDimension(unittest.TestCase):
     def test_3072_dimensional_hnsw_index_insert_and_query(self) -> None:
         import psycopg2
