@@ -17,24 +17,28 @@ Exit codes: 0 = all runnable checks passed, 1 = a check failed,
 
 Usage:
   python scripts/backup_restore_drill.py                 # SQLite drill
-  python scripts/backup_restore_drill.py --postgres      # + Postgres (needs tools)
+  # PostgreSQL: sanitized disposable source DB only; explicit clone opt-in required.
+  python scripts/backup_restore_drill.py --postgres --allow-source-clone
 """
 
 import argparse
+import json
 import os
 import shutil
 import sqlite3
 # Operator-run drill: the subprocess calls below are intentional and reviewed.
-# Justification for the blanket suppression markers below:
+# Justification for the targeted suppression markers below:
 #   * argv lists with shell=False (never a shell string) — no shell injection;
-#   * target_db is the hardcoded literal "synapse_drill_restore", and the DSNs
-#     come from the operator's own --database-url/DATABASE_URL (the operator
-#     already holds those credentials — this tool cannot elevate anything);
-#   * client tools are resolved on PATH (verified via shutil.which first).
+#   * target_db uses a fixed safe prefix plus hexadecimal UUID characters and is
+#     quoted as a SQL identifier; subprocess DSNs have URI passwords removed;
+#   * client tools are resolved on PATH (verified via shutil.which first);
+#   * password auth uses a temporary owner-only PGPASSFILE, removed in finally.
 import subprocess  # nosec B404
 import sys
 import tempfile
 import time
+import uuid
+from urllib.parse import quote, unquote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -45,6 +49,11 @@ from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore  # noqa: E402
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring  # noqa: E402
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner, verify_signed_receipt  # noqa: E402
+from synapse_memory.compliance.erasure_service import SubjectErasureService  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey  # noqa: E402
 
 
 def _memory(i, tenant):
@@ -74,10 +83,7 @@ def ledger_version(db_path):
 
 
 def sqlite_drill(workdir, keep=False):
-    """Execute the full backup/restore drill against a throwaway SQLite store.
-
-    Returns a dict of evidence. Raises AssertionError on any failed check.
-    """
+    """Run backup/restore plus durable-erasure recovery checks on SQLite."""
     key = Fernet.generate_key().decode()
     wrong = Fernet.generate_key().decode()
     src = os.path.join(workdir, "source.db")
@@ -88,18 +94,28 @@ def sqlite_drill(workdir, keep=False):
     tenants = ["acme", "globex"]
     for i in range(6):
         store.insert_memory(_memory(i, tenants[i % 2]))
+
+    # Exercise the real subject-erasure service with synthetic identifiers.
+    keyring = SubjectReferenceKeyring({"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32)
+    signer = ErasureReceiptSigner("drill-signing-v1", Ed25519PrivateKey.generate())
+    subject_id = "synthetic-erasure-subject"
+    subject_ref = keyring.derive("acme", subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref("acme", subject_id)
+    erased_memory = _memory("erased", "acme")
+    erased_memory.update({"subject_ref": subject_ref, "tombstone_ref": tombstone_ref})
+    store.insert_memory(erased_memory)
+    erasure = SubjectErasureService(store, keyring, signer).erase_subject("acme", subject_id)
+    assert erasure["status"] == "COMPLETED", "synthetic subject erasure did not complete"
     before = store.count_memories()
     store.close()
-    assert before == 6, "expected 6 seeded rows, wrote " + str(before)
+    assert before == 6, "expected 6 remaining rows after synthetic erasure, wrote " + str(before)
 
-    # 1. Backup: copy the data file (WAL is checkpointed on close()).
+    # Backup after closing/checkpointing the SQLite store.
     shutil.copy2(src, bak)
     assert os.path.getsize(bak) > 0, "backup file is empty"
-
-    # 2. Restore into a CLEAN target.
     shutil.copy2(bak, dst)
 
-    # 3. Reopen with the SAME key; counts + content must survive.
+    # Restore into a clean target and verify ordinary data.
     restored = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(key))
     after = restored.count_memories()
     assert after == before, "row count mismatch: " + str(before) + " -> " + str(after)
@@ -108,15 +124,60 @@ def sqlite_drill(workdir, keep=False):
     rec = restored.get_memory_by_id("drill-0", tenant_id="acme")
     assert rec is not None, "restored record missing"
     assert rec["content"] == "drill record 0 for acme", "content did not decrypt correctly"
+
+    # Verify the tombstone and signed receipt were included in the backup.
+    conn = restored._get_connection()
+    try:
+        tombstone_row = conn.execute(
+            "SELECT receipt_hash FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
+            ("acme", tombstone_ref),
+        ).fetchone()
+        assert tombstone_row is not None, "restored erasure tombstone missing"
+        tombstone_count = 1
+        tombstone_receipt_hash = tombstone_row[0]
+        receipt_row = conn.execute(
+            "SELECT payload_json, payload_sha256, signing_key_id, signature "
+            "FROM erasure_receipts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1",
+            ("acme",),
+        ).fetchone()
+        assert receipt_row is not None, "restored signed receipt missing"
+        receipt = {
+            "payload": json.loads(receipt_row[0]),
+            "payload_sha256": receipt_row[1],
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": receipt_row[2],
+            "signature": receipt_row[3],
+        }
+        assert tombstone_receipt_hash == receipt_row[1], (
+            "restored tombstone receipt_hash does not match signed receipt payload_sha256"
+        )
+        expected_tenant_ref = keyring.derive_tenant_ref("acme")
+        verify_signed_receipt(
+            receipt,
+            Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
+            expected_tenant_ref=expected_tenant_ref,
+        )
+    finally:
+        conn.close()
+
+    # The restored tombstone must still reject re-ingestion for this subject.
+    blocked = False
+    try:
+        restored.insert_memory({
+            **_memory("reintroduced", "acme"),
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+        })
+    except RuntimeError as exc:
+        blocked = str(exc) == "subject_erased"
+    assert blocked, "restored tombstone did not block subject re-ingestion"
     restored.close()
 
-    # 4. Schema ledger present and current.
     version = ledger_version(dst)
     assert version == CURRENT_SCHEMA_VERSION, (
         "ledger v" + str(version) + " != current v" + str(CURRENT_SCHEMA_VERSION)
     )
 
-    # 5. Wrong key must fail safe rather than silently return garbage.
     bad = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(wrong))
     failed_safe = False
     try:
@@ -130,17 +191,155 @@ def sqlite_drill(workdir, keep=False):
     if not keep:
         shutil.rmtree(workdir, ignore_errors=True)
 
-    return {"rows": before, "ledger": version, "tenants": {"acme": 3, "globex": 3}}
+    return {
+        "rows": before,
+        "ledger": version,
+        "tenants": {"acme": 3, "globex": 3},
+        "erasure_tombstones": int(tombstone_count),
+        "verified_receipts": 1,
+        "tombstone_receipt_hash_matches": tombstone_receipt_hash == receipt_row[1],
+        "tombstone_reingestion_blocked": blocked,
+    }
 
 
 def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
-def postgres_drill(database_url):
-    """Full pg_dump -> pg_restore drill when client tools + a DSN are present.
+def _libpq_uri_query_items(query):
+    """Return raw query components with libpq-style percent decoding.
 
-    Returns True if it ran, False if it was skipped (reported, not a silent pass).
+    urllib.parse.parse_qsl uses HTML form semantics and converts '+' to a
+    space. libpq URI query values use percent decoding, where '+' is literal.
+    Raw components are retained so unrelated options are never re-encoded.
+    """
+    items = []
+    for component in query.split("&") if query else ():
+        raw_key, separator, raw_value = component.partition("=")
+        items.append((
+            component,
+            unquote(raw_key),
+            unquote(raw_value) if separator else "",
+        ))
+    return items
+
+
+def _postgres_drill_uri(scheme, netloc, path, query):
+    """Build a PostgreSQL URI without collapsing an empty authority."""
+    uri = f"{scheme}://{netloc}{path}"
+    return uri + ("?" + query if query else "")
+
+
+def _psql_executable():
+    """Resolve psql to an absolute executable path for cleanup subprocesses."""
+    executable = shutil.which("psql")
+    if executable is None:
+        raise RuntimeError("psql is required for PostgreSQL backup recovery drills")
+    return os.path.realpath(executable)
+
+
+def _postgres_drill_dsns(database_url, target_db, workdir):
+    """Parse a PostgreSQL URI, preserve libpq options, and keep credentials out of argv."""
+    parsed = urlsplit(database_url)
+    if parsed.scheme not in {"postgres", "postgresql"}:
+        raise ValueError("PostgreSQL drill requires a postgresql:// or postgres:// DATABASE_URL")
+    if parsed.fragment:
+        raise ValueError("DATABASE_URL must not contain a URI fragment")
+
+    query_items = _libpq_uri_query_items(parsed.query)
+    dbname_values = [
+        value for _raw, key, value in query_items if key.lower() == "dbname"
+    ]
+    if len(dbname_values) > 1:
+        raise ValueError("DATABASE_URL must specify dbname at most once")
+    # libpq applies URI query options after the path; dbname therefore overrides
+    # the path when present. Use the effective source name for the safety guard.
+    source_db = dbname_values[0] if dbname_values else unquote(parsed.path.lstrip("/"))
+    if not source_db:
+        raise ValueError("DATABASE_URL must include a database name")
+    if source_db == target_db or unquote(parsed.path.lstrip("/")) == target_db:
+        raise ValueError("DATABASE_URL points at the drill target; refusing to overwrite the source")
+
+    if any(key.lower() == "oauth_client_secret" for _raw, key, _value in query_items):
+        raise ValueError(
+            "Do not place oauth_client_secret in DATABASE_URL; configure OAuth "
+            "credentials through a protected libpq service or credential provider."
+        )
+    if any(key.lower() == "sslpassword" for _raw, key, _value in query_items):
+        raise ValueError(
+            "Do not place sslpassword in DATABASE_URL; configure TLS key credentials "
+            "through a protected libpq service configuration."
+        )
+
+    safe_netloc = parsed.netloc
+    pg_env = os.environ.copy()
+    query_passwords = [
+        value for _raw, key, value in query_items if key.lower() == "password"
+    ]
+    if len(query_passwords) > 1 or (parsed.password is not None and query_passwords):
+        raise ValueError("DATABASE_URL must specify its password in only one location")
+    password = unquote(parsed.password) if parsed.password is not None else (
+        query_passwords[0] if query_passwords else None
+    )
+    safe_source_query = "&".join(
+        raw for raw, key, _value in query_items if key.lower() != "password"
+    )
+    # The target URI path must be authoritative. A retained dbname query option
+    # would override that path in libpq and could redirect pg_restore to source.
+    safe_target_query = "&".join(
+        raw for raw, key, _value in query_items
+        if key.lower() not in {"password", "dbname"}
+    )
+
+    if password is not None:
+        # A pre-existing PGPASSWORD would take precedence over the password
+        # file and silently override the credentials supplied in DATABASE_URL.
+        pg_env.pop("PGPASSWORD", None)
+        if parsed.password is not None:
+            if "@" not in parsed.netloc:
+                raise ValueError("DATABASE_URL password requires a username")
+            userinfo, hostport = parsed.netloc.rsplit("@", 1)
+            username = userinfo.split(":", 1)[0]
+            safe_netloc = username + "@" + hostport
+        if "\n" in password or "\r" in password or "\x00" in password:
+            raise ValueError("DATABASE_URL password contains an unsupported control character")
+
+        def escape_pgpass(value):
+            return str(value).replace("\\", "\\\\").replace(":", "\\:")
+
+        passfile = os.path.join(workdir, "pgpass")
+        with open(passfile, "w", encoding="utf-8", newline="\n") as handle:
+            # Restrict the file to this drill process; wildcard fields support
+            # multi-host and Unix-socket URIs without putting secrets in argv.
+            handle.write("*:*:*:*:" + escape_pgpass(password) + "\n")
+        os.chmod(passfile, 0o600)
+        pg_env["PGPASSFILE"] = passfile
+
+    safe_source_dsn = _postgres_drill_uri(
+        parsed.scheme, safe_netloc, parsed.path, safe_source_query,
+    )
+    target_dsn = _postgres_drill_uri(
+        parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
+        safe_target_query,
+    )
+    if urlsplit(safe_source_dsn).password is not None:
+        raise AssertionError("password unexpectedly remains in source DSN")
+    if any(
+        key.lower() == "password"
+        for _raw, key, _value in _libpq_uri_query_items(urlsplit(safe_source_dsn).query)
+    ):
+        raise AssertionError("password query parameter unexpectedly remains in source DSN")
+    return safe_source_dsn, target_dsn, pg_env
+
+
+def postgres_drill(database_url):
+    """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
+
+    The source is never modified. A random target database is created, verified,
+    and removed in a finally block. Passwords from URI userinfo or the libpq
+    password query option are moved to a temporary mode-0600 pgpass file;
+    sanitized DSNs preserve TLS and other URI options. sslpassword is rejected
+    in a URI because it would otherwise be exposed through process arguments.
     """
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
@@ -150,50 +349,250 @@ def postgres_drill(database_url):
               "Install postgresql-client or run the CI pgvector job.")
         return False
 
-    target_db = "synapse_drill_restore"
-    head, _sep, _tail = database_url.rpartition("/")
-    target_dsn = head + "/" + target_db
+    target_db = "synapse_drill_restore_" + uuid.uuid4().hex[:12]
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
-    dump = os.path.join(tmp, "synapse.dump")
+    source_dsn = target_dsn = None
+    pg_env = os.environ.copy()
+    target_created = False
+    original_pgpass = os.environ.get("PGPASSFILE")
+    original_pgpassword = os.environ.get("PGPASSWORD")
+    drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+    terminate_sql = (
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+    )
     try:
-        print("[postgres] pg_dump -> " + dump)
-        subprocess.run(["pg_dump", "-Fc", "-d", database_url, "-f", dump], check=True)  # nosec
+        source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
+            database_url, target_db, tmp
+        )
+        if pg_env.get("PGPASSFILE") != original_pgpass and "PGPASSFILE" in pg_env:
+            os.environ["PGPASSFILE"] = pg_env["PGPASSFILE"]
+            if "PGPASSWORD" not in pg_env:
+                os.environ.pop("PGPASSWORD", None)
+
+        source_count_result = subprocess.run(
+            [
+                "psql", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "-c", "SELECT count(*) FROM public.memories",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=pg_env,
+        )
+        source_rows = int(source_count_result.stdout.strip())
+        print("[postgres] source memories=" + str(source_rows))
+        dump = os.path.join(tmp, "synapse-source.dump")
+        subprocess.run(
+            ["pg_dump", "-w", "-Fc", "-d", source_dsn, "-f", dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
 
-        print("[postgres] recreating target database " + target_db)
-        drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+        print("[postgres] creating disposable target database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = True
 
-        print("[postgres] pg_restore into " + target_db)
-        subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
+        print("[postgres] restoring source snapshot into isolated target")
+        subprocess.run(["pg_restore", "-w", "-d", target_dsn, dump], check=True, env=pg_env)  # nosec B603, B607
+        restored_count_result = subprocess.run(
+            [
+                "psql", "-w", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "-c", "SELECT count(*) FROM public.memories",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=pg_env,
+        )
+        restored_rows_from_psql = int(restored_count_result.stdout.strip())
+        assert restored_rows_from_psql == source_rows, (
+            "source/restore row count mismatch: "
+            + str(source_rows) + " -> " + str(restored_rows_from_psql)
+        )
 
         try:
             import psycopg2  # type: ignore
-        except Exception:
-            print("[postgres] restored OK; psycopg2 not installed, skipping row/ledger verification.")
-            return True
+        except Exception as exc:
+            raise AssertionError(
+                "psycopg2 is required for PostgreSQL erasure recovery verification; "
+                "install the PostgreSQL test dependencies instead of treating the drill as passed."
+            ) from exc
 
-        src_conn = psycopg2.connect(database_url)
-        dst_conn = psycopg2.connect(target_dsn)
+        # psycopg2 and PGVectorMemoryStore read PGPASSFILE from the current
+        # process environment; the original environment is restored in finally.
+        probe = psycopg2.connect(target_dsn)
         try:
-            cur_src = src_conn.cursor()
-            cur_dst = dst_conn.cursor()
-            cur_src.execute("SELECT count(*) FROM memories;")
-            cur_dst.execute("SELECT count(*) FROM memories;")
-            src_rows = cur_src.fetchone()[0]
-            dst_rows = cur_dst.fetchone()[0]
-            assert src_rows == dst_rows, "row mismatch " + str(src_rows) + " -> " + str(dst_rows)
-            cur_dst.execute("SELECT max(version) FROM schema_migrations;")
-            ver = cur_dst.fetchone()[0]
-            assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
+            with probe.cursor() as cur:
+                cur.execute(
+                    "SELECT format_type(a.atttypid, a.atttypmod) "
+                    "FROM pg_attribute a WHERE a.attrelid = 'public.memories'::regclass "
+                    "AND a.attname = 'embedding' AND NOT a.attisdropped"
+                )
+                vector_type = cur.fetchone()[0]
+                if not vector_type.endswith(")") or not vector_type.startswith(("vector(", "halfvec(")):
+                    raise AssertionError("unexpected restored embedding type: " + str(vector_type))
+                vector_dimension = int(vector_type[vector_type.index("(") + 1:-1])
+                restored_rows = restored_rows_from_psql
+                cur.execute("SELECT max(version) FROM schema_migrations")
+                ver = cur.fetchone()[0]
+                assert int(ver) == CURRENT_SCHEMA_VERSION, "restored ledger v" + str(ver)
         finally:
-            src_conn.close()
-            dst_conn.close()
-        print("[postgres] restored rows=" + str(dst_rows) + " ledger=v" + str(ver))
+            probe.close()
+
+        tenant_id = "synapse-drill-" + uuid.uuid4().hex
+        subject_id = "synthetic-subject-" + uuid.uuid4().hex
+        keyring = SubjectReferenceKeyring(
+            {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+        )
+        signer = ErasureReceiptSigner("postgres-drill-v1", Ed25519PrivateKey.generate())
+        subject_ref = keyring.derive(tenant_id, subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+        pg_store = PGVectorMemoryStore(
+            connection_string=target_dsn,
+            dimension=vector_dimension,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            auto_init=True,
+            fail_closed=True,
+        )
+        pg_store.insert_memory({
+            "id": "drill-" + uuid.uuid4().hex,
+            "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+            "content": "synthetic PostgreSQL erasure recovery probe",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * vector_dimension,
+        })
+        erased = SubjectErasureService(pg_store, keyring, signer).erase_subject(tenant_id, subject_id)
+        assert erased["status"] == "COMPLETED", "PostgreSQL synthetic subject erasure did not complete"
+        assert pg_store.count_memories(tenant_id=tenant_id) == 0, "PostgreSQL erasure left memory rows"
+
+        # Back up the isolated database AFTER erasure, then restore that same
+        # erased state to prove tombstone and receipt durability.
+        recovery_dump = os.path.join(tmp, "synapse-erased-state.dump")
+        subprocess.run(
+            ["pg_dump", "-w", "-Fc", "-d", target_dsn, "-f", recovery_dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
+
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = False
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = True
+        subprocess.run(
+            ["pg_restore", "-w", "-d", target_dsn, recovery_dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+
+        restored_store = PGVectorMemoryStore(
+            connection_string=target_dsn,
+            dimension=vector_dimension,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            auto_init=True,
+            fail_closed=True,
+        )
+        assert restored_store.count_memories(tenant_id=tenant_id) == 0, "restored erased subject has memory rows"
+        verify_conn = psycopg2.connect(target_dsn)
+        try:
+            with verify_conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
+                cur.execute(
+                    "SELECT tombstone_ref, receipt_hash FROM subject_erasure_tombstones "
+                    "WHERE tenant_id = %s AND tombstone_ref = %s",
+                    (tenant_id, tombstone_ref),
+                )
+                tombstone = cur.fetchone()
+                assert tombstone is not None, "restored PostgreSQL tombstone missing"
+                cur.execute(
+                    "SELECT payload_json, payload_sha256, signing_key_id, signature "
+                    "FROM erasure_receipts WHERE tenant_id = %s ORDER BY created_at DESC LIMIT 1",
+                    (tenant_id,),
+                )
+                receipt_row = cur.fetchone()
+                assert receipt_row is not None, "restored PostgreSQL signed receipt missing"
+                receipt = {
+                    "payload": json.loads(receipt_row[0]),
+                    "payload_sha256": receipt_row[1],
+                    "signature_algorithm": "Ed25519",
+                    "signing_key_id": receipt_row[2],
+                    "signature": receipt_row[3],
+                }
+                verify_signed_receipt(
+                    receipt,
+                    Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
+                    expected_tenant_ref=keyring.derive_tenant_ref(tenant_id),
+                )
+                assert tombstone[1] == receipt["payload_sha256"], "restored tombstone/receipt hash mismatch"
+        finally:
+            verify_conn.close()
+
+        blocked = False
+        try:
+            restored_store.insert_memory({
+                "id": "drill-reintroduced-" + uuid.uuid4().hex,
+                "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
+                "content": "synthetic re-ingestion attempt",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * vector_dimension,
+            })
+        except RuntimeError as exc:
+            blocked = str(exc) == "subject_erased"
+        assert blocked, "restored PostgreSQL tombstone did not block re-ingestion"
+        print(
+            "[postgres] PASS source_rows=" + str(restored_rows)
+            + " ledger=v" + str(ver)
+            + " erased_state=restored receipt_signature=valid reingestion=blocked"
+        )
         return True
     finally:
+        # Remove only the random database created by this invocation. A crashed
+        # host can still leave it behind; its unique name is printed for cleanup.
+        if target_created and source_dsn:
+            terminate_sql = (
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+            )
+            try:
+                subprocess.run(  # nosec B603 - absolute executable, fixed argv, shell=False
+                    [_psql_executable(), "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+                    check=True, env=pg_env, capture_output=True,
+                )
+                subprocess.run(  # nosec B603 - absolute executable, fixed argv, shell=False
+                    [_psql_executable(), "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+                    check=True, env=pg_env, capture_output=True,
+                )
+            except Exception as cleanup_error:
+                print("[postgres] WARNING: disposable target cleanup failed: " + str(cleanup_error))
+        if original_pgpass is None:
+            os.environ.pop("PGPASSFILE", None)
+        else:
+            os.environ["PGPASSFILE"] = original_pgpass
+        if original_pgpassword is None:
+            os.environ.pop("PGPASSWORD", None)
+        else:
+            os.environ["PGPASSWORD"] = original_pgpassword
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -201,11 +600,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="SynapseMemory backup/restore drill")
     parser.add_argument("--postgres", action="store_true",
                         help="also run the PostgreSQL drill (needs pg_dump/pg_restore/psql)")
+    parser.add_argument("--allow-source-clone", action="store_true",
+                        help="required: explicitly allow cloning the entire DATABASE_URL database into a random disposable target that is removed after verification")
     parser.add_argument("--keep", action="store_true",
                         help="keep the SQLite drill working directory for inspection")
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""),
                         help="Postgres DSN (defaults to $DATABASE_URL)")
     args = parser.parse_args(argv)
+    if args.postgres and not args.allow_source_clone:
+        parser.error("--postgres clones the entire source database into a random disposable target; use a sanitized test database and pass --allow-source-clone explicitly")
 
     ran = 0
     print("== SynapseMemory backup/restore drill ==")

@@ -24,6 +24,18 @@ def _store_without_connection(dimension: int) -> PGVectorMemoryStore:
     return store
 
 
+class _FakeIndexCursor:
+    def __init__(self, row):
+        self.row = row
+        self.query = None
+
+    def execute(self, query):
+        self.query = query
+
+    def fetchone(self):
+        return self.row
+
+
 class TestHNSWDimensionContract(unittest.TestCase):
     def test_standard_vector_index_is_used_up_to_2000_dimensions(self) -> None:
         store = _store_without_connection(2000)
@@ -37,12 +49,163 @@ class TestHNSWDimensionContract(unittest.TestCase):
         self.assertIn("(embedding::halfvec(3072)) halfvec_cosine_ops", ddl)
         self.assertIn("(embedding::halfvec(3072)) <=> (%s)::halfvec(3072)", store._vector_distance_sql())
 
+    def test_full_halfvec_expression_index_is_accepted(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "((embedding)::halfvec(3072))",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
+
+    def test_subvector_index_is_rejected_even_with_expected_column_and_opclass(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "subvector(embedding, 1, 1536)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(cursor))
+
+    def test_partial_or_non_hnsw_index_is_rejected(self) -> None:
+        store = _store_without_connection(3072)
+        partial = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, False,
+            "halfvec_cosine_ops", "(embedding)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(partial))
+        wrong_method = _FakeIndexCursor((
+            "ivfflat", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "(embedding)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(wrong_method))
+
+    def test_full_vector_expression_index_is_accepted(self) -> None:
+        store = _store_without_connection(1536)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "vector_cosine_ops", "embedding",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
+
     def test_dimensions_above_halfvec_limit_are_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "1–4000 dimensions"):
             PGVectorMemoryStore(
                 dimension=4001, auto_init=False, encryption_provider=object()
             )
 
+
+    def test_rls_validator_accepts_postgres_deparsed_varchar_casts(self) -> None:
+        tenant = (
+            "(tenant_id)::text = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL"
+        )
+        admin = (
+            "current_user = 'synapse_admin'::name "
+            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
+        )
+        expression = f"({tenant}) OR ({admin})"
+        row = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                row, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
+@pytest.mark.skipif(
+    not LIVE,
+    reason="set DATABASE_URL and SYNAPSE_LIVE_PGVECTOR_3072=1 for isolated live pgvector validation",
+)
+class TestTenantRLSStartupContract(unittest.TestCase):
+    def test_tenant_table_policy_must_match_exact_tenant_predicate(self) -> None:
+        expression = (
+            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL)"
+        )
+        valid = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "agent_runs_tenant_policy"
+            )
+        )
+        widened = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression + " OR true", expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                widened, "agent_runs_tenant_policy"
+            )
+        )
+
+    def test_memories_policy_requires_explicit_admin_bypass_guard(self) -> None:
+        expression = (
+            "(tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL) OR (current_user = 'synapse_admin'::name "
+            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text)"
+        )
+        valid = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+        missing_bypass_flag = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            expression.replace("current_setting('app.admin_bypass_rls'::text, true) = 'on'::text", "true"),
+            expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                missing_bypass_flag, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
+
+    def test_rls_validator_preserves_boolean_grouping(self) -> None:
+        tenant = (
+            "tenant_id = NULLIF(current_setting('app.current_tenant'::text, true), ''::text) "
+            "AND tenant_id IS NOT NULL"
+        )
+        admin = (
+            "current_user = 'synapse_admin'::name "
+            "AND current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
+        )
+        valid_expression = f"({tenant}) OR ({admin})"
+        valid = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression, valid_expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                valid, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
+
+        # Same tokens and same number of AND/OR operators, but different
+        # parentheses change the policy's boolean meaning. A whitespace/
+        # parenthesis-stripping comparison would incorrectly accept this.
+        regrouped_expression = (
+            f"{tenant.split(' AND ')[0]} AND "
+            f"(tenant_id IS NOT NULL OR current_user = 'synapse_admin'::name) AND "
+            "current_setting('app.admin_bypass_rls'::text, true) = 'on'::text"
+        )
+        regrouped = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            regrouped_expression, regrouped_expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._rls_policy_row_matches(
+                regrouped, "tenant_isolation_policy", admin_role="synapse_admin"
+            )
+        )
 
 @pytest.mark.skipif(
     not LIVE,
@@ -93,8 +256,10 @@ class TestProductionDimension(unittest.TestCase):
                     )
                     row = cur.fetchone()
             self.assertIsNotNone(row, "HNSW index was not created")
+            # pg_indexes deparses a halfvec column index without repeating
+            # the column typmod; the column type is verified by store startup.
             self.assertIn("halfvec_cosine_ops", row[0])
-            self.assertIn("halfvec(3072)", row[0])
+            self.assertIn("(embedding", row[0])
 
             # The hybrid SQL path uses the same expression/operator, not just
             # the direct vector_search implementation.
