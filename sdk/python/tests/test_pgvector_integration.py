@@ -602,6 +602,36 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         # Empty-string context -> zero rows (never "everything").
         self.assertEqual(self._raw_rows(""), [])
 
+    def test_runtime_store_signed_context_round_trip_with_real_dict_cursor(self):
+        """Production CRUD paths use RealDictCursor; signing must read row values, not keys."""
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        try:
+            store._set_tenant_context(cur, self.TENANT_A)
+            cur.execute(
+                "SELECT current_setting('app.current_tenant') AS tenant, "
+                "current_setting('app.tenant_context_signature') AS signature, "
+                "pg_current_xact_id_if_assigned()::text AS transaction_id, "
+                "public.synapse_tenant_context_valid(%s) AS accepted",
+                (self.TENANT_A,),
+            )
+            row = cur.fetchone()
+            self.assertEqual(row["tenant"], self.TENANT_A)
+            self.assertTrue(row["transaction_id"])
+            self.assertRegex(row["signature"], r"^[0-9a-f]{64}$")
+            self.assertTrue(row["accepted"])
+            cur.execute(
+                "SELECT id FROM memories WHERE tenant_id = %s ORDER BY id",
+                (self.TENANT_A,),
+            )
+            visible_ids = [item["id"] for item in cur.fetchall()]
+            self.assertEqual(visible_ids, ["rt_a1", "rt_a2"])
+        finally:
+            cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
     def test_runtime_store_signed_context_round_trip(self):
         """The production setter must create an assertion accepted by the DB verifier."""
         store = self._runtime_store()
