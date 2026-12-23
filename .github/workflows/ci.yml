@@ -256,7 +256,7 @@ jobs:
         run: |
           pg_dump --version
           pg_restore --version
-          python scripts/backup_restore_drill.py --postgres
+          python scripts/backup_restore_drill.py --postgres --allow-source-clone
 
       - name: Production topology /readiness smoke (migrate-then-run, DML-only runtime role)
         env:
