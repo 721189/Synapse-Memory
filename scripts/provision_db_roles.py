@@ -275,7 +275,7 @@ def ownership_statements(runtime_role, admin_role, current_owner, table_owners=N
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
     statements = []
-    if current_owner == runtime_role:
+    if current_owner == runtime_role and current_owner != admin_role:
         statements.append((
             "transfer memories ownership to the migration role",
             "ALTER TABLE public.memories OWNER TO " + quote_ident(admin_role),
