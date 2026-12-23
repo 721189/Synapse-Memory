@@ -139,7 +139,6 @@ jobs:
 
   python-pgvector-integration-tests:
     name: Python PGVector Integration Tests
-    # PostgreSQL 16 client tools are available in the Ubuntu 24.04 archive.
     runs-on: ubuntu-24.04
     services:
       postgres:
