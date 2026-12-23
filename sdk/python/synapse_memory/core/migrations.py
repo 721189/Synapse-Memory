@@ -610,45 +610,109 @@ def _m12_tombstone_tenant_key_binding_sqlite(cur: Any) -> None:
         )
         if cur.rowcount != 1:
             raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+    cur.execute(
+        "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
+    )
+    if cur.fetchone() is not None:
+        raise RuntimeError(
+            "receipt chain head has no tenant-bound receipt from which to recover its stable key binding"
+        )
 
 
 def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
     """v12: Persist the tombstone-key tenant binding in the receipt-chain head."""
     _add_column_if_missing(cur, "erasure_receipt_heads", "tenant_ref", "VARCHAR(68)")
-    cur.execute(
-        "SELECT tenant_id, payload_json FROM erasure_receipts "
-        "ORDER BY tenant_id, created_at DESC"
-    )
-    bindings: dict[str, str] = {}
-    while True:
-        rows = cur.fetchmany(1000)
-        if not rows:
-            break
-        for row in rows:
-            tenant_id, raw_payload = row[0], row[1]
-            try:
-                payload = json.loads(raw_payload)
-            except (TypeError, ValueError) as exc:
-                raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
-            tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
-            if (
-                not isinstance(tenant_ref, str)
-                or len(tenant_ref) != 68
-                or not tenant_ref.startswith("tr1:")
-                or any(character not in "0123456789abcdef" for character in tenant_ref[4:])
-            ):
-                raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
-            previous = bindings.setdefault(tenant_id, tenant_ref)
-            if previous != tenant_ref:
-                raise RuntimeError("receipt history contains multiple tenant-key bindings")
-    for tenant_id, tenant_ref in bindings.items():
+
+    # Both tables use FORCE ROW LEVEL SECURITY. This migration must inspect
+    # receipt history across all tenants; an unset app.current_tenant would
+    # otherwise make a non-superuser migration role see zero rows. Temporarily
+    # remove FORCE (not ENABLE) while holding ACCESS EXCLUSIVE locks, and only
+    # when the migration role owns both tables. The migration is transactional:
+    # any failure rolls back these DDL changes as well as the backfill.
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not migration_role:
+        raise RuntimeError("cannot resolve migration role for receipt tenant-key backfill")
+
+    tables = ("erasure_receipts", "erasure_receipt_heads")
+    for table in tables:
         cur.execute(
-            "UPDATE erasure_receipt_heads SET tenant_ref = %s "
-            "WHERE tenant_id = %s AND tenant_ref IS NULL",
-            (tenant_ref, tenant_id),
+            "SELECT c.relrowsecurity, c.relforcerowsecurity, pg_get_userbyid(c.relowner) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relname = %s",
+            (table,),
         )
-        if cur.rowcount != 1:
-            raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+        table_row = cur.fetchone()
+        if (
+            table_row is None
+            or not bool(table_row[0])
+            or not bool(table_row[1])
+            or table_row[2] != migration_role
+        ):
+            raise RuntimeError(
+                f"v12 receipt tenant-key backfill requires {migration_role!r} "
+                f"to own public.{table} with ENABLE and FORCE ROW LEVEL SECURITY"
+            )
+
+    try:
+        for table in tables:
+            cur.execute(f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY")
+
+        cur.execute(
+            "SELECT tenant_id, payload_json FROM erasure_receipts "
+            "ORDER BY tenant_id, created_at DESC"
+        )
+        bindings: dict[str, str] = {}
+        while True:
+            rows = cur.fetchmany(1000)
+            if not rows:
+                break
+            for row in rows:
+                tenant_id, raw_payload = row[0], row[1]
+                try:
+                    payload = json.loads(raw_payload)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "cannot backfill receipt tenant-key binding from invalid payload"
+                    ) from exc
+                tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+                if (
+                    not isinstance(tenant_ref, str)
+                    or len(tenant_ref) != 68
+                    or not tenant_ref.startswith("tr1:")
+                    or any(character not in "0123456789abcdef" for character in tenant_ref[4:])
+                ):
+                    raise RuntimeError(
+                        "cannot backfill receipt tenant-key binding from a legacy/unbound receipt"
+                    )
+                previous = bindings.setdefault(tenant_id, tenant_ref)
+                if previous != tenant_ref:
+                    raise RuntimeError("receipt history contains multiple tenant-key bindings")
+
+        for tenant_id, tenant_ref in bindings.items():
+            cur.execute(
+                "UPDATE erasure_receipt_heads SET tenant_ref = %s "
+                "WHERE tenant_id = %s AND tenant_ref IS NULL",
+                (tenant_ref, tenant_id),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError(
+                    "receipt chain head is missing during tenant-key binding migration"
+                )
+
+        cur.execute(
+            "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
+        )
+        if cur.fetchone() is not None:
+            raise RuntimeError(
+                "receipt chain head has no tenant-bound receipt from which to recover its stable key binding"
+            )
+    finally:
+        # Restore forced RLS before the surrounding migration transaction can
+        # commit. On failure, run_migrations rolls back the entire transaction.
+        for table in tables:
+            cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
 
 
 MIGRATIONS: List[Migration] = [
