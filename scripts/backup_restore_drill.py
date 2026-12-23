@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -206,10 +206,58 @@ def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
-def postgres_drill(database_url):
-    """Full pg_dump -> pg_restore drill when client tools + a DSN are present.
+def _postgres_drill_dsns(database_url, target_db, workdir):
+    """Parse a PostgreSQL URI, preserve options, and keep passwords out of argv."""
+    parsed = urlsplit(database_url)
+    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+        raise ValueError("PostgreSQL drill requires a postgresql:// or postgres:// DATABASE_URL")
+    if parsed.fragment:
+        raise ValueError("DATABASE_URL must not contain a URI fragment")
+    source_db = unquote(parsed.path.lstrip("/"))
+    if not source_db:
+        raise ValueError("DATABASE_URL must include a database name")
+    if source_db == target_db:
+        raise ValueError("DATABASE_URL points at the drill target; refusing to overwrite the source")
 
-    Returns True if it ran, False if it was skipped (reported, not a silent pass).
+    safe_netloc = parsed.netloc
+    pg_env = os.environ.copy()
+    if parsed.password is not None:
+        if "@" not in parsed.netloc:
+            raise ValueError("DATABASE_URL password requires a username")
+        userinfo, hostport = parsed.netloc.rsplit("@", 1)
+        username = userinfo.split(":", 1)[0]
+        safe_netloc = username + "@" + hostport
+
+        def escape_pgpass(value):
+            return str(value).replace("\\\\", "\\\\\\\\").replace(":", "\\:")
+
+        passfile = os.path.join(workdir, "pgpass")
+        with open(passfile, "w", encoding="utf-8", newline="\\n") as handle:
+            # Restrict the file to this drill process; wildcard fields support
+            # libpq multi-host URIs without putting the secret in process argv.
+            handle.write("*:*:*:*:" + escape_pgpass(unquote(parsed.password)) + "\\n")
+        os.chmod(passfile, 0o600)
+        pg_env["PGPASSFILE"] = passfile
+
+    safe_source_dsn = urlunsplit((
+        parsed.scheme, safe_netloc, parsed.path, parsed.query, "",
+    ))
+    target_dsn = urlunsplit((
+        parsed.scheme, safe_netloc, "/" + quote(target_db, safe=""),
+        parsed.query, "",
+    ))
+    if parsed.password is not None and parsed.password in safe_source_dsn:
+        raise AssertionError("password unexpectedly remains in source DSN")
+    return safe_source_dsn, target_dsn, pg_env
+
+
+def postgres_drill(database_url):
+    """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
+
+    The source is never modified. A random target database is created, verified,
+    and removed in a finally block. Passwords from URI userinfo are moved to a
+    temporary mode-0600 pgpass file; sanitized DSNs preserve TLS and other URI
+    query options and are the only DSNs passed through process arguments.
     """
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
@@ -219,48 +267,58 @@ def postgres_drill(database_url):
               "Install postgresql-client or run the CI pgvector job.")
         return False
 
-    target_db = "synapse_drill_restore"
-    source_db = urlsplit(database_url).path.rsplit("/", 1)[-1]
-    if source_db == target_db:
-        raise AssertionError(
-            "DATABASE_URL points at the reserved restore target; refusing to drop the source database."
-        )
-    head, _sep, _tail = database_url.rpartition("/")
-    target_dsn = head + "/" + target_db
+    target_db = "synapse_drill_restore_" + uuid.uuid4().hex[:12]
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
-    dump = os.path.join(tmp, "synapse.dump")
+    source_dsn = target_dsn = None
+    pg_env = os.environ.copy()
+    target_created = False
+    original_pgpass = os.environ.get("PGPASSFILE")
     try:
+        source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
+            database_url, target_db, tmp
+        )
+        if pg_env.get("PGPASSFILE") != original_pgpass and "PGPASSFILE" in pg_env:
+            os.environ["PGPASSFILE"] = pg_env["PGPASSFILE"]
+
         source_count_result = subprocess.run(
             [
-                "psql", "-d", database_url, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "psql", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
             text=True,
             check=True,
+            env=pg_env,
         )
         source_rows = int(source_count_result.stdout.strip())
         print("[postgres] source memories=" + str(source_rows))
-        print("[postgres] pg_dump -> " + dump)
-        subprocess.run(["pg_dump", "-Fc", "-d", database_url, "-f", dump], check=True)  # nosec
+        dump = os.path.join(tmp, "synapse-source.dump")
+        subprocess.run(
+            ["pg_dump", "-w", "-Fc", "-d", source_dsn, "-f", dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
 
-        print("[postgres] recreating isolated target database " + target_db)
-        drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+        print("[postgres] creating disposable target database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
+        drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = True
 
         print("[postgres] restoring source snapshot into isolated target")
-        subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
+        subprocess.run(["pg_restore", "-w", "-d", target_dsn, dump], check=True, env=pg_env)  # nosec B603, B607
         restored_count_result = subprocess.run(
             [
-                "psql", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "psql", "-w", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
             text=True,
             check=True,
+            env=pg_env,
         )
         restored_rows_from_psql = int(restored_count_result.stdout.strip())
         assert restored_rows_from_psql == source_rows, (
@@ -276,8 +334,8 @@ def postgres_drill(database_url):
                 "install the PostgreSQL test dependencies instead of treating the drill as passed."
             ) from exc
 
-        # Exercise the real erasure service only inside the disposable restore
-        # database. The source database is never modified by this drill.
+        # psycopg2 and PGVectorMemoryStore read PGPASSFILE from the current
+        # process environment; the original environment is restored in finally.
         probe = psycopg2.connect(target_dsn)
         try:
             with probe.cursor() as cur:
@@ -327,25 +385,37 @@ def postgres_drill(database_url):
         assert erased["status"] == "COMPLETED", "PostgreSQL synthetic subject erasure did not complete"
         assert pg_store.count_memories(tenant_id=tenant_id) == 0, "PostgreSQL erasure left memory rows"
 
-        # Back up the isolated database AFTER erasure, then destroy and restore
-        # that same isolated target. This proves the erased state survives recovery.
+        # Back up the isolated database AFTER erasure, then restore that same
+        # erased state to prove tombstone and receipt durability.
         recovery_dump = os.path.join(tmp, "synapse-erased-state.dump")
-        subprocess.run(["pg_dump", "-Fc", "-d", target_dsn, "-f", recovery_dump], check=True)  # nosec
+        subprocess.run(
+            ["pg_dump", "-w", "-Fc", "-d", target_dsn, "-f", recovery_dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
         assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
-        # PGVectorMemoryStore keeps an idle connection pool. Terminate those
-        # disposable-target sessions before DROP DATABASE so the drill is
-        # deterministic on PostgreSQL versions that reject active connections.
+
         terminate_sql = (
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
             "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
         )
         subprocess.run(
-            ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
-            check=True,
-        )  # nosec
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql], check=True)  # nosec
-        subprocess.run(["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql], check=True)  # nosec
-        subprocess.run(["pg_restore", "-d", target_dsn, recovery_dump], check=True)  # nosec
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = False
+        subprocess.run(
+            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
+        target_created = True
+        subprocess.run(
+            ["pg_restore", "-w", "-d", target_dsn, recovery_dump],
+            check=True, env=pg_env,
+        )  # nosec B603, B607
 
         restored_store = PGVectorMemoryStore(
             connection_string=target_dsn,
@@ -412,6 +482,28 @@ def postgres_drill(database_url):
         )
         return True
     finally:
+        # Remove only the random database created by this invocation. A crashed
+        # host can still leave it behind; its unique name is printed for cleanup.
+        if target_created and source_dsn:
+            terminate_sql = (
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+            )
+            try:
+                subprocess.run(
+                    ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+                    check=True, env=pg_env, capture_output=True,
+                )
+                subprocess.run(
+                    ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+                    check=True, env=pg_env, capture_output=True,
+                )
+            except Exception as cleanup_error:
+                print("[postgres] WARNING: disposable target cleanup failed: " + str(cleanup_error))
+        if original_pgpass is None:
+            os.environ.pop("PGPASSFILE", None)
+        else:
+            os.environ["PGPASSFILE"] = original_pgpass
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -420,14 +512,14 @@ def main(argv=None):
     parser.add_argument("--postgres", action="store_true",
                         help="also run the PostgreSQL drill (needs pg_dump/pg_restore/psql)")
     parser.add_argument("--allow-source-clone", action="store_true",
-                        help="required: explicitly allow cloning the entire DATABASE_URL database into synapse_drill_restore")
+                        help="required: explicitly allow cloning the entire DATABASE_URL database into a random disposable target that is removed after verification")
     parser.add_argument("--keep", action="store_true",
                         help="keep the SQLite drill working directory for inspection")
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""),
                         help="Postgres DSN (defaults to $DATABASE_URL)")
     args = parser.parse_args(argv)
     if args.postgres and not args.allow_source_clone:
-        parser.error("--postgres clones the entire source database into synapse_drill_restore; use a sanitized test database and pass --allow-source-clone explicitly")
+        parser.error("--postgres clones the entire source database into a random disposable target; use a sanitized test database and pass --allow-source-clone explicitly")
 
     ran = 0
     print("== SynapseMemory backup/restore drill ==")
