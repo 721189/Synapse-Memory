@@ -71,6 +71,9 @@ def test_client_refuses_redirects_without_forwarding_api_credentials():
             self.kwargs = kwargs
             return RedirectResponse()
 
+        def close(self):
+            pass
+
     client = SynapseClient(
         base_url="https://synapse.example.com",
         api_key="secret-test-key",
