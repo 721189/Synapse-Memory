@@ -102,9 +102,10 @@ def _epoch_timestamp(value: Any) -> float:
 class RunTraceStore:
     """SQLite/PostgreSQL trace store layered over an initialized Synapse store."""
 
-    def __init__(self, backend: Any):
+    def __init__(self, backend: Any, *, require_subject_attribution: bool = False):
         self.backend = backend
         self.is_postgres = callable(getattr(backend, "_set_tenant_context", None))
+        self.require_subject_attribution = bool(require_subject_attribution)
 
     def _validate_tenant(self, tenant_id: str) -> str:
         if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
@@ -537,7 +538,10 @@ class RunTraceStore:
             # allow stale orphan IDs to be appended after a completed erasure.
             # The tenant trace-write lock is already held by _session(): erasure
             # cannot scrub/post-check and then have stale evidence land behind it.
-            if event_type == RunEventType.MEMORY_RETRIEVAL.value:
+            if (
+                self.require_subject_attribution
+                and event_type == RunEventType.MEMORY_RETRIEVAL.value
+            ):
                 metadata = json.loads(metadata_json)
                 evidence = metadata.get("memory_evidence", [])
                 if evidence:
