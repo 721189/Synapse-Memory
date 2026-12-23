@@ -542,7 +542,7 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
         LANGUAGE plpgsql
         SECURITY DEFINER
         SET search_path = pg_catalog, public
-        AS $
+        AS $receipt_head$
         BEGIN
             UPDATE public.erasure_receipt_heads
             SET last_receipt_hash = NEW.payload_sha256,
@@ -553,7 +553,7 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
             END IF;
             RETURN NEW;
         END;
-        $;
+        $receipt_head$;
         """
     )
     cur.execute(
