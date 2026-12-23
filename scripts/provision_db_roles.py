@@ -905,6 +905,15 @@ def _apply_migrations(dsn, runtime_role, admin_role):
         print("FAIL SYNAPSE_ENCRYPTION_KEY is required for schema provisioning.")
         return 2
 
+    configured_runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "").strip()
+    if configured_runtime_role and configured_runtime_role != runtime_role:
+        print(
+            "FAIL SYNAPSE_DB_RUNTIME_ROLE does not match the provisioned runtime role "
+            + runtime_role
+        )
+        return 2
+    os.environ["SYNAPSE_DB_RUNTIME_ROLE"] = runtime_role
+
     try:
         # Validate identity/privileges before connecting any schema initializer;
         # a misconfigured migration DSN must never silently run DDL as postgres.
