@@ -1893,14 +1893,17 @@ def revoke_api_key(
     allowed, reason = _authorize_api_key_target(principal, target)
     if not allowed:
         raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target.get("organization_id") or None,
-        requested_project=target.get("project_id") or None,
-        requested_tenant=target.get("tenant_id") or None,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    # Organization admins are bounded by _authorize_api_key_target to their
+    # own organization and may manage keys across its projects/workspaces.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target.get("organization_id") or None,
+            requested_project=target.get("project_id") or None,
+            requested_tenant=target.get("tenant_id") or None,
+        )
+        if not ok:
+            raise HTTPException(status_code=403, detail=reason)
     success = security_manager.revoke_api_key(
         payload.key_id, organization_id=target.get("organization_id")
     )
@@ -2022,14 +2025,17 @@ def rotate_api_key(
     allowed, reason = _authorize_api_key_target(principal, old)
     if not allowed:
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=old.get("organization_id") or None,
-        requested_project=old.get("project_id") or None,
-        requested_tenant=old.get("tenant_id") or None,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    # Organization admins are bounded by _authorize_api_key_target to their
+    # own organization and may manage keys across its projects/workspaces.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=old.get("organization_id") or None,
+            requested_project=old.get("project_id") or None,
+            requested_tenant=old.get("tenant_id") or None,
+        )
+        if not ok:
+            raise HTTPException(status_code=403, detail=reason)
     token, record = security_manager.generate_api_key(
         name=old.get("name", "rotated"),
         organization_id=old.get("organization_id", principal.organization_id),
