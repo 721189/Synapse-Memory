@@ -103,8 +103,11 @@ all subject-reference key versions (`SYNAPSE_SUBJECT_REF_KEYS` and
 (`SYNAPSE_ERASURE_SIGNING_KEY_ID` / `SYNAPSE_ERASURE_SIGNING_KEY`). Keep the
 receipt public key separately for offline verification. The
 `schema_migrations` ledger is inside the dump; this release candidate expects
-schema v10: `SELECT version FROM schema_migrations;`. Retain retired
-subject-reference key versions while records still depend on them.
+schema v11: `SELECT version FROM schema_migrations;`. Migration v11 advances
+the receipt-chain head using a database trigger after receipt insertion; the
+runtime role must not have direct UPDATE on `erasure_receipt_heads`. Re-run
+the role provisioner after migrations. Retain retired subject-reference key
+versions while records still depend on them.
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere).
 For PostgreSQL, use a sanitized, disposable source database only:
