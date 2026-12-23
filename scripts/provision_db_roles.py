@@ -844,7 +844,10 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     function_row = _fetchone(
                         cur,
                         "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                        "has_function_privilege(%s, p.oid, 'EXECUTE') "
+                        "has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                        "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+                        "acldefault('f', p.proowner))) acl "
+                        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
                         "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
                         (runtime_role, signature),
                     )
@@ -854,10 +857,12 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         or function_row[1] != admin_role
                         or "search_path=pg_catalog" not in str(function_config)
                         or not bool(function_row[3])
+                        or bool(function_row[4])
                     ):
                         failures.append(
                             signature + " must be SECURITY DEFINER, owned by migration role "
-                            + admin_role + ", fixed-search-path, and executable by runtime role"
+                            + admin_role
+                            + ", fixed-search-path, executable by runtime role, and not executable by PUBLIC"
                         )
             elif verify_only:
                 failures.append(
