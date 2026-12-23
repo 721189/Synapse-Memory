@@ -20,7 +20,7 @@ SYNAPSE_SUBJECT_TOMBSTONE_KEY=<base64-encoded-stable-32-byte-or-longer-secret>
 
 Generate the tombstone key independently using the same `secrets.token_bytes(32)` command. It must not be reused from the rotating subject-reference keyring. Back it up as a long-lived secret: losing or rotating it without a controlled tombstone migration would make existing erasure blocks undiscoverable. Do not rotate this key as part of ordinary subject-reference key rotation.
 
-Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable.
+Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable. The erasure service checks the tenant's stored memory references and trace evidence against the configured key versions before it can issue a `COMPLETED` receipt. If a stored reference uses a missing or malformed version, the operation fails closed and records a `PARTIAL` receipt with `subject_reference_key_version_missing`; restore the missing key version and retry. This check is intentionally conservative: an unknown version anywhere in that tenant's in-scope memory/trace data blocks completion because ownership cannot be proven.
 
 ## 2. Configure the Ed25519 receipt-signing key
 
@@ -58,7 +58,7 @@ Records ingested without `subject_id` remain unclassified and cannot be found by
 SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true
 ```
 
-Strict mode fails startup unless the subject-reference keyring, stable tombstone key, and Ed25519 receipt-signing key are configured. It rejects API ingestion without `subject_id`, unclassified calls made directly through `MemoryManager`, and unclassified inserts made directly through the SQLite/PostgreSQL store APIs. Generic deployments leave the setting unset/false and retain backward-compatible unclassified ingestion. This setting governs the Synapse API and manager boundary; applications with separate/custom storage writers must enforce the same attribution policy in those writers.
+Strict mode fails startup unless the subject-reference keyring, stable tombstone key, and Ed25519 receipt-signing key are configured. It rejects API ingestion without `subject_id`, bulk-ingestion items without their own `subject_id`, unclassified calls made directly through `MemoryManager`, and unclassified inserts made directly through the SQLite/PostgreSQL store APIs. Generic deployments leave the setting unset/false and retain backward-compatible unclassified ingestion. This setting governs the Synapse API and manager boundary; applications with separate/custom storage writers must enforce the same attribution policy in those writers.
 
 Subject-attributed writes fail closed when PostgreSQL is unavailable because an in-process fallback cache cannot verify the durable tombstone ledger.
 
