@@ -177,6 +177,49 @@ class PGVectorMemoryStore:
                 f"PostgreSQL/pgvector connection unviable ({e}); operating in fallback mode."
             )
 
+    @staticmethod
+    def _signed_tenant_policy_is_valid(cur: Any, table: str, policy_name: str) -> bool:
+        """Require one exact policy that delegates to the signed tenant verifier."""
+        cur.execute(
+            "SELECT policyname, cmd, permissive, roles, qual, with_check "
+            "FROM pg_policies WHERE schemaname = 'public' AND tablename = %s "
+            "ORDER BY policyname",
+            (table,),
+        )
+        rows = cur.fetchall()
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = dict(zip(
+                ("policyname", "cmd", "permissive", "roles", "qual", "with_check"),
+                row,
+            ))
+        roles_value = values.get("roles") or []
+        if isinstance(roles_value, str):
+            roles = [value.strip().strip('"').lower() for value in roles_value.strip("{}").split(",") if value]
+        else:
+            roles = [str(value).strip('"').lower() for value in roles_value]
+
+        def normalize(expression: Any) -> str:
+            value = str(expression or "").lower()
+            value = re.sub(r"::(?:text|character varying|varchar)\b", "", value)
+            value = re.sub(r"\(([a-z_][a-z0-9_]*)\)", r"\1", value)
+            value = value.replace("public.", "")
+            return re.sub(r"\s+", "", value)
+
+        expected = "synapse_tenant_context_valid(tenant_id)"
+        return bool(
+            values.get("policyname") == policy_name
+            and str(values.get("cmd", "")).upper() == "ALL"
+            and str(values.get("permissive", "")).upper() == "PERMISSIVE"
+            and roles == ["public"]
+            and normalize(values.get("qual")) == expected
+            and normalize(values.get("with_check")) == expected
+        )
+
     def _verify_schema_present(self) -> None:
         """Read-only guard for the ``apply_schema=False`` (runtime-role) topology.
 
@@ -203,8 +246,8 @@ class PGVectorMemoryStore:
                     )
 
                 # The runtime role must refuse an older or partially applied
-                # schema. Subject erasure depends on v12's immutable tenant-key
-                # binding column and v11's receipt-head trigger.
+                # schema. Tenant isolation additionally depends on v13's
+                # backend-bound signed tenant-context verifier.
                 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION
 
                 cur.execute("SELECT to_regclass('public.schema_migrations')")
@@ -317,13 +360,12 @@ class PGVectorMemoryStore:
                     raise RuntimeError(
                         "Security violation: public.memories must have ENABLE and FORCE ROW LEVEL SECURITY."
                     )
-                cur.execute(
-                    "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                    "AND tablename = 'memories' AND policyname = 'tenant_isolation_policy';"
-                )
-                if not cur.fetchone():
+                if not self._signed_tenant_policy_is_valid(
+                    cur, "memories", "tenant_isolation_policy"
+                ):
                     raise RuntimeError(
-                        "Security violation: tenant_isolation_policy is missing from public.memories."
+                        "Security violation: public.memories must have exactly one "
+                        "signed tenant-context RLS policy."
                     )
 
                 # Agent traces and erasure receipt tables are required schema surfaces.
@@ -372,14 +414,12 @@ class PGVectorMemoryStore:
                             f"Security violation: runtime connection user '{trace_current_user}' "
                             f"owns public.{trace_table}."
                         )
-                    cur.execute(
-                        "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                        "AND tablename = %s AND policyname = %s;",
-                        (trace_table, trace_policy),
-                    )
-                    if not cur.fetchone():
+                    if not self._signed_tenant_policy_is_valid(
+                        cur, trace_table, trace_policy
+                    ):
                         raise RuntimeError(
-                            f"Security violation: {trace_policy} is missing from public.{trace_table}."
+                            f"Security violation: public.{trace_table} must have exactly one "
+                            "signed tenant-context RLS policy."
                         )
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
@@ -414,6 +454,31 @@ class PGVectorMemoryStore:
                                 f"Security violation: runtime role must not hold {privilege} "
                                 f"on public.{receipt_table}."
                             )
+
+                # Verify the verifier itself: SECURITY DEFINER, owned by
+                # the configured migration role, fixed search_path, and no
+                # direct access to the private HMAC key from this runtime login.
+                self._tenant_context_hmac_key()
+                cur.execute(
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "has_schema_privilege(current_user, 'synapse_private', 'USAGE'), "
+                    "has_table_privilege(current_user, 'synapse_private.tenant_context_keys', 'SELECT') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+                    "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'"
+                )
+                verifier = cur.fetchone()
+                verifier_config = verifier[2] if verifier else None
+                if (
+                    not verifier or not bool(verifier[0])
+                    or verifier[1] != self.admin_role
+                    or "search_path=pg_catalog" not in str(verifier_config)
+                    or bool(verifier[3]) or bool(verifier[4])
+                ):
+                    raise RuntimeError(
+                        "Security violation: signed tenant verifier must be SECURITY DEFINER, "
+                        "owned by the migration role with a fixed search_path; runtime cannot read its key."
+                    )
 
                 cur.execute(
                     """
