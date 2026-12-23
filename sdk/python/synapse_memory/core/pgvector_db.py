@@ -1046,6 +1046,19 @@ class PGVectorMemoryStore:
             tenant_id = "default"
         if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
             raise ValueError("tenant_id must match [A-Za-z0-9_.-] and be 1-128 characters")
+        lineage_refs = []
+        for lineage_field in ("supersedes", "superseded_by"):
+            lineage_id = memory.get(lineage_field)
+            if lineage_id is None:
+                continue
+            if (
+                not isinstance(lineage_id, str)
+                or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", lineage_id) is None
+            ):
+                raise ValueError(f"{lineage_field} must be a safe memory identifier")
+            if lineage_id == memory.get("id"):
+                raise ValueError(f"{lineage_field} cannot reference the memory itself")
+            lineage_refs.append(lineage_id)
 
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
@@ -1071,6 +1084,10 @@ class PGVectorMemoryStore:
             raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
 
         if not self._connected or not HAS_PSYCOPG2:
+            for lineage_id in lineage_refs:
+                target = self._fallback_cache.get(lineage_id)
+                if target is None or target.get("tenant_id") != tenant_id:
+                    raise RuntimeError("memory_lineage_tenant_violation")
             if subject_ref is not None:
                 # A disconnected cache cannot authoritatively check the durable
                 # tombstone ledger. Never accept subject-attributed writes offline.
@@ -1088,6 +1105,16 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # RLS makes foreign-tenant targets invisible. A positive
+                # same-tenant existence check therefore fails closed for both
+                # missing and cross-tenant lineage identifiers.
+                for lineage_id in lineage_refs:
+                    cur.execute(
+                        "SELECT 1 FROM memories WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
+                        (lineage_id, tenant_id),
+                    )
+                    if cur.fetchone() is None:
+                        raise RuntimeError("memory_lineage_tenant_violation")
                 if tombstone_ref is not None:
                     # Share the tenant-wide subject inventory barrier with
                     # erasure. Subject erasure takes the exclusive transaction
@@ -1192,7 +1219,10 @@ class PGVectorMemoryStore:
                 conn.commit()
         except Exception as e:
             conn.rollback()
-            if isinstance(e, RuntimeError) and str(e) == "memory_id_conflict":
+            if (
+                isinstance(e, RuntimeError)
+                and str(e) in {"memory_id_conflict", "memory_lineage_tenant_violation"}
+            ):
                 raise
             if getattr(e, "pgcode", None) == "42501":
                 # A row-level security denial must not be swallowed by the
