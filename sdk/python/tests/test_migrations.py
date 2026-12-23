@@ -349,6 +349,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
             self.owners = owners or {
                 "erasure_receipts": "synapse_admin",
                 "erasure_receipt_heads": "synapse_admin",
+                "subject_erasure_tombstones": "synapse_admin",
             }
             self.commands = []
             self._one = None
@@ -404,6 +405,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
         no_force = [
             commands.index("ALTER TABLE public.erasure_receipts NO FORCE ROW LEVEL SECURITY"),
             commands.index("ALTER TABLE public.erasure_receipt_heads NO FORCE ROW LEVEL SECURITY"),
+            commands.index("ALTER TABLE public.subject_erasure_tombstones NO FORCE ROW LEVEL SECURITY"),
         ]
         receipt_scan = next(
             index for index, sql in enumerate(commands)
@@ -412,9 +414,15 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
         force = [
             commands.index("ALTER TABLE public.erasure_receipts FORCE ROW LEVEL SECURITY"),
             commands.index("ALTER TABLE public.erasure_receipt_heads FORCE ROW LEVEL SECURITY"),
+            commands.index("ALTER TABLE public.subject_erasure_tombstones FORCE ROW LEVEL SECURITY"),
         ]
         self.assertLess(max(no_force), receipt_scan)
         self.assertGreater(min(force), receipt_scan)
+        self.assertIn(
+            "ALTER TABLE public.erasure_receipt_heads ALTER COLUMN tenant_ref SET NOT NULL",
+            commands,
+        )
+        self.assertTrue(any(sql.startswith("DELETE FROM erasure_receipt_heads") for sql in commands))
         self.assertEqual(cur.updated_rows, 1)
 
     def test_v12_backfill_restores_force_rls_when_history_is_unbound(self):
@@ -427,6 +435,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
         commands = [sql for sql, _params in cur.commands]
         self.assertIn("ALTER TABLE public.erasure_receipts FORCE ROW LEVEL SECURITY", commands)
         self.assertIn("ALTER TABLE public.erasure_receipt_heads FORCE ROW LEVEL SECURITY", commands)
+        self.assertIn("ALTER TABLE public.subject_erasure_tombstones FORCE ROW LEVEL SECURITY", commands)
 
     def test_v12_refuses_to_relax_rls_for_tables_not_owned_by_migration_role(self):
         from synapse_memory.core.migrations import _m12_tombstone_tenant_key_binding_postgres
@@ -436,6 +445,7 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
             owners={
                 "erasure_receipts": "synapse_admin",
                 "erasure_receipt_heads": "postgres",
+                "subject_erasure_tombstones": "synapse_admin",
             },
         )
         with self.assertRaisesRegex(RuntimeError, "requires 'synapse_admin' to own public.erasure_receipt_heads"):
