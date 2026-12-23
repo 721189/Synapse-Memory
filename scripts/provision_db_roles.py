@@ -856,9 +856,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         or bool(function_row[4])
                     ):
                         failures.append(
-                            signature + " must be SECURITY DEFINER, owned by migration role, "
-                            "fixed-search-path, executable only by intended roles (not PUBLIC)"
-                            + admin_role + ", fixed-search-path, and executable by runtime role"
+                            signature + " must be SECURITY DEFINER, owned by migration role "
+                            + admin_role
+                            + ", fixed-search-path, executable by runtime role, and not executable by PUBLIC"
                         )
             elif verify_only:
                 failures.append(
