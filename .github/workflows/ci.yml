@@ -245,6 +245,13 @@ jobs:
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: pytest sdk/python/tests/test_pgvector_integration.py -v
 
+      - name: Verify PostgreSQL erasure backup and restore
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: python scripts/backup_restore_drill.py --postgres
+
       - name: Production topology /readiness smoke (migrate-then-run, DML-only runtime role)
         env:
           PYTHONPATH: sdk/python
