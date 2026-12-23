@@ -202,8 +202,8 @@ class TestMigrations(unittest.TestCase):
         try:
             conn.execute(
                 "INSERT INTO erasure_receipt_heads "
-                "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
-                ("tenant-trigger-test", None, "before"),
+                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
+                ("tenant-trigger-test", None, "before", "tr1:" + ("e" * 64)),
             )
             conn.execute(
                 "INSERT INTO erasure_receipts "
@@ -228,8 +228,7 @@ class TestMigrations(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_v12_refuses_chain_heads_without_receipt_binding_evidence(self):
-        import sqlite3
+    def test_v12_discards_only_empty_unbound_chain_heads(self):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
@@ -241,7 +240,7 @@ class TestMigrations(unittest.TestCase):
                 conn.execute(
                     "INSERT INTO erasure_receipt_heads "
                     "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
-                    ("tenant-v12-orphan-head", None, "before"),
+                    ("tenant-v12-empty-head", None, "before"),
                 )
                 conn.commit()
             finally:
@@ -249,7 +248,44 @@ class TestMigrations(unittest.TestCase):
         finally:
             migration_module.MIGRATIONS = original_registry
 
-        with self.assertRaisesRegex(RuntimeError, "no tenant-bound receipt"):
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            versions = {
+                row[0] for row in conn.execute(
+                    "SELECT version FROM schema_migrations"
+                ).fetchall()
+            }
+            self.assertIn(12, versions)
+            row = conn.execute(
+                "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_id = ?",
+                ("tenant-v12-empty-head",),
+            ).fetchone()
+            self.assertIsNone(row)
+        finally:
+            conn.close()
+
+    def test_v12_refuses_unbound_chain_head_with_receipt_hash(self):
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        migration_module.MIGRATIONS = original_registry[:-1]
+        try:
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+            conn = self._get_conn()
+            try:
+                conn.execute(
+                    "INSERT INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                    ("tenant-v12-unverifiable-head", "f" * 64, "before"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        finally:
+            migration_module.MIGRATIONS = original_registry
+
+        with self.assertRaisesRegex(RuntimeError, "history but no tenant-bound receipt"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
         conn = self._get_conn()
         try:
@@ -261,9 +297,34 @@ class TestMigrations(unittest.TestCase):
             self.assertNotIn(12, versions)
             row = conn.execute(
                 "SELECT tenant_id, last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = ?",
-                ("tenant-v12-orphan-head",),
+                ("tenant-v12-unverifiable-head",),
             ).fetchone()
-            self.assertEqual(row, ("tenant-v12-orphan-head", None))
+            self.assertEqual(row, ("tenant-v12-unverifiable-head", "f" * 64))
+        finally:
+            conn.close()
+
+    def test_v12_tenant_ref_binding_is_not_nullable_after_migration(self):
+        import sqlite3
+
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO erasure_receipt_heads "
+                    "(tenant_id, last_receipt_hash, updated_at) VALUES (?, ?, ?)",
+                    ("tenant-v12-null-binding", None, "now"),
+                )
+            conn.execute(
+                "INSERT INTO erasure_receipt_heads "
+                "(tenant_id, last_receipt_hash, updated_at, tenant_ref) VALUES (?, ?, ?, ?)",
+                ("tenant-v12-valid-binding", None, "now", "tr1:" + ("f" * 64)),
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE erasure_receipt_heads SET tenant_ref = NULL WHERE tenant_id = ?",
+                    ("tenant-v12-valid-binding",),
+                )
         finally:
             conn.close()
 
