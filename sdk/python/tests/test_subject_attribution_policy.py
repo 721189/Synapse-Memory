@@ -380,6 +380,46 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
 
 
 
+def test_single_subject_ingestion_persists_key_binding_before_write(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+
+    class FakeManager:
+        def verify_subject_key_binding(self, tenant_id):
+            events.append(("verify", tenant_id))
+
+        def ingest_with_deduplication(self, **kwargs):
+            events.append(("write", kwargs["tenant_id"], kwargs["subject_ref"]))
+            return "memory-key-binding", "CREATED", 1
+
+    monkeypatch.setattr(server, "manager", FakeManager())
+    monkeypatch.setattr(server, "erasure_service", object())
+    monkeypatch.setattr(server, "subject_ref_keyring", _keyring())
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-binding-test")
+    monkeypatch.setattr(server, "can_assign_memory_trust", lambda principal, trust: True)
+
+    payload = SimpleNamespace(
+        content="synthetic subject-attributed memory",
+        tenant_id=None,
+        subject_id="subject-binding-test",
+        trust_level="unverified",
+        category="interaction",
+        confidence=0.9,
+        source_type="user",
+        source_id=None,
+        observed_at=None,
+        valid_from=None,
+        valid_until=None,
+    )
+    response = server.ingest_memory(None, payload, SimpleNamespace(key_id="test-key"))
+
+    assert response["data"]["id"] == "memory-key-binding"
+    assert events[0] == ("verify", "tenant-binding-test")
+    assert events[1][0:2] == ("write", "tenant-binding-test")
+    assert events[1][2].startswith("v1:")
+
+
 def test_subject_write_key_binding_mismatch_is_fail_closed(monkeypatch):
     class FakeManager:
         def verify_subject_key_binding(self, tenant_id):
