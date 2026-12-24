@@ -348,7 +348,12 @@ async function callPythonBackend(
     const res = await fetch(url, { ...options, headers, signal: controller.signal });
     if (!res.ok) {
       // Upstream error bodies may contain prompts, identifiers, provider diagnostics,
-      // or secrets. Preserve only the status class and an authored safe message.
+      // or secrets. Discard the body without buffering or forwarding it.
+      try {
+        await res.body?.cancel();
+      } catch {
+        // The response is already unusable; the safe status mapping still applies.
+      }
       return {
         error: true,
         status: res.status,
