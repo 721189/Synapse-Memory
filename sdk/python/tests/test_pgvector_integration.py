@@ -200,6 +200,50 @@ class TestPGVectorIntegration(unittest.TestCase):
                     (created_key_id,),
                 )
                 self.assertFalse(cur.fetchone()[0])
+
+                # Every granular operational scope must be recognized by the
+                # PostgreSQL v15 allowlist, but only under a signed system
+                # context. A tenant-signed request cannot mint the same set.
+                granular_scopes = [
+                    "auth:keys:list",
+                    "auth:keys:create",
+                    "auth:keys:revoke",
+                    "auth:keys:rotate",
+                    "security:audit:read",
+                    "security:audit:export",
+                    "security:audit:prune",
+                ]
+                privileged_key_id = f"v15-granular-{uuid.uuid4().hex}"
+                privileged_values = (
+                    privileged_key_id,
+                    hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                    "v15-granular-scope-test",
+                    "org_root",
+                    "proj_root",
+                    "*",
+                    json.dumps(granular_scopes),
+                    "platform_admin",
+                    None,
+                    time.time(),
+                    None,
+                )
+
+                # Re-sign for the wildcard system partition. This proves the
+                # DB allowlist accepts the complete scope vocabulary and the
+                # wildcard tenant binding only with explicit system context.
+                _set_signed_auth_context(cur, "*")
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    privileged_values,
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (privileged_key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
             conn.commit()
         except Exception:
             conn.rollback()
