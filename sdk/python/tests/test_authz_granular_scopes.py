@@ -1622,5 +1622,61 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
 
 
+
+    def test_agent_run_value_error_does_not_echo_internal_exception_details(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["agent-runs:write"],
+        )
+        secret_detail = "postgres://private-host/internal-schema"
+        with patch(
+            "synapse_memory.api.fastapi_server.run_trace_store.create_run",
+            side_effect=ValueError(secret_detail),
+        ):
+            response = self.client.post(
+                "/api/agent-runs",
+                json={"run_id": "run-redaction-regression"},
+                headers=self.headers(token, "tenant_issue118_a"),
+            )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(
+            response.json()["error"], "The request could not be processed."
+        )
+        self.assertNotIn(secret_detail, response.text)
+        self.assertIn("request_id", response.json())
+
+    def test_api_key_creation_denial_does_not_echo_authorization_reason(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:create"],
+        )
+        private_reason = "denied for org_private_customer_482"
+
+        with patch(
+            "synapse_memory.api.fastapi_server.can_create_api_key",
+            return_value=(False, private_reason),
+        ):
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "redaction-test",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers=self.headers(token, "tenant_issue118_a"),
+            )
+
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(
+            response.json()["error"],
+            "Insufficient authority for this API-key operation.",
+        )
+        self.assertNotIn(private_reason, response.text)
+        self.assertNotIn("org_private_customer_482", response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
