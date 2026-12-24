@@ -1203,6 +1203,37 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             )
             key_ids = [record_a.key_id, record_b.key_id]
 
+            # Granular scopes must be accepted by the PostgreSQL SECURITY
+            # DEFINER create-key function as well as Python's scope allowlist.
+            granular_scopes = [
+                "auth:keys:list",
+                "auth:keys:create",
+                "auth:keys:revoke",
+                "auth:keys:rotate",
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ]
+            granular_token, granular_record = admin_auth.generate_api_key(
+                name="runtime-auth-granular-scopes",
+                organization_id=org_a,
+                project_id="auth_project_a",
+                tenant_id=self.TENANT_A,
+                scopes=granular_scopes,
+                role="organization_admin",
+            )
+            key_ids.append(granular_record.key_id)
+            for required_scope in granular_scopes:
+                with self.subTest(granular_scope=required_scope):
+                    valid, authenticated, reason = runtime_auth.validate_api_key(
+                        granular_token,
+                        required_scope=required_scope,
+                        requested_tenant_id=self.TENANT_A,
+                        route=route + "/granular",
+                    )
+                    self.assertTrue(valid, reason)
+                    self.assertEqual(authenticated.key_id, granular_record.key_id)
+
             # Unsigned SECURITY DEFINER functions are not generic table proxies.
             raw = psycopg2.connect(self.app_url)
             try:
