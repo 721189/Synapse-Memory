@@ -406,6 +406,30 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(audit.call_args.args[1], "tenant_issue118_b")
         self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
 
+    def test_cached_wildcard_key_without_tenant_is_denied_without_global_audit(self):
+        token, record = self.mint(
+            tenant="*",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        security_manager._cache_key(record.key_hash, time.time(), record)
+        with patch.object(
+            security_manager, "_log_audit", return_value="audit_test"
+        ) as audit:
+            valid, returned, reason = security_manager.validate_api_key(
+                token,
+                required_scope="auth:keys:create",
+                requested_tenant_id=None,
+                route="/api/auth/keys/create",
+                action="POST",
+            )
+        self.assertFalse(valid)
+        self.assertIs(returned, record)
+        self.assertIn("Tenant authorization boundary violation", reason)
+        audit.assert_called_once()
+        self.assertIsNone(audit.call_args.args[1])
+        self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
+
     def test_wildcard_org_admin_without_tenant_cannot_write_global_audit_partition(self):
         caller_token, _ = self.mint(
             tenant="*",
