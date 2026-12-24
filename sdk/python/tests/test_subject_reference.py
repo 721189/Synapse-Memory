@@ -83,6 +83,16 @@ def test_tombstone_key_must_be_independent_of_subject_reference_keys():
         )
 
 
+def test_tombstone_key_must_be_independent_of_subject_reference_keys():
+    shared_key = b"shared-subject-and-tombstone-key-32"
+    with pytest.raises(ValueError, match="must be independent"):
+        SubjectReferenceKeyring(
+            {"v1": shared_key},
+            "v1",
+            tombstone_key=shared_key,
+        )
+
+
 def test_environment_keyring_requires_stable_tombstone_key():
     secret = base64.b64encode(b"k" * 32).decode("ascii")
     with pytest.raises(SubjectReferenceConfigurationError, match="TOMBSTONE_KEY"):
