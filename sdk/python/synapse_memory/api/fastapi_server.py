@@ -2118,7 +2118,9 @@ def rotate_api_key(
             tenant_id=old.get("tenant_id"),
         )
         raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
-    rotation_ttl_days = 365.0
+    # Preserve the target key's expiry semantics: an unbounded key stays
+    # unbounded, while an expiring key keeps its original absolute deadline.
+    rotation_ttl_days: Optional[float] = None
     original_expiry = old.get("expires_at")
     if original_expiry is not None:
         try:
@@ -2169,6 +2171,7 @@ def rotate_api_key(
         scopes=old.get("scopes", ["memories:read", "memories:write"]),
         role=old.get("role", "developer"),
         ttl_days=rotation_ttl_days,
+        owner_id=old.get("owner_id") or principal.key_id,
     )
     try:
         revoked = security_manager.revoke_api_key(
