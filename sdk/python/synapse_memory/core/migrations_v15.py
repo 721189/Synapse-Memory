@@ -1,5 +1,6 @@
 """PostgreSQL v15 migration: persist granular authorization scopes in the DB API."""
 
+import os
 from typing import Any
 
 
@@ -21,7 +22,7 @@ def m15_granular_auth_scopes_postgres(cur: Any) -> None:
     if not isinstance(migration_role, str) or not migration_role:
         raise RuntimeError("cannot resolve migration role for granular auth-scope migration")
 
-    runtime_role = "synapse_app"
+    runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
     if cur.fetchone() is None:
         raise RuntimeError(
