@@ -1355,9 +1355,9 @@ class SecurityManager:
             if not tenant_selection_allowed(record, requested_tenant_id):
                 if record.tenant_id == "*":
                     # A wildcard-bound principal has no tenant authority.
-                    # Attribute its denial to its organization, never the
-                    # deployment-wide "*" partition or the requested target.
-                    audit_tenant = record.organization_id or None
+                    # Do not mislabel an organization ID as a tenant or use
+                    # the deployment-wide "*" audit partition.
+                    audit_tenant = None
                 elif requested_tenant_id and requested_tenant_id != "*":
                     audit_tenant = requested_tenant_id
                 else:
@@ -1441,7 +1441,9 @@ class SecurityManager:
             # no longer widens the boundary.
             if not tenant_selection_allowed(record, requested_tenant_id):
                 if record.tenant_id == "*":
-                    audit_tenant = record.organization_id or None
+                    # A wildcard-bound principal has no tenant authority;
+                    # never store an organization ID in the tenant_id field.
+                    audit_tenant = None
                 elif requested_tenant_id and requested_tenant_id != "*":
                     audit_tenant = requested_tenant_id
                 else:
