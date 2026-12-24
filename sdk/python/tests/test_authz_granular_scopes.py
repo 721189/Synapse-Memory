@@ -250,6 +250,33 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403, response.text)
 
+    def test_platform_admin_can_mint_wildcard_tenant_key(self):
+        caller_token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "platform-global-tenant-key",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118",
+                "tenant_id": "*",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "*"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["tenant_id"], "*")
+        security_manager.revoke_api_key(
+            response.json()["data"]["key_id"],
+            organization_id="org_issue118",
+        )
+
     def test_environment_master_supports_only_explicit_granular_privileges(self):
         token = "test-env-master-token"
         scopes = [
