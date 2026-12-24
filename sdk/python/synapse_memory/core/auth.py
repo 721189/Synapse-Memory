@@ -19,6 +19,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("SynapseSecurity")
 
+
+def _safe_error_type(error: BaseException) -> str:
+    """Return only an exception class label; messages may contain secrets or data."""
+    name = type(error).__name__
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) else "Exception"
+
+
 try:
     import psycopg2
     from psycopg2 import pool
@@ -461,10 +468,11 @@ class SecurityManager:
                     self._pool = None
                     if self.fail_closed:
                         raise RuntimeError(
-                            f"Central PostgreSQL authentication datastore unavailable: {e}"
-                        ) from e
+                            "Central PostgreSQL authentication datastore unavailable."
+                        ) from None
                     logger.warning(
-                        f"Could not connect SecurityManager to PostgreSQL ({e}); falling back to SQLite {db_path}."
+                        "Could not connect SecurityManager to PostgreSQL; falling back to SQLite (error_type=%s).",
+                        _safe_error_type(e),
                     )
             else:
                 self._is_postgres = False
@@ -659,8 +667,13 @@ class SecurityManager:
             except Exception:
                 pass
             if self.fail_closed:
-                raise RuntimeError(f"Failed to initialize centralized authentication tables: {e}") from e
-            logger.warning(f"Error initializing auth tables: {e}")
+                raise RuntimeError(
+                    "Failed to initialize centralized authentication tables."
+                ) from None
+            logger.warning(
+                "Error initializing auth tables (error_type=%s).",
+                _safe_error_type(e),
+            )
         finally:
             self._return_connection(conn)
 
@@ -931,8 +944,11 @@ class SecurityManager:
             logger.info("Auth schema validation passed: v15 auth/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
-                raise RuntimeError(f"Auth schema validation failed: {e}") from e
-            logger.warning(f"Auth schema validation warning (non-fail-closed): {e}")
+                raise RuntimeError("Auth schema validation failed.") from None
+            logger.warning(
+                "Auth schema validation warning (non-fail-closed, error_type=%s).",
+                _safe_error_type(e),
+            )
         finally:
             self._return_connection(conn)
 
@@ -990,8 +1006,11 @@ class SecurityManager:
             )
         except Exception as e:
             if self.fail_closed:
-                raise RuntimeError(f"Auth store verification failed: {e}") from e
-            logger.warning(f"Auth store verification warning (non-fail-closed): {e}")
+                raise RuntimeError("Auth store verification failed.") from None
+            logger.warning(
+                "Auth store verification warning (non-fail-closed, error_type=%s).",
+                _safe_error_type(e),
+            )
         finally:
             self._return_connection(conn)
 
@@ -1223,7 +1242,10 @@ class SecurityManager:
                     conn.commit()
                     logger.info("Bootstrapped root API key from SYNAPSE_API_KEY.")
         except Exception as e:
-            logger.warning(f"Failed to bootstrap root key: {e}")
+            logger.warning(
+                "Failed to bootstrap root key (error_type=%s).",
+                _safe_error_type(e),
+            )
         finally:
             self._return_connection(conn)
 
@@ -1259,9 +1281,15 @@ class SecurityManager:
                 self._return_connection(conn)
         except Exception as e:
             if self._is_postgres and self.fail_closed:
-                logger.error("Env-master revocation check failed closed: %s", e)
+                logger.error(
+                    "Env-master revocation check failed closed (error_type=%s).",
+                    _safe_error_type(e),
+                )
                 return "DENIED_AUTH_LOOKUP_UNAVAILABLE"
-            logger.warning(f"Env-master revocation check failed (legacy fail-open): {e}")
+            logger.warning(
+                "Env-master revocation check failed (legacy fail-open, error_type=%s).",
+                _safe_error_type(e),
+            )
             return None
 
     def validate_api_key(
@@ -1824,8 +1852,8 @@ class SecurityManager:
         except Exception as e:
             self._audit_buffer = batch + self._audit_buffer
             logger.warning(
-                "Failed to flush auth audit batch (%d rows): %s",
-                len(batch), e,
+                "Failed to flush auth audit batch (%d rows, error_type=%s).",
+                len(batch), _safe_error_type(e),
             )
         finally:
             if conn is not None:
@@ -1835,7 +1863,10 @@ class SecurityManager:
                     # The commit outcome is already known; a pool-release
                     # problem must not cause a successfully committed batch to
                     # be reinserted and duplicated.
-                    logger.warning("Failed to return auth audit connection: %s", e)
+                    logger.warning(
+                        "Failed to return auth audit connection (error_type=%s).",
+                        _safe_error_type(e),
+                    )
         return committed
 
     def log_audit_action(
@@ -1897,7 +1928,10 @@ class SecurityManager:
                     row[0] == record_id for row in self._audit_buffer
                 )
         except Exception as e:
-            logger.warning("Failed to record audit action %s: %s", action, e)
+            logger.warning(
+                "Failed to record audit action %s (error_type=%s).",
+                action, _safe_error_type(e),
+            )
             return False
 
     def get_audit_logs(
