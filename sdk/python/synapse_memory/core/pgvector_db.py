@@ -444,6 +444,7 @@ class PGVectorMemoryStore:
                     ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
                     ("erasure_receipts", "erasure_receipts_tenant_policy"),
                     ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+                    ("subject_ref_key_bindings", "subject_ref_key_bindings_tenant_policy"),
                 ):
                     cur.execute("SELECT to_regclass(%s)", (f"public.{trace_table}",))
                     trace_table_row = cur.fetchone()
@@ -498,6 +499,8 @@ class PGVectorMemoryStore:
                     ("erasure_receipts", ("SELECT", "INSERT"),
                      ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
                     ("subject_erasure_tombstones", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                    ("subject_ref_key_bindings", ("SELECT", "INSERT"),
                      ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
                 ):
                     for privilege in required_privileges:
