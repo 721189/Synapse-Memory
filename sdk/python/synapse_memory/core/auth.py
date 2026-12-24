@@ -1850,6 +1850,9 @@ class SecurityManager:
         self, limit: int = 100, tenant_id: Optional[str] = None, *,
         system_scope: bool = False,
     ) -> List[Dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("audit log limit must be a positive integer")
+        limit = min(limit, 50000)
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1909,6 +1912,9 @@ class SecurityManager:
         years-old tenant. Callers stream/export in pages keyed on the rows'
         `timestamp` values.
         """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("audit export limit must be a positive integer")
+        limit = min(limit, 50000)
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1930,7 +1936,7 @@ class SecurityManager:
             sql = self._format_sql(
                 f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?"
             )
-            params.append(min(limit, 50000))
+            params.append(limit)
             cur.execute(sql, tuple(params))
             return [
                 dict(row) if not isinstance(row, (tuple, list)) else {
