@@ -708,9 +708,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(events["AUDIT_READ"]["tenant_id"], tenant)
         self.assertEqual(events["AUDIT_EXPORT"]["tenant_id"], tenant)
-        self.assertTrue(
-            all(row.get("outcome") == "AUDIT_READ:SUCCESS:auth_audit_logs"
-                for row in [events["AUDIT_READ"]])
+        self.assertEqual(
+            events["AUDIT_READ"]["outcome"],
+            "AUDIT_READ:SUCCESS:auth_audit_logs",
         )
         self.assertEqual(
             events["AUDIT_EXPORT"]["outcome"],
@@ -718,6 +718,44 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertIsNone(events["AUDIT_READ"].get("metadata_json"))
         self.assertIsNone(events["AUDIT_EXPORT"].get("metadata_json"))
+
+    def test_system_audit_access_events_are_persisted_in_global_partition(self):
+        token, principal = self.mint(
+            org="org_system",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "*")
+        read = self.client.get("/api/auth/audit", headers=headers)
+        self.assertEqual(read.status_code, 200, read.text)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        self.assertEqual(export.status_code, 200, export.text)
+
+        persisted = security_manager.get_audit_logs(
+            limit=200,
+            tenant_id=None,
+            system_scope=True,
+        )
+        events = {
+            row["action"]: row
+            for row in persisted
+            if row.get("key_id") == principal.key_id
+            and row.get("action") in {"AUDIT_READ", "AUDIT_EXPORT"}
+        }
+        self.assertEqual(set(events), {"AUDIT_READ", "AUDIT_EXPORT"})
+        for action, route in (
+            ("AUDIT_READ", "/api/auth/audit"),
+            ("AUDIT_EXPORT", "/api/auth/audit/export"),
+        ):
+            self.assertEqual(events[action]["tenant_id"], "*")
+            self.assertEqual(events[action]["route"], route)
+            self.assertEqual(
+                events[action]["outcome"],
+                f"{action}:SUCCESS:auth_audit_logs",
+            )
+            self.assertIsNone(events[action].get("metadata_json"))
 
     def test_audit_reads_and_exports_fail_closed_when_access_event_cannot_commit(self):
         token, _ = self.mint(
