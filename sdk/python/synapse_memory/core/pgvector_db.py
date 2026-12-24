@@ -458,7 +458,13 @@ class PGVectorMemoryStore:
                 # The runtime role must not start against a schema where raw SQL
                 # can remove subject-attributed memories or strip their attribution.
                 cur.execute(
-                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig "
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "ARRAY(SELECT a.attname FROM unnest(t.tgattr) AS attrs(attnum) "
+                    "JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+                    "ORDER BY a.attname), "
+                    "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+                    "acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
                     "FROM pg_trigger t "
                     "JOIN pg_class c ON c.oid = t.tgrelid "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -476,6 +482,8 @@ class PGVectorMemoryStore:
                     or not bool(subject_guard[2])
                     or subject_guard[3] != self.admin_role
                     or "search_path=pg_catalog" not in str(guard_config)
+                    or set(subject_guard[5] or ()) != {"subject_ref", "tombstone_ref"}
+                    or bool(subject_guard[6])
                 ):
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
