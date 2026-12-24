@@ -1678,5 +1678,26 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertNotIn("org_private_customer_482", response.text)
 
 
+
+    def test_success_envelope_uses_validated_request_id_not_raw_header(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:list"],
+        )
+        untrusted_marker = "request-id-secret-marker"
+        headers = self.headers(token, "tenant_issue118_a")
+        headers["X-Request-ID"] = f"invalid {untrusted_marker}"
+
+        response = self.client.get("/api/auth/keys", headers=headers)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        returned_id = response.json()["request_id"]
+        self.assertEqual(returned_id, response.headers["X-Request-ID"])
+        self.assertTrue(returned_id.startswith("req_"))
+        self.assertEqual(len(returned_id), 16)
+        self.assertNotIn(untrusted_marker, response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
