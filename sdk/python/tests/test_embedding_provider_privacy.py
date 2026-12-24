@@ -50,7 +50,7 @@ def test_semantic_model_load_failure_does_not_expose_exception_text(monkeypatch,
     assert "/private/path" not in caplog.text
 
 
-def test_gemini_api_key_is_sent_in_header_not_url(monkeypatch):
+def test_gemini_api_key_is_sent_in_header_not_url:
     from unittest.mock import patch
 
     from synapse_memory.core.embedding_provider import GeminiEmbeddingProvider
