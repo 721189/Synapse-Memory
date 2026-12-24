@@ -887,7 +887,7 @@ def _record_api_key_lifecycle_event(
     audit_tenant = tenant_id
     if audit_tenant is None:
         requested_tenant = request.headers.get("X-Tenant-ID")
-        if requested_tenant:
+        if requested_tenant and requested_tenant != "*":
             audit_tenant = requested_tenant
         elif principal.tenant_id == "*" and not is_platform_admin(principal):
             # A wildcard-bound non-platform principal has no safe tenant
