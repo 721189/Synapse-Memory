@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from synapse_memory.core.observability import instrument_operation
+from synapse_memory.core.observability import instrument_operation, log_event
 
 
 def test_failure_telemetry_omits_exception_message_and_preserves_exception(caplog):
@@ -79,3 +79,67 @@ def test_exception_summary_logs_only_authored_message_and_exception_type(caplog)
     assert record.exc_info is None
     assert secret not in caplog.text
     assert "private-prompt" not in caplog.text
+
+
+def test_structured_events_drop_unapproved_identifiers_and_free_text(caplog):
+    secret = "PRIVATE_PROMPT_AND_TENANT_MARKER"
+    with caplog.at_level(logging.INFO, logger="SynapseObservability"):
+        log_event(
+            "memory_deduplication",
+            "REJECTED_RECORDED",
+            {
+                "tenant_id": secret,
+                "target_id": secret,
+                "reason": f"private content: {secret}",
+                "prompt": secret,
+                "old_confidence": 0.25,
+                "new_confidence": 0.75,
+                "unexpected_nested": {"content": secret},
+            },
+        )
+        log_event(
+            f"event-{secret}",
+            "FAILURE",
+            {"error_type": "RuntimeError", "duration_ms": 12.5},
+        )
+
+    records = [
+        record for record in caplog.records
+        if record.name == "SynapseObservability"
+    ]
+    assert len(records) == 2
+    first = json.loads(records[0].getMessage())
+    assert first["event"] == "memory_deduplication"
+    assert first["status"] == "REJECTED_RECORDED"
+    assert first["details"] == {
+        "old_confidence": 0.25,
+        "new_confidence": 0.75,
+    }
+    second = json.loads(records[1].getMessage())
+    assert second["event"] == "unknown"
+    assert second["status"] == "FAILURE"
+    assert second["details"] == {
+        "error_type": "RuntimeError",
+        "duration_ms": 12.5,
+    }
+    assert secret not in caplog.text
+
+
+def test_structured_events_reject_non_finite_numeric_details(caplog):
+    with caplog.at_level(logging.INFO, logger="SynapseObservability"):
+        log_event(
+            "memory_deduplication",
+            "MERGED_PRESERVED",
+            {
+                "old_confidence": float("nan"),
+                "new_confidence": float("inf"),
+                "duration_ms": 1e300,
+            },
+        )
+
+    record = next(
+        record for record in caplog.records
+        if record.name == "SynapseObservability"
+    )
+    payload = json.loads(record.getMessage())
+    assert payload["details"] == {}
