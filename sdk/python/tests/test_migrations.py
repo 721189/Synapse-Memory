@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS
 from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
+from synapse_memory.core.migrations_v15 import m15_granular_auth_scopes_postgres
 
 
 class _RecordingMigrationCursor:
@@ -90,6 +91,38 @@ class TestMigrations(unittest.TestCase):
             "RAISE EXCEPTION 'audit retention cutoff must be finite'",
             generated_sql,
         )
+        self.assertIn("OR p_tenant_id = '*'", generated_sql)
+        self.assertIn(
+            "p_created_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "p_expires_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+
+    def test_v15_preserves_wildcard_and_finite_key_issuance_guards(self):
+        cursor = _RecordingMigrationCursor()
+        function_metadata = (
+            True,
+            "synapse_admin",
+            ["search_path=pg_catalog"],
+            True,
+            False,
+        )
+        cursor.rows = [
+            ("synapse_admin", "synapse_admin"),
+            ("synapse_app",),
+            function_metadata,
+            function_metadata,
+        ]
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_ADMIN_ROLE": "synapse_admin",
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+        }):
+            m15_granular_auth_scopes_postgres(cursor)
+
+        generated_sql = "\\n".join(cursor.statements)
         self.assertIn("OR p_tenant_id = '*'", generated_sql)
         self.assertIn(
             "p_created_at::text IN ('NaN', 'Infinity', '-Infinity')",
