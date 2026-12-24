@@ -262,31 +262,8 @@ interface CommercialLicense {
   slaTier: 'Enterprise 99.99%';
 }
 
-let telemetryLogs: Array<{
-  timestamp: string;
-  query: string;
-  provider: string;
-  retrievedCount: number;
-  latencyMs: number;
-  tokenSavings: number;
-}> = [
-  {
-    timestamp: new Date(Date.now() - 3600000).toISOString(),
-    query: "How should I structure the vector indexing in Node?",
-    provider: "Claude 3.5 Sonnet",
-    retrievedCount: 3,
-    latencyMs: 42,
-    tokenSavings: 3400
-  },
-  {
-    timestamp: new Date(Date.now() - 7200000).toISOString(),
-    query: "Remember my styling preference for the dashboard",
-    provider: "ChatGPT o3",
-    retrievedCount: 2,
-    latencyMs: 35,
-    tokenSavings: 2850
-  }
-];
+// Raw prompts and process-global per-request telemetry are not retained here.
+
 
 // Unified Python FastAPI Backend Integration Helper
 class EngineUnavailableError extends Error {
@@ -507,12 +484,13 @@ app.get(["/api/memories", "/api/memories/list"], async (req, res) => {
 
   res.json({
     memories: syncedMemories,
-    telemetry: telemetryLogs,
     stats: {
       totalMemories: syncedMemories.length,
       quarantinedCount: 0,
-      avgRetrievalLatencyMs: 34,
-      totalTokenSavings: telemetryLogs.reduce((acc, l) => acc + l.tokenSavings, 14250),
+      // These metrics are unavailable until they can be measured and stored
+      // with the authenticated tenant context; do not substitute global values.
+      avgRetrievalLatencyMs: null,
+      totalTokenSavings: null,
       storageBackend
     }
   });
@@ -808,17 +786,6 @@ User Query: ${prompt}`;
 
   const latencyMs = Date.now() - startTime;
   const tokenSavings = Math.max(0, Math.round((fusedContextStr?.length || 0) / 4));
-
-  const telemetryEntry = {
-    timestamp: new Date().toISOString(),
-    query: prompt,
-    provider: provider || 'Gemini 3.8 Flash',
-    retrievedCount: retrievedMemories.length,
-    latencyMs,
-    tokenSavings
-  };
-  telemetryLogs.unshift(telemetryEntry);
-  if (telemetryLogs.length > 50) telemetryLogs.pop();
 
   res.json({
     success: true,
