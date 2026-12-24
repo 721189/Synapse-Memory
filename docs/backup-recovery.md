@@ -44,6 +44,13 @@ createdb -U synapse_admin synapse_restored
 pg_restore -U synapse_admin -d synapse_restored synapse_YYYY-MM-DD.dump
 export DATABASE_URL=postgresql://synapse_admin:***@host:5432/synapse_restored
 export SYNAPSE_ENCRYPTION_KEY='<restored key>'
+export SYNAPSE_TENANT_CONTEXT_HMAC_KEY='<restored 64-hex key>'
+export SYNAPSE_SUBJECT_REF_KEYS='<restored JSON/base64 key map>'
+export SYNAPSE_SUBJECT_REF_CURRENT_VERSION='<restored current version>'
+export SYNAPSE_SUBJECT_TOMBSTONE_KEY='<restored base64 key>'
+export SYNAPSE_ERASURE_SIGNING_KEY='<restored base64 Ed25519 seed>'
+export SYNAPSE_ERASURE_SIGNING_KEY_ID='<restored signing key ID>'
+# Restore the exact historical key material before serving erasure requests.
 # Engine boots, runs pending migrations, /readiness returns READY,
 # and a spot-check read decrypts correctly.
 ```
