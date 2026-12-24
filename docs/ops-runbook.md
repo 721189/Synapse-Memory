@@ -116,9 +116,12 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v17: `SELECT version FROM schema_migrations;`).
+Back up the Postgres data, the schema ledger (inside the dump), and every
+required encryption, tenant-context HMAC, subject-reference, tombstone, and
+receipt-signing key described in `docs/backup-recovery.md`. Keep key material
+in a separate secret-management system, never alongside the database dump.
+After restore, verify `SELECT version FROM schema_migrations;` reports v17
+and complete the clean-environment restore drill before resuming traffic.
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
 `python scripts/backup_restore_drill.py --postgres` (+ client tools).
