@@ -275,7 +275,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
             patch.object(security_manager, "get_audit_logs", return_value=[]) as get_logs,
             patch.object(security_manager, "export_audit_logs", return_value=[]) as export_logs,
             patch.object(security_manager, "prune_audit_logs", return_value=0) as prune_logs,
-            patch.object(security_manager, "log_audit_action", return_value=True),
+            patch.object(
+                security_manager, "log_audit_action", return_value=True
+            ) as audit_events,
         ):
             read = self.client.get("/api/auth/audit", headers=headers)
             export = self.client.get("/api/auth/audit/export", headers=headers)
@@ -288,6 +290,22 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(read.status_code, 200, read.text)
         self.assertEqual(export.status_code, 200, export.text)
         self.assertEqual(prune.status_code, 200, prune.text)
+        read_event = next(
+            call for call in audit_events.call_args_list
+            if call.kwargs.get("action") == "AUDIT_READ"
+        )
+        export_event = next(
+            call for call in audit_events.call_args_list
+            if call.kwargs.get("action") == "AUDIT_EXPORT"
+        )
+        for event, route in (
+            (read_event, "/api/auth/audit"),
+            (export_event, "/api/auth/audit/export"),
+        ):
+            self.assertEqual(event.kwargs["tenant_id"], "*")
+            self.assertEqual(event.kwargs["resource"], "auth_audit_logs")
+            self.assertEqual(event.kwargs["route"], route)
+            self.assertTrue(event.kwargs["force_flush"])
         get_logs.assert_called_once_with(
             limit=50, tenant_id=None, system_scope=True
         )
@@ -616,6 +634,178 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     older_than_seconds=invalid_seconds,
                     tenant_id="tenant_issue118_a",
                 )
+
+    def test_audit_reads_and_exports_are_durably_attributed(self):
+        token, principal = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        with (
+            patch.object(
+                security_manager, "get_audit_logs", return_value=[{"id": "read-row"}]
+            ),
+            patch.object(
+                security_manager, "export_audit_logs", return_value=[{"id": "export-row"}]
+            ),
+            patch.object(
+                security_manager, "log_audit_action", return_value=True
+            ) as audit,
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(export.status_code, 200, export.text)
+        self.assertEqual(
+            [call.kwargs["action"] for call in audit.call_args_list],
+            ["AUDIT_READ", "AUDIT_EXPORT"],
+        )
+        for call, route in zip(
+            audit.call_args_list,
+            ["/api/auth/audit", "/api/auth/audit/export"],
+        ):
+            self.assertEqual(call.kwargs["actor_key_id"], principal.key_id)
+            self.assertEqual(call.kwargs["tenant_id"], "tenant_issue118_a")
+            self.assertEqual(call.kwargs["resource"], "auth_audit_logs")
+            self.assertEqual(call.kwargs["status"], "SUCCESS")
+            self.assertEqual(call.kwargs["route"], route)
+            self.assertTrue(call.kwargs["force_flush"])
+            self.assertNotIn("metadata", call.kwargs)
+
+    def test_audit_read_and_export_events_are_persisted_before_response(self):
+        tenant = f"tenant_audit_durability_{uuid.uuid4().hex}"
+        token, principal = self.mint(
+            tenant=tenant,
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        # The endpoints and audit writer use the configured database; do not
+        # mock either side of the durability boundary in this regression.
+        headers = self.headers(token, tenant)
+        read = self.client.get("/api/auth/audit", headers=headers)
+        self.assertEqual(read.status_code, 200, read.text)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        self.assertEqual(export.status_code, 200, export.text)
+
+        # The read event must not appear in the snapshot it describes. It must
+        # be committed before the subsequent export snapshot, while the export
+        # event itself must remain outside that export's own snapshot.
+        read_snapshot = read.json()["data"]["audit_logs"]
+        export_snapshot = export.json()["data"]["audit_logs"]
+        self.assertFalse(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_READ"
+                for row in read_snapshot
+            )
+        )
+        self.assertTrue(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_READ"
+                for row in export_snapshot
+            )
+        )
+        self.assertFalse(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_EXPORT"
+                for row in export_snapshot
+            )
+        )
+
+        persisted = security_manager.get_audit_logs(
+            limit=100,
+            tenant_id=tenant,
+            system_scope=False,
+        )
+        events = {
+            row["action"]: row
+            for row in persisted
+            if row.get("key_id") == principal.key_id
+            and row.get("action") in {"AUDIT_READ", "AUDIT_EXPORT"}
+        }
+        self.assertEqual(set(events), {"AUDIT_READ", "AUDIT_EXPORT"})
+        self.assertEqual(events["AUDIT_READ"]["route"], "/api/auth/audit")
+        self.assertEqual(
+            events["AUDIT_EXPORT"]["route"], "/api/auth/audit/export"
+        )
+        self.assertEqual(events["AUDIT_READ"]["tenant_id"], tenant)
+        self.assertEqual(events["AUDIT_EXPORT"]["tenant_id"], tenant)
+        self.assertEqual(
+            events["AUDIT_READ"]["outcome"],
+            "AUDIT_READ:SUCCESS:auth_audit_logs",
+        )
+        self.assertEqual(
+            events["AUDIT_EXPORT"]["outcome"],
+            "AUDIT_EXPORT:SUCCESS:auth_audit_logs",
+        )
+        self.assertIsNone(events["AUDIT_READ"].get("metadata_json"))
+        self.assertIsNone(events["AUDIT_EXPORT"].get("metadata_json"))
+
+    def test_system_audit_access_events_are_persisted_in_global_partition(self):
+        token, principal = self.mint(
+            org="org_system",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "*")
+        read = self.client.get("/api/auth/audit", headers=headers)
+        self.assertEqual(read.status_code, 200, read.text)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        self.assertEqual(export.status_code, 200, export.text)
+
+        persisted = security_manager.get_audit_logs(
+            limit=200,
+            tenant_id=None,
+            system_scope=True,
+        )
+        events = {
+            row["action"]: row
+            for row in persisted
+            if row.get("key_id") == principal.key_id
+            and row.get("action") in {"AUDIT_READ", "AUDIT_EXPORT"}
+        }
+        self.assertEqual(set(events), {"AUDIT_READ", "AUDIT_EXPORT"})
+        for action, route in (
+            ("AUDIT_READ", "/api/auth/audit"),
+            ("AUDIT_EXPORT", "/api/auth/audit/export"),
+        ):
+            self.assertEqual(events[action]["tenant_id"], "*")
+            self.assertEqual(events[action]["route"], route)
+            self.assertEqual(
+                events[action]["outcome"],
+                f"{action}:SUCCESS:auth_audit_logs",
+            )
+            self.assertIsNone(events[action].get("metadata_json"))
+
+    def test_audit_reads_and_exports_fail_closed_when_access_event_cannot_commit(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        with (
+            patch.object(security_manager, "get_audit_logs", return_value=[]),
+            patch.object(security_manager, "export_audit_logs", return_value=[]),
+            patch.object(security_manager, "log_audit_action", return_value=False) as audit,
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+
+        self.assertEqual(read.status_code, 503, read.text)
+        self.assertEqual(export.status_code, 503, export.text)
+        self.assertEqual(audit.call_count, 2)
+        self.assertTrue(
+            all(call.kwargs["force_flush"] for call in audit.call_args_list)
+        )
 
     def test_audit_read_and_export_reject_non_positive_limits(self):
         token, _ = self.mint(
