@@ -157,7 +157,10 @@ Response `data`: `{tenant_id, ingested, results: [{id, status, token_cost}]}`.
 Scope: `memories:delete`. Ownership enforced — a principal cannot delete
 another tenant's node. Optional `tenant_id` query param.
 Response `data`: `{status: "DELETED", id}`. Idempotent: success envelope even
-when the row did not exist.
+when the row did not exist. A subject-attributed row is not eligible for this
+generic hard-delete path; it returns HTTP 409 and must be removed through
+`POST /api/memories/erase-subject` so trace evidence and erasure evidence are
+handled together.
 
 ### POST /api/memories/{memory_id}/retract
 Scope: `memories:delete`. Body: `{"reason":"source_corrected"}`, where the
