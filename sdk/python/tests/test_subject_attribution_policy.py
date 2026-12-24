@@ -574,3 +574,22 @@ def test_legacy_gdpr_clear_endpoint_returns_conflict_for_subject_attributed_rows
     assert raised.value.status_code == 409
     assert "subject-attributed records" in raised.value.detail
     assert "internal guard detail" not in raised.value.detail
+
+
+def test_capacity_pruning_preserves_subject_attributed_rows_for_erasure():
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    class FakeStore:
+        def get_all_memories(self, tenant_id=None, include_superseded=False):
+            return [{
+                "id": "subject-memory",
+                "tenant_id": "tenant-test",
+                "subject_ref": "v1:" + "a" * 64,
+            }]
+
+        def delete_memory(self, memory_id, tenant_id=None):
+            raise AssertionError("capacity pruning must not hard-delete attributed rows")
+
+    manager = MemoryManager(store=FakeStore(), embedder=None)
+    manager.pruner.run_pruning = lambda memories: ["subject-memory"]
+    assert manager.auto_prune_store(tenant_id="tenant-test") == 0
