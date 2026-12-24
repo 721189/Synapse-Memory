@@ -206,6 +206,29 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertTrue(any("IN SCHEMA public" not in sql for sql in default_acl_changes))
         self.assertTrue(any("IN SCHEMA public" in sql for sql in default_acl_changes))
 
+    def test_schema_migrations_is_explicitly_read_only_for_runtime(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=False, current_owner=None,
+            auth_tables=(), trace_tables=(), append_only_tables=(),
+            read_only_tables=("schema_migrations",),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT ON TABLE public.schema_migrations TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER '
+            'ON TABLE public.schema_migrations FROM "synapse_app"',
+            statements,
+        )
+
     def test_receipt_tables_get_append_only_and_chain_head_grants(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
@@ -464,6 +487,24 @@ class TestVerificationLogic(unittest.TestCase):
         joined = " | ".join(failures)
         self.assertIn("missing required INSERT on public.agent_runs", joined)
         self.assertIn("must NOT hold TRUNCATE on public.agent_run_events", joined)
+
+    def test_evaluate_privileges_rejects_writes_to_read_only_schema_ledger(self):
+        read_only_privs = {
+            "schema_migrations": {
+                "SELECT": True, "INSERT": True, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            }
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN,
+            read_only_table_privs=read_only_privs,
+        )
+        self.assertIn(
+            "must NOT hold INSERT on public.schema_migrations",
+            " | ".join(failures),
+        )
 
     def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
         receipt_privs = {
