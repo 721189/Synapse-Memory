@@ -13,12 +13,17 @@ def m17_subject_attribution_delete_guard_sqlite(cur: Any) -> None:
     return
 
 
-def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
+def m17_subject_attribution_delete_guard_postgres(
+    cur: Any, expected_admin_role: str | None = None
+) -> None:
     """Require a transaction-bound HMAC capability before attributed-row deletion."""
     cur.execute("SELECT session_user, current_user")
     identity = cur.fetchone()
     session_role, migration_role = identity if identity else (None, None)
-    expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin").strip()
+    expected_admin = (
+        expected_admin_role
+        or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    ).strip()
     if (
         not isinstance(expected_admin, str)
         or not _IDENT_RE.fullmatch(expected_admin)
