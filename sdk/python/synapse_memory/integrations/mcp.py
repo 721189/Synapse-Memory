@@ -75,15 +75,24 @@ class SynapseAPI:
             self.headers["X-Synapse-API-Key"] = api_key
 
     def request(self, method: str, path: str, *, params=None, json=None):
-        response = self.session.request(
-            method,
-            f"{self.base_url}{path}",
-            params=params,
-            json=json,
-            headers=self.headers,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
+        try:
+            response = self.session.request(
+                method,
+                f"{self.base_url}{path}",
+                params=params,
+                json=json,
+                headers=self.headers,
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            # Transport exceptions can embed full URLs and request diagnostics.
+            # MCP hosts may surface tool exception text directly to the caller.
+            raise RuntimeError("Synapse API transport failed") from None
+        except Exception:
+            # Keep unexpected adapter failures from serializing implementation
+            # details or request state into an MCP tool error.
+            raise RuntimeError("Synapse API request failed") from None
         if 300 <= response.status_code < 400:
             raise RuntimeError(
                 "Synapse API redirect refused for an authenticated request; "
