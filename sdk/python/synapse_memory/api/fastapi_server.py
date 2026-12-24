@@ -2000,6 +2000,36 @@ def revoke_api_key(
     )
 
 
+def _record_audit_access_event(
+    request: Request,
+    principal: APIKeyRecord,
+    *,
+    action: str,
+    system_scope: bool,
+) -> None:
+    """Durably attribute audit-log reads/exports before returning their contents.
+
+    The event is written after the snapshot is read, so it is intentionally not
+    part of the response that it describes. If the event cannot be committed,
+    fail closed rather than disclose audit evidence without accountability.
+    """
+    recorded = security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id="*" if system_scope else principal.tenant_id,
+        action=action,
+        resource="auth_audit_logs",
+        status="SUCCESS",
+        route=request.url.path,
+        client_ip=request.client.host if request.client else None,
+        force_flush=True,
+    )
+    if not recorded:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit access could not be recorded; the requested evidence was not served.",
+        )
+
+
 @app.get("/api/auth/audit", tags=["Enterprise Security"])
 def get_audit_trail(
     request: Request,
@@ -2020,6 +2050,9 @@ def get_audit_trail(
         limit=min(limit, 200),
         tenant_id=scoped_tenant,
         system_scope=system_scope,
+    )
+    _record_audit_access_event(
+        request, principal, action="AUDIT_READ", system_scope=system_scope
     )
     return envelope({"audit_logs": logs}, request)
 
@@ -2050,6 +2083,9 @@ def export_audit_trail(
         since=since,
         limit=min(limit, 20000),
         system_scope=system_scope,
+    )
+    _record_audit_access_event(
+        request, principal, action="AUDIT_EXPORT", system_scope=system_scope
     )
     return envelope({"audit_logs": logs, "exported": len(logs)}, request)
 
