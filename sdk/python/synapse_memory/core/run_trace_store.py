@@ -452,8 +452,8 @@ class RunTraceStore:
                 record = _as_dict(cur, row)
                 try:
                     metadata = json.loads(record.get("metadata_json") or "{}")
-                except (TypeError, ValueError) as exc:
-                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from exc
+                except (TypeError, ValueError):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from None
                 if not isinstance(metadata, dict) or not isinstance(metadata.get("memory_evidence", []), list):
                     raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
                 for item in metadata.get("memory_evidence", []):
