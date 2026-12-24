@@ -255,6 +255,23 @@ jobs:
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: pytest sdk/python/tests/test_pgvector_integration.py -v
 
+      - name: Verify audit access durability on PostgreSQL runtime role
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          SYNAPSE_STORAGE_BACKEND: pgvector
+          SYNAPSE_APPLY_DB_SCHEMA: "false"
+          SYNAPSE_ALLOW_DB_FALLBACK: "false"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+          SYNAPSE_EMBEDDING_PROVIDER: deterministic
+          SYNAPSE_EMBEDDING_DIMENSION: "384"
+          SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING: "true"
+          NODE_ENV: production
+        run: >-
+          pytest sdk/python/tests/test_authz_granular_scopes.py
+          -k "audit_read_and_export_events_are_persisted_before_response or
+          system_audit_access_events_are_persisted_in_global_partition" -v
+
       - name: Production topology /readiness smoke (migrate-then-run, DML-only runtime role)
         env:
           PYTHONPATH: sdk/python
