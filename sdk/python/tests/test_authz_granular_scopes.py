@@ -296,6 +296,37 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403, response.text)
 
+    def test_audit_prune_rejects_non_finite_and_negative_retention(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:prune"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        for invalid_days in ("NaN", "Infinity", "-Infinity", "-1"):
+            with patch.object(
+                security_manager, "prune_audit_logs", return_value=0
+            ) as prune:
+                response = self.client.post(
+                    "/api/auth/audit/prune",
+                    json={"older_than_days": invalid_days},
+                    headers=headers,
+                )
+                self.assertEqual(
+                    response.status_code,
+                    400,
+                    f"{invalid_days}: {response.text}",
+                )
+                prune.assert_not_called()
+
+        for invalid_seconds in (float("nan"), float("inf"), float("-inf"), -1.0):
+            with self.assertRaises(ValueError):
+                security_manager.prune_audit_logs(
+                    older_than_seconds=invalid_seconds,
+                    tenant_id="tenant_issue118_a",
+                )
+
     def test_key_lifecycle_routes_emit_audit_events_without_secrets(self):
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
