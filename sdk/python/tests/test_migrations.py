@@ -147,7 +147,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 14)
+            self.assertEqual(version, 15)
         finally:
             conn.close()
 
@@ -336,7 +336,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 14)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 15)
 
 
 
