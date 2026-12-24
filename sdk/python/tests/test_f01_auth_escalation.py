@@ -260,7 +260,7 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         wildcard = self._record("*")
         with self.assertRaises(HTTPException) as caught:
             resolve_tenant(wildcard, None)
-        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(caught.exception.status_code, 403)
 
 
 if __name__ == "__main__":
