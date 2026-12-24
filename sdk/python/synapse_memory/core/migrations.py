@@ -1087,7 +1087,12 @@ def _validate_applied_migration_names(cur: Any) -> None:
         version = int(row[0] if isinstance(row, (tuple, list)) else row["version"])
         name = row[1] if isinstance(row, (tuple, list)) else row["name"]
         expected_name = expected.get(version)
-        if expected_name is not None and name != expected_name:
+        if expected_name is None:
+            raise RuntimeError(
+                f"Schema migration history contains unknown version v{version} "
+                f"({name!r}); this runtime is older than the database schema."
+            )
+        if name != expected_name:
             raise RuntimeError(
                 f"Schema migration history conflict at v{version}: "
                 f"ledger records {name!r}, expected {expected_name!r}. "
