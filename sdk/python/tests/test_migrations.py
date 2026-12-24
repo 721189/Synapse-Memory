@@ -415,7 +415,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 15)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
 
 
 
