@@ -690,6 +690,33 @@ class TestGranularAuthzScopes(unittest.TestCase):
         export = self.client.get("/api/auth/audit/export", headers=headers)
         self.assertEqual(export.status_code, 200, export.text)
 
+        # The read event must not appear in the snapshot it describes. It must
+        # be committed before the subsequent export snapshot, while the export
+        # event itself must remain outside that export's own snapshot.
+        read_snapshot = read.json()["data"]["audit_logs"]
+        export_snapshot = export.json()["data"]["audit_logs"]
+        self.assertFalse(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_READ"
+                for row in read_snapshot
+            )
+        )
+        self.assertTrue(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_READ"
+                for row in export_snapshot
+            )
+        )
+        self.assertFalse(
+            any(
+                row.get("key_id") == principal.key_id
+                and row.get("action") == "AUDIT_EXPORT"
+                for row in export_snapshot
+            )
+        )
+
         persisted = security_manager.get_audit_logs(
             limit=100,
             tenant_id=tenant,
