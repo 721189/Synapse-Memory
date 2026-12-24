@@ -236,19 +236,27 @@ class TestGranularAuthzScopes(unittest.TestCase):
             role="organization_admin",
             scopes=["auth:keys:create"],
         )
-        response = self.client.post(
-            "/api/auth/keys/create",
-            json={
-                "name": "forbidden-global-tenant-key",
-                "organization_id": "org_issue118",
-                "project_id": "proj_issue118",
-                "tenant_id": "*",
-                "role": "developer",
-                "scopes": ["memories:read"],
-            },
-            headers=self.headers(caller_token, "tenant_issue118_a"),
-        )
+        with patch.object(
+            security_manager, "log_audit_action", return_value=True
+        ) as audit:
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "forbidden-global-tenant-key",
+                    "organization_id": "org_issue118",
+                    "project_id": "proj_issue118",
+                    "tenant_id": "*",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
         self.assertEqual(response.status_code, 403, response.text)
+        audit.assert_called_once()
+        self.assertEqual(
+            audit.call_args.kwargs["tenant_id"],
+            "tenant_issue118_a",
+        )
 
     def test_platform_admin_can_mint_wildcard_tenant_key(self):
         caller_token, _ = self.mint(
