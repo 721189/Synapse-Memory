@@ -243,8 +243,8 @@ inherit the caller's bindings); `scopes` (default
 but cannot be assigned. Wildcard tenant bindings (`tenant_id="*"`) may only
 be issued by platform administrators. Existing wildcard-bound non-platform
 keys are not grandfathered: all requests are denied, including requests that
-omit the tenant selector, and denial events are never attributed to the global
-`*` tenant partition. Operators must rotate or revoke those credentials
+omit the tenant selector; denials are attributed to the caller's organization,
+never the global `*` tenant partition. Operators must rotate or revoke those credentials
 before upgrading.
 Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
 expires_at}`.
