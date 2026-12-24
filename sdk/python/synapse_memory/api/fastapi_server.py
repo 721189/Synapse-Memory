@@ -1223,7 +1223,7 @@ def erase_subject_memories(
             detail="Subject erasure could not be completed or verified.",
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The request could not be processed.") from exc
     # Record the durable operation outcome separately from the authentication
     # audit entry. Do not include the caller's raw subject identifier.
     receipt_payload = result.get("receipt", {}).get("payload", {})
@@ -1274,7 +1274,7 @@ def query_memory(
             reserved_token_cost=protected_constraints_token_cost,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
     subject_ref = None
@@ -1330,7 +1330,7 @@ def query_memory(
                     detail="Retrieval trace storage unavailable.",
                 ) from exc
             except (ValueError, TypeError) as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
         return envelope(QueryResponse(
             fused_context=protected_context_block, injected_nodes_count=0, injected_nodes=[],
@@ -1433,7 +1433,7 @@ def query_memory(
             reserved_token_cost=protected_constraints_token_cost,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     if payload.run_id:
         import uuid as _uuid
 
@@ -1524,7 +1524,7 @@ def query_memory(
         except RunTraceError as exc:
             raise HTTPException(status_code=503, detail="Retrieval trace storage unavailable.") from exc
         except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
     global _retrieval_success, _last_candidate_count, _last_packed_tokens
     with _metrics_lock:
@@ -1584,7 +1584,7 @@ def create_agent_run(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1611,11 +1611,11 @@ def append_agent_run_event(
     except RunNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Run not found for the authenticated tenant.") from exc
     except RunConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail="The request could not be processed.") from exc
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1634,7 +1634,7 @@ def list_agent_runs(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope({"runs": runs, "limit": limit, "offset": offset}, request)
 
 
@@ -1654,7 +1654,7 @@ def get_agent_run(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1678,7 +1678,7 @@ def list_agent_run_events(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope({"run_id": run_id, "events": events, "limit": limit, "offset": offset}, request)
 
 
@@ -1696,7 +1696,7 @@ def delete_agent_run(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope({
         "run_id": run_id,
         "status": "DELETED" if deleted else "NOT_FOUND",
@@ -1925,7 +1925,7 @@ def create_api_key(
         _record_api_key_lifecycle_event(
             principal, request, "API_KEY_CREATE", "DENIED", "request"
         )
-        raise HTTPException(status_code=403, detail=reason)
+        raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
 
     # Organization admins may create keys across projects/workspaces inside
     # their own organization. can_create_api_key has already enforced that
@@ -1942,7 +1942,7 @@ def create_api_key(
             _record_api_key_lifecycle_event(
                 principal, request, "API_KEY_CREATE", "DENIED", "request"
             )
-            raise HTTPException(status_code=403, detail=reason)
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
 
     token, record = security_manager.generate_api_key(
         name=payload.name,
@@ -2023,7 +2023,7 @@ def revoke_api_key(
             _record_api_key_lifecycle_event(
                 principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
             )
-            raise HTTPException(status_code=403, detail=reason)
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
     if not bool(target.get("is_active", True)):
         _record_api_key_lifecycle_event(
             principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id,
@@ -2271,7 +2271,7 @@ def rotate_api_key(
             _record_api_key_lifecycle_event(
                 principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
             )
-            raise HTTPException(status_code=403, detail=reason)
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
     token, record = security_manager.generate_api_key(
         name=old.get("name", "rotated"),
         organization_id=old.get("organization_id", principal.organization_id),
