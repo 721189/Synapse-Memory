@@ -153,10 +153,10 @@ def m17_subject_attribution_delete_guard_postgres(
                 ))::text || ':' || 'synapse-memory-subject-erasure-delete-v1'
                 || pg_catalog.octet_length(pg_catalog.convert_to(
                     pg_catalog.current_database(), 'UTF8'
-                ))::text || ':' || pg_catalog.current_database()
+                ))::text || ':' || pg_catalog.current_database()::text
                 || pg_catalog.octet_length(pg_catalog.convert_to(
                     session_user, 'UTF8'
-                ))::text || ':' || session_user
+                ))::text || ':' || session_user::text
                 || pg_catalog.octet_length(pg_catalog.convert_to(
                     pg_catalog.pg_backend_pid()::text, 'UTF8'
                 ))::text || ':' || pg_catalog.pg_backend_pid()::text
