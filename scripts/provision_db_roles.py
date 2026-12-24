@@ -110,6 +110,23 @@ VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
     "JOIN pg_roles granted ON granted.oid = membership.roleid "
     "WHERE member.rolname = %s ORDER BY granted.rolname"
 )
+# Default ACLs are security-sensitive too: table-level REVOKE does not affect
+# privileges inherited by future objects. Check both global and public-schema
+# defaults for direct runtime grants and PUBLIC grants.
+VERIFY_DEFAULT_TABLE_PRIVS_SQL = (
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(n.nspname, '<all schemas>') "
+    "FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, acldefault('r', d.defaclrole))) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'r' "
+    "AND (d.defaclnamespace = 0 OR n.nspname = 'public') "
+    "AND (acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
+    "ORDER BY 3, 1, 2"
+)
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname "
     "FROM pg_proc p "
@@ -285,12 +302,23 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_APPEND_ONLY_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
-    stmts.append(
-        ("future tables created by the migration role: read/append only by default",
+    # Default-deny future tables. Runtime grants are added explicitly for
+    # the enumerated memories, trace, auth and append-only tables above. Apply
+    # this globally and in public so stale default ACLs cannot widen access.
+    stmts.extend((
+        ("future tables: revoke global default privileges from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke public-schema default privileges from runtime",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES) + " ON TABLES TO " + rt,
-         ())
-    )
+         "REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke global default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future tables: revoke public-schema default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE ALL ON TABLES FROM PUBLIC", ()),
+    ))
     return stmts
 
 
@@ -746,6 +774,16 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
 
         if skip_verify:
             return failures, advisories
+
+        # Verify global and public-schema default ACLs as well as current
+        # object grants. A new table must not become readable/insertable merely
+        # because it was created by the migration role.
+        cur.execute(VERIFY_DEFAULT_TABLE_PRIVS_SQL, (admin_role, runtime_role))
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future table default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
 
         for role in (runtime_role, admin_role):
             failures += evaluate_role_row(
