@@ -795,7 +795,7 @@ class RunTraceStore:
             if normalized != metadata:
                 raise ValueError("stored trace metadata is not canonical")
             return normalized
-        except (TypeError, ValueError, OverflowError) as exc:
+        except (TypeError, ValueError, OverflowError):
             raise RunTraceError(
                 "Stored agent trace metadata is invalid; trace retrieval aborted."
             ) from None
