@@ -20,7 +20,7 @@ except ImportError:
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
-from synapse_memory.core.run_trace_store import RunTraceStore
+from synapse_memory.core.run_trace_store import RunTraceError, RunTraceStore
 
 
 def _set_signed_tenant_context(cur, tenant_id):
@@ -1684,6 +1684,68 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.rollback()
         finally:
             conn.close()
+
+    def test_runtime_role_trace_reads_fail_closed_on_corrupt_metadata(self):
+        """The least-privilege runtime role must not expose corrupt trace metadata."""
+        tenant = self.TENANT_A
+        run_id = "trace_metadata_" + uuid.uuid4().hex
+        admin_traces = RunTraceStore(self.admin)
+        timestamp = datetime.now(timezone.utc).isoformat()
+        admin_traces.create_run(tenant, run_id)
+        admin_traces.append_event(
+            tenant,
+            run_id,
+            {
+                "schema_version": 1,
+                "event_id": "start_" + uuid.uuid4().hex,
+                "run_id": run_id,
+                "event_type": "run.started",
+                "timestamp": timestamp,
+                "run_status": "running",
+            },
+        )
+        admin_traces.append_event(
+            tenant,
+            run_id,
+            {
+                "schema_version": 1,
+                "event_id": "retrieval_" + uuid.uuid4().hex,
+                "run_id": run_id,
+                "event_type": "memory.retrieval",
+                "timestamp": timestamp,
+                "run_status": "running",
+                "retrieval_id": "retrieval_" + uuid.uuid4().hex,
+                "memory_evidence": [],
+            },
+        )
+
+        conn = self.admin._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.admin._set_tenant_context(cur, tenant)
+                cur.execute(
+                    "UPDATE agent_run_events SET metadata_json = %s "
+                    "WHERE tenant_id = %s AND run_id = %s AND event_type = 'memory.retrieval'",
+                    (
+                        '{"retrieval_id":"retrieval-corrupt","memory_evidence":[],'
+                        '"prompt":"PRIVATE_TRACE_PAYLOAD_MUST_NOT_ESCAPE"}',
+                        tenant,
+                        run_id,
+                    ),
+                )
+                self.assertEqual(cur.rowcount, 1)
+            conn.commit()
+        finally:
+            self.admin._return_connection(conn)
+
+        runtime = self._runtime_store()
+        try:
+            with self.assertRaises(RunTraceError) as caught:
+                RunTraceStore(runtime).list_events(tenant, run_id)
+            self.assertNotIn("PRIVATE_TRACE_PAYLOAD_MUST_NOT_ESCAPE", str(caught.exception))
+        finally:
+            runtime.close()
+            admin_traces.delete_run(tenant, run_id)
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
