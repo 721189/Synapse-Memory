@@ -187,6 +187,49 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
+    def test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune(self):
+        token, principal = self.mint(
+            org="org_system",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=[
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ],
+        )
+        headers = self.headers(token, "*")
+
+        with (
+            patch.object(security_manager, "get_audit_logs", return_value=[]) as get_logs,
+            patch.object(security_manager, "export_audit_logs", return_value=[]) as export_logs,
+            patch.object(security_manager, "prune_audit_logs", return_value=0) as prune_logs,
+            patch.object(security_manager, "log_audit_action", return_value=True),
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+            prune = self.client.post(
+                "/api/auth/audit/prune",
+                json={"older_than_days": 30},
+                headers=headers,
+            )
+
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(export.status_code, 200, export.text)
+        self.assertEqual(prune.status_code, 200, prune.text)
+        get_logs.assert_called_once_with(
+            limit=50, tenant_id=None, system_scope=True
+        )
+        export_logs.assert_called_once_with(
+            tenant_id=None, since=None, limit=5000, system_scope=True
+        )
+        prune_logs.assert_called_once_with(
+            older_than_seconds=30 * 86400.0,
+            tenant_id=None,
+            system_scope=True,
+        )
+
     def test_only_platform_admin_can_delegate_granular_privileged_scopes(self):
         workspace_admin = APIKeyRecord(
             key_id="workspace-admin",
