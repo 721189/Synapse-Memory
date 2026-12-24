@@ -56,6 +56,12 @@ class SubjectReferenceKeyring:
             not isinstance(tombstone_key, bytes) or len(tombstone_key) < 32
         ):
             raise ValueError("tombstone_key must contain at least 32 bytes")
+        if tombstone_key is not None and any(
+            hmac.compare_digest(tombstone_key, key) for key in normalized.values()
+        ):
+            raise ValueError(
+                "tombstone_key must be independent of every subject-reference key"
+            )
         self._keys = normalized
         self.current_version = current_version
         # This key is deliberately independent of the rotating subject-ref
