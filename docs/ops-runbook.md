@@ -103,10 +103,11 @@ Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
 `python scripts/backup_restore_drill.py --postgres` (+ client tools).
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
-(`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
-the real `deleted_count`; no background hard-delete job ships — retention
-windows are operator policy.
+pass). Retention: `clear_memories(tenant_id)` / legacy GDPR delete
+(`POST /api/security/gdpr-delete`) operate only on ordinary, unattributed
+memory rows. They return HTTP 409 if subject-attributed rows are present; use
+the verified `POST /api/memories/erase-subject` workflow for those subjects.
+No background hard-delete job ships — retention windows are operator policy.
 
 ### 4d. Rate limiting
 
