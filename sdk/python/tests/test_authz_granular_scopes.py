@@ -55,6 +55,18 @@ class TestGranularAuthzScopes(unittest.TestCase):
     def headers(token, tenant):
         return {"X-Synapse-API-Key": token, "X-Tenant-ID": tenant}
 
+    def test_delete_memory_route_rejects_noncanonical_memory_ids(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:delete"],
+        )
+        response = self.client.delete(
+            "/api/memories/invalid%40memory-id",
+            headers=self.headers(token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 422, response.text)
+
     def test_legacy_admin_scope_cannot_access_privileged_routes(self):
         token, _ = self.mint(role="workspace_admin", scopes=["admin"])
         headers = self.headers(token, "tenant_issue118_a")
