@@ -1947,6 +1947,107 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         finally:
             self.service.erase_subject(self.tenant_id, self.subject_id)
 
+    def test_runtime_role_raw_sql_cannot_delete_subject_attributed_memory(self):
+        memory_id = "pg_raw_delete_guard_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT set_config('app.subject_erasure_tenant', %s, true), "
+                    "set_config('app.subject_erasure_subject_refs', %s, true), "
+                    "set_config('app.subject_erasure_signature', %s, true)",
+                    (self.tenant_id, subject_ref, "0" * 64),
+                )
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "DELETE FROM public.memories WHERE id = %s AND tenant_id = %s",
+                        (memory_id, self.tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.service.erase_subject(self.tenant_id, self.subject_id)
+
+    def test_runtime_role_cannot_strip_subject_attribution_before_delete(self):
+        memory_id = "pg_attribution_mutation_guard_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "UPDATE public.memories SET subject_ref = NULL, tombstone_ref = NULL "
+                        "WHERE id = %s AND tenant_id = %s",
+                        (memory_id, self.tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.service.erase_subject(self.tenant_id, self.subject_id)
+
+    def test_subject_erasure_capability_cannot_be_replayed_in_another_transaction(self):
+        memory_id = "pg_erasure_capability_replay_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_erasure_delete_context(
+                    cur, self.tenant_id, (subject_ref,)
+                )
+                cur.execute(
+                    "SELECT current_setting('app.subject_erasure_tenant'), "
+                    "current_setting('app.subject_erasure_subject_refs'), "
+                    "current_setting('app.subject_erasure_signature')"
+                )
+                old_capability = cur.fetchone()
+            conn.commit()
+
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT set_config('app.subject_erasure_tenant', %s, true), "
+                    "set_config('app.subject_erasure_subject_refs', %s, true), "
+                    "set_config('app.subject_erasure_signature', %s, true)",
+                    tuple(old_capability),
+                )
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "DELETE FROM public.memories WHERE id = %s AND tenant_id = %s",
+                        (memory_id, self.tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.service.erase_subject(self.tenant_id, self.subject_id)
+
     def test_runtime_role_bulk_clear_refuses_subject_attributed_memory(self):
         from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
