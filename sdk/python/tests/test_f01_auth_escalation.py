@@ -186,6 +186,8 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         self.assertFalse(tenant_selection_allowed(wildcard, "tenant_c"))
 
     def test_wildcard_without_selector_is_forbidden(self):
+        from fastapi import HTTPException
+
         wildcard = self._record("*")
         with self.assertRaises(HTTPException) as caught:
             resolve_tenant(wildcard, None)
