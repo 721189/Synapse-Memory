@@ -21,8 +21,8 @@ runtime grants after migration. If migrations are run externally, provision
 roles first, run migrations as the admin role, then rerun this script to grant
 and verify access to the enumerated tables before starting the engine with
 ``SYNAPSE_APPLY_DB_SCHEMA=false`` and the runtime-role ``DATABASE_URL``.
-Future tables are default-denied; they do not inherit runtime access merely
-because the migration role created them. The engine refuses to start if
+Future tables and functions are default-denied; they do not inherit runtime
+access or PUBLIC EXECUTE merely because the migration role created them. The engine refuses to start if
 ``memories`` is missing instead of silently degrading to in-memory storage.
 
 Idempotent: safe to re-run; existing roles are ALTERed back to the required
