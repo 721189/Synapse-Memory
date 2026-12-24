@@ -175,13 +175,31 @@ class PGVectorMemoryStore:
                 # serving from the in-memory fallback cache.
                 self._verify_schema_present()
             logger.info("PGVectorMemoryStore successfully connected to PostgreSQL.")
-        except Exception as e:
+        except Exception as exc:
             self._connected = False
+            error_type = type(exc).__name__
+            # Driver exceptions can embed DSNs, usernames, hostnames, SQL text,
+            # and server diagnostics. Never forward their message to logs or
+            # callers; the exception class is sufficient for operational triage.
+            logger.error(
+                "PostgreSQL/pgvector initialization failed error_type=%s fail_closed=%s",
+                error_type,
+                self.fail_closed,
+            )
+            if self._pool is not None:
+                try:
+                    self._pool.closeall()
+                except Exception:
+                    logger.warning("PostgreSQL connection pool cleanup failed.")
+                finally:
+                    self._pool = None
             if self.fail_closed:
-                logger.error(f"PostgreSQL/pgvector connection failed in fail-closed mode: {e}")
-                raise RuntimeError(f"PostgreSQL connection failed: {e}")
+                raise RuntimeError(
+                    "PostgreSQL initialization failed; inspect sanitized server logs."
+                ) from None
             logger.warning(
-                f"PostgreSQL/pgvector connection unviable ({e}); operating in fallback mode."
+                "PostgreSQL/pgvector unavailable error_type=%s; operating in fallback mode.",
+                error_type,
             )
 
     @staticmethod
