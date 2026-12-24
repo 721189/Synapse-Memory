@@ -670,7 +670,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             role="developer",
             scopes=["memories:read"],
         )
-        caller_token, _ = self.mint(
+        caller_token, caller_record = self.mint(
             tenant="tenant_issue118_a",
             role="workspace_admin",
             scopes=["auth:keys:rotate"],
@@ -711,7 +711,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         active_replacements = [
             key for key in listed
-            if key.get("owner_id") == caller_token and key.get("key_id") != target.key_id
+            if key.get("owner_id") == caller_record.key_id and key.get("key_id") != target.key_id
             and bool(key.get("is_active", True))
         ]
         # The caller key is the owner of delegated keys; the target's owner is
