@@ -68,7 +68,7 @@ class SubjectErasureService:
             code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
             try:
                 receipt = self._record_partial_receipt(tenant_id, refs[0], requested_at, code)
-            except Exception as receipt_exc:
+            except Exception:
                 raise ErasureOperationError("receipt_persistence_failed") from None
             return {
                 "status": "PARTIAL",
