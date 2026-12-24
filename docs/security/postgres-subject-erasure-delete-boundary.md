@@ -51,7 +51,8 @@ The capability is short-lived and transaction-bound, not a persistent erasure re
 
 ## Required regression and adversarial tests
 
-- Raw INSERT as runtime role cannot create a half-attributed row (only one of `subject_ref` / `tombstone_ref` present) or malformed references.\n- Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
+- Raw INSERT as runtime role cannot create a half-attributed row (only one of `subject_ref` / `tombstone_ref` present) or malformed references.
+- Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
 - Raw SQL cannot bypass the guard by setting arbitrary/forged `app.*` GUC values.
 - Raw SQL cannot bypass the guard by updating `subject_ref` or `tombstone_ref` to NULL or another value before deleting.
 - A valid capability works only for the exact tenant, subject-reference set, database, authenticated login, backend PID, and transaction ID for which it was issued.
