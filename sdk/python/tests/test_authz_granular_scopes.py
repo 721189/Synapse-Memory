@@ -356,7 +356,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         headers = self.headers(token, "tenant_issue118_a")
 
-        for invalid_days in ("NaN", "Infinity", "-Infinity", "-1"):
+        for invalid_days in ("NaN", "Infinity", "-Infinity", "-1", "1e308"):
             with patch.object(
                 security_manager, "prune_audit_logs", return_value=0
             ) as prune:
