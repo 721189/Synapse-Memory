@@ -7,7 +7,7 @@ that guarantee only holds for real traffic when the connecting role is:
   * NOT a superuser            (superusers bypass row-level security)
   * NOT granted BYPASSRLS      (such roles bypass row-level security)
   * NOT the table owner        (owners bypass RLS unless FORCE RLS is set)
-  * DML-only                   (no DDL, no TRUNCATE, no ownership)
+  * explicit table grants     (no DDL, no TRUNCATE, no ownership; schema ledger SELECT only)
 
 This script creates and repairs the two roles the production threat model
 requires, then VERIFIES the result and exits non-zero if the invariant is broken.
@@ -231,9 +231,11 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
                          read_only_tables=(), database_name=None):
     """Least-privilege grants for the runtime role.
 
-    Runtime gets schema USAGE, DML on ``memories``, and nothing else: no schema
-    CREATE, no table ownership, no membership in the admin role, and no
-    destructive statement privileges.
+    Runtime gets only explicit per-table grants: DML on ``memories``, SELECT
+    on the schema migration ledger, tenant-scoped audit/trace access, and
+    read/append on enumerated receipt tables. Future tables/functions remain
+    default-denied. No schema CREATE, ownership, admin membership, or
+    destructive statement privileges are granted.
 
     ``auth_tables`` limits the per-table auth grants to relations that already
     exist: GRANT/REVOKE on a missing relation is an error, and the
