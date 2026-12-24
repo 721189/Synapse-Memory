@@ -19,7 +19,6 @@ def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
     identity = cur.fetchone()
     session_role, migration_role = identity if identity else (None, None)
     expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin").strip()
-    runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     if (
         not isinstance(expected_admin, str)
         or not _IDENT_RE.fullmatch(expected_admin)
@@ -27,9 +26,6 @@ def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
         or session_role != expected_admin
     ):
         raise RuntimeError("v17 subject-attribution guard requires the direct configured migration role")
-    if not _IDENT_RE.fullmatch(runtime_role) or runtime_role == expected_admin:
-        raise RuntimeError("v17 runtime role configuration is invalid")
-
     cur.execute(
         "SELECT n.nspname FROM pg_extension e "
         "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
