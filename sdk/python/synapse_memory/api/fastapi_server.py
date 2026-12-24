@@ -863,14 +863,20 @@ def _record_api_key_lifecycle_event(
     action: str,
     outcome: str,
     resource: str,
+    *,
+    tenant_id: Optional[str] = None,
 ) -> bool:
-    """Queue a key-management audit event without recording credential material."""
+    """Queue a key-management audit event without recording credential material.
+
+    Attribute the event to the affected key's tenant when known. This matters
+    for organization admins managing keys across multiple workspaces.
+    """
     # auth_audit_logs.outcome is VARCHAR(64); account for the action/status
     # prefix so legacy long key IDs cannot make audit insertion fail.
     resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
     return security_manager.log_audit_action(
         actor_key_id=principal.key_id,
-        tenant_id=principal.tenant_id or "default",
+        tenant_id=(tenant_id if tenant_id is not None else principal.tenant_id or "default"),
         action=action,
         resource=resource[:resource_limit],
         status=outcome,
@@ -1847,7 +1853,8 @@ def create_api_key(
     )
     if not allowed:
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_CREATE", "DENIED", "request"
+            principal, request, "API_KEY_CREATE", "DENIED", "request",
+            tenant_id=payload.tenant_id,
         )
         raise HTTPException(status_code=403, detail=reason)
 
@@ -1864,7 +1871,8 @@ def create_api_key(
         )
         if not ok:
             _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_CREATE", "DENIED", "request"
+                principal, request, "API_KEY_CREATE", "DENIED", "request",
+                tenant_id=payload.tenant_id,
             )
             raise HTTPException(status_code=403, detail=reason)
 
@@ -1880,7 +1888,8 @@ def create_api_key(
     )
 
     _record_api_key_lifecycle_event(
-        principal, request, "API_KEY_CREATE", "SUCCESS", record.key_id
+        principal, request, "API_KEY_CREATE", "SUCCESS", record.key_id,
+        tenant_id=record.tenant_id,
     )
     return envelope(
         {
@@ -1930,7 +1939,8 @@ def revoke_api_key(
     allowed, reason = _authorize_api_key_target(principal, target)
     if not allowed:
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_REVOKE", "DENIED", str(target.get("key_id") or "unknown")
+            principal, request, "API_KEY_REVOKE", "DENIED", str(target.get("key_id") or "unknown"),
+            tenant_id=target.get("tenant_id"),
         )
         raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
     # Organization admins are bounded by _authorize_api_key_target to their
@@ -1944,12 +1954,14 @@ def revoke_api_key(
         )
         if not ok:
             _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
+                principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id,
+                tenant_id=target.get("tenant_id"),
             )
             raise HTTPException(status_code=403, detail=reason)
     if not bool(target.get("is_active", True)):
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id
+            principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id,
+            tenant_id=target.get("tenant_id"),
         )
         return envelope({"status": "ALREADY_REVOKED", "key_id": payload.key_id}, request)
     success = security_manager.revoke_api_key(
@@ -1961,6 +1973,7 @@ def revoke_api_key(
         "API_KEY_REVOKE",
         "REVOKED" if success else "ALREADY_REVOKED",
         payload.key_id,
+        tenant_id=target.get("tenant_id"),
     )
     return envelope(
         {"status": "REVOKED" if success else "ALREADY_REVOKED", "key_id": payload.key_id},
@@ -2086,12 +2099,14 @@ def rotate_api_key(
     allowed, reason = _authorize_api_key_target(principal, old)
     if not allowed:
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "DENIED", str(old.get("key_id") or "unknown")
+            principal, request, "API_KEY_ROTATE", "DENIED", str(old.get("key_id") or "unknown"),
+            tenant_id=old.get("tenant_id"),
         )
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
     if not bool(old.get("is_active", True)):
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "ALREADY_REVOKED", payload.key_id
+            principal, request, "API_KEY_ROTATE", "ALREADY_REVOKED", payload.key_id,
+            tenant_id=old.get("tenant_id"),
         )
         raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
     rotation_ttl_days = 365.0
@@ -2104,7 +2119,8 @@ def rotate_api_key(
             remaining_seconds = expiry_timestamp - time.time() - 1.0
         except (TypeError, ValueError, OverflowError):
             _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY", payload.key_id
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY", payload.key_id,
+                tenant_id=old.get("tenant_id"),
             )
             raise HTTPException(
                 status_code=409,
@@ -2112,7 +2128,8 @@ def rotate_api_key(
             )
         if remaining_seconds <= 0:
             _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_ROTATE", "EXPIRED", payload.key_id
+                principal, request, "API_KEY_ROTATE", "EXPIRED", payload.key_id,
+                tenant_id=old.get("tenant_id"),
             )
             raise HTTPException(
                 status_code=409,
@@ -2132,7 +2149,8 @@ def rotate_api_key(
         )
         if not ok:
             _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
+                principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id,
+                tenant_id=old.get("tenant_id"),
             )
             raise HTTPException(status_code=403, detail=reason)
     token, record = security_manager.generate_api_key(
@@ -2162,7 +2180,8 @@ def rotate_api_key(
                 exc_info=True,
             )
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "FAILED", payload.key_id
+            principal, request, "API_KEY_ROTATE", "FAILED", payload.key_id,
+            tenant_id=old.get("tenant_id"),
         )
         raise HTTPException(
             status_code=503,
@@ -2181,7 +2200,8 @@ def rotate_api_key(
                 record.key_id,
             )
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "CONFLICT", payload.key_id
+            principal, request, "API_KEY_ROTATE", "CONFLICT", payload.key_id,
+            tenant_id=old.get("tenant_id"),
         )
         raise HTTPException(
             status_code=409,
@@ -2193,6 +2213,7 @@ def rotate_api_key(
         "API_KEY_ROTATE",
         "SUCCESS",
         f"{payload.key_id}->{record.key_id}",
+        tenant_id=record.tenant_id,
     )
     return envelope(
         {
