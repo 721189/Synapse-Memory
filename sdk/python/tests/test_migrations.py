@@ -413,6 +413,58 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(second, 0, "re-running migrations must apply nothing new")
         self.assertGreaterEqual(first, 2)
 
+    def test_v16_subject_reference_key_bindings_are_immutable(self):
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO subject_ref_key_bindings "
+                "(tenant_id, key_version, key_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+                ("tenant-v16", "v1", "kf1:" + ("a" * 64), "2026-12-24T00:00:00Z"),
+            )
+            conn.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE subject_ref_key_bindings SET key_fingerprint = ? "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("kf1:" + ("b" * 64), "tenant-v16", "v1"),
+                )
+            conn.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "DELETE FROM subject_ref_key_bindings WHERE tenant_id = ? AND key_version = ?",
+                    ("tenant-v16", "v1"),
+                )
+            conn.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO subject_ref_key_bindings "
+                    "(tenant_id, key_version, key_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+                    ("tenant-v16", "v2", "not-a-fingerprint", "2026-12-24T00:00:00Z"),
+                )
+        finally:
+            conn.close()
+
+    def test_migration_history_name_collision_fails_closed(self):
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, "
+                "applied_at DOUBLE PRECISION NOT NULL)"
+            )
+            # This is the conflicting v14 name from the abandoned sibling branch.
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (14, "subject_ref_key_bindings", 1.0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "history conflict at v14"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
         self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
