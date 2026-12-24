@@ -96,8 +96,12 @@ class PlainTextErrorResponse:
     ok = False
     status_code = 500
 
+    def __init__(self):
+        self.json_called = False
+
     def json(self):
-        raise ValueError("not JSON")
+        self.json_called = True
+        raise AssertionError("error response body must not be parsed")
 
     @property
     def text(self):
@@ -105,8 +109,11 @@ class PlainTextErrorResponse:
 
 
 class PlainTextErrorSession:
+    def __init__(self):
+        self.response = PlainTextErrorResponse()
+
     def request(self, *args, **kwargs):
-        return PlainTextErrorResponse()
+        return self.response
 
 
 def test_mcp_api_server_failure_does_not_leak_plaintext_upstream_body():
@@ -118,6 +125,7 @@ def test_mcp_api_server_failure_does_not_leak_plaintext_upstream_body():
 
     assert "PRIVATE_ENGINE_DIAGNOSTIC" not in str(exc_info.value)
     assert "do-not-return" not in str(exc_info.value)
+    assert api.session.response.json_called is False
 
 
 class TransportFailureSession:
