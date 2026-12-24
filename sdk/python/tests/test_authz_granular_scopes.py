@@ -69,11 +69,17 @@ class TestGranularAuthzScopes(unittest.TestCase):
             [response.status_code for response in responses],
         )
 
-    def test_workspace_admin_listing_is_tenant_scoped(self):
-        _, own = self.mint(tenant="tenant_issue118_a")
-        _, other = self.mint(tenant="tenant_issue118_b")
+    def test_workspace_admin_listing_is_project_and_tenant_scoped(self):
+        _, own = self.mint(tenant="tenant_issue118_a", project="proj_issue118")
+        _, other_tenant = self.mint(
+            tenant="tenant_issue118_b", project="proj_issue118"
+        )
+        _, other_project = self.mint(
+            tenant="tenant_issue118_a", project="proj_issue118_other"
+        )
         token, _ = self.mint(
             tenant="tenant_issue118_a",
+            project="proj_issue118",
             role="workspace_admin",
             scopes=["auth:keys:list"],
         )
@@ -85,12 +91,14 @@ class TestGranularAuthzScopes(unittest.TestCase):
         keys = response.json()["data"]["keys"]
         visible_ids = {item["key_id"] for item in keys}
         self.assertIn(own.key_id, visible_ids)
-        self.assertNotIn(other.key_id, visible_ids)
+        self.assertNotIn(other_tenant.key_id, visible_ids)
+        self.assertNotIn(other_project.key_id, visible_ids)
 
         # A lower-level principal with a deliberately provisioned list scope
-        # must still remain tenant-scoped; the scope alone cannot widen RBAC.
+        # must remain confined to the same project + tenant pair.
         developer_token, _ = self.mint(
             tenant="tenant_issue118_a",
+            project="proj_issue118",
             role="developer",
             scopes=["auth:keys:list"],
         )
@@ -103,7 +111,8 @@ class TestGranularAuthzScopes(unittest.TestCase):
             item["key_id"] for item in developer_response.json()["data"]["keys"]
         }
         self.assertIn(own.key_id, developer_ids)
-        self.assertNotIn(other.key_id, developer_ids)
+        self.assertNotIn(other_tenant.key_id, developer_ids)
+        self.assertNotIn(other_project.key_id, developer_ids)
 
     def test_organization_admin_can_list_only_its_organization(self):
         _, same_org = self.mint(tenant="tenant_issue118_b")
