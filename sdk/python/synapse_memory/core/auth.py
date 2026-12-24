@@ -220,12 +220,17 @@ def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional
     stored role is never consulted — otherwise a delegated workspace key minted
     with role ``admin`` (or scopes ``["admin"]``) becomes a global key.
     """
-    if not requested_tenant:
-        return True
     if is_platform_admin(principal):
         return True
     bound = (principal.tenant_id or "").strip()
-    return bound == "*" or requested_tenant == bound
+    # A wildcard binding is a platform-wide selector, not a convenience
+    # alias for an ordinary tenant-bound principal. Legacy/non-platform keys
+    # with this value must fail closed rather than choose arbitrary tenants.
+    if bound == "*":
+        return False
+    if not requested_tenant:
+        return True
+    return bool(bound) and requested_tenant == bound
 
 
 def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> bool:
@@ -360,6 +365,12 @@ def can_create_api_key(
         leaked = sorted({s for s in requested_scopes if s in _ADMIN_ONLY_SCOPES})
         if leaked and caller_role != "platform_admin":
             return False, f"Scope(s) {leaked} require platform_admin; caller is '{caller_role}'."
+
+    # A wildcard tenant binding grants cross-tenant selection at request
+    # time. Reserve it for platform_admin keys; role/scope delegation alone
+    # must never turn a workspace/org key into a global tenant selector.
+    if target_workspace == "*" and target_role != "platform_admin":
+        return False, "Wildcard tenant bindings are reserved for platform_admin keys."
 
     # platform_admin is the only role that may mint across organizations.
     if caller_role == "platform_admin":
@@ -1602,9 +1613,8 @@ class SecurityManager:
         if requested_project and record.project_id not in ("*", ""):
             if requested_project != record.project_id:
                 return False, f"Project boundary violation. Key bound to: {record.project_id}"
-        if requested_tenant and record.tenant_id not in ("*", ""):
-            if requested_tenant != record.tenant_id:
-                return False, f"Tenant boundary violation. Key bound to: {record.tenant_id}"
+        if requested_tenant and requested_tenant != (record.tenant_id or "").strip():
+            return False, f"Tenant boundary violation. Key bound to: {record.tenant_id}"
         return True, "Hierarchy check passed"
 
     def is_system_principal(self, record: APIKeyRecord) -> bool:
