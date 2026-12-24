@@ -1260,6 +1260,13 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     )
                     self.assertFalse(cur.fetchone()[0])
 
+                    # Restore an invalid context for the unsigned-function
+                    # denial assertion below.
+                    cur.execute(
+                        "SELECT set_config('app.auth_scope', '*', true), "
+                        "set_config('app.auth_scope_signature', %s, true)",
+                        ("0" * 64,),
+                    )
                     cur.execute("SELECT * FROM public.synapse_auth_list_keys(NULL)")
                     self.assertEqual(cur.fetchall(), [])
                     cur.execute(
