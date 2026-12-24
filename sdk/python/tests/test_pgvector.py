@@ -186,5 +186,84 @@ class TestPGVectorMemoryStore(unittest.TestCase):
             )
 
 
+
+    def _connection_failure_store(self, fail_closed):
+        store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+        store.connection_string = "postgresql://secret_user:secret_password@db.internal:5432/private_db"
+        store.fail_closed = fail_closed
+        store.apply_schema = True
+        store._pool = None
+        store._connected = False
+        store._initialize_database = lambda: (_ for _ in ()).throw(
+            RuntimeError(
+                "could not connect to postgresql://secret_user:secret_password@db.internal:5432/private_db"
+            )
+        )
+        return store
+
+    def test_postgres_fail_closed_initialization_redacts_driver_exception(self):
+        from types import SimpleNamespace
+
+        secret = "secret_password"
+        pool_instance = type(
+            "FakePool",
+            (),
+            {
+                "closeall": lambda self: setattr(self, "closed", True),
+                "closed": False,
+            },
+        )()
+        fake_pool = SimpleNamespace(
+            ThreadedConnectionPool=lambda *_args, **_kwargs: pool_instance,
+            SimpleConnectionPool=lambda *_args, **_kwargs: pool_instance,
+        )
+        store = self._connection_failure_store(fail_closed=True)
+
+        with patch.object(pgvector_db, "pool", fake_pool):
+            with self.assertLogs("PGVectorMemoryStore", level="ERROR") as captured:
+                with self.assertRaisesRegex(
+                    RuntimeError, "PostgreSQL initialization failed"
+                ) as raised:
+                    store._connect()
+
+        rendered = "\\n".join(captured.output)
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("db.internal", rendered)
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertTrue(raised.exception.__suppress_context__)
+        self.assertTrue(pool_instance.closed)
+        self.assertIsNone(store._pool)
+        self.assertFalse(store.is_connected)
+
+    def test_postgres_fallback_initialization_logs_only_exception_type(self):
+        from types import SimpleNamespace
+
+        pool_instance = type(
+            "FakePool",
+            (),
+            {
+                "closeall": lambda self: setattr(self, "closed", True),
+                "closed": False,
+            },
+        )()
+        fake_pool = SimpleNamespace(
+            ThreadedConnectionPool=lambda *_args, **_kwargs: pool_instance,
+            SimpleConnectionPool=lambda *_args, **_kwargs: pool_instance,
+        )
+        store = self._connection_failure_store(fail_closed=False)
+
+        with patch.object(pgvector_db, "pool", fake_pool):
+            with self.assertLogs("PGVectorMemoryStore", level="WARNING") as captured:
+                store._connect()
+
+        rendered = "\\n".join(captured.output)
+        self.assertIn("error_type=RuntimeError", rendered)
+        self.assertNotIn("secret_password", rendered)
+        self.assertNotIn("db.internal", rendered)
+        self.assertTrue(pool_instance.closed)
+        self.assertIsNone(store._pool)
+        self.assertFalse(store.is_connected)
+
+
 if __name__ == "__main__":
     unittest.main()
