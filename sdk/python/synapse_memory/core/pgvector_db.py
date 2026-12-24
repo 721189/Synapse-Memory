@@ -1221,7 +1221,7 @@ class PGVectorMemoryStore:
         else:
             backend_pid, session_user, database_name, transaction_id = row
         refs_text = "\n".join(canonical_refs)
-        message = "\n".join((
+        fields = (
             "synapse-memory-subject-erasure-delete-v1",
             str(database_name),
             str(session_user),
@@ -1229,7 +1229,10 @@ class PGVectorMemoryStore:
             str(transaction_id),
             tenant_id,
             refs_text,
-        )).encode("utf-8")
+        )
+        message = "".join(
+            f"{len(field.encode('utf-8'))}:{field}" for field in fields
+        ).encode("utf-8")
         signature = hmac.new(
             self._tenant_context_hmac_key(), message, hashlib.sha256
         ).hexdigest()
