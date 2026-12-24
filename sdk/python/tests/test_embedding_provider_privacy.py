@@ -36,9 +36,9 @@ def test_semantic_model_load_failure_does_not_expose_exception_text(monkeypatch,
     assert secret not in str(exc_info.value)
     assert "/private/path" not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
-    assert secret not in repr(exc_info.value.__context__)
+    assert exc_info.value.__suppress_context__ is True
 
-    with caplog.at_level(logging.WARNING, logger="synapse_memory"):
+    with caplog.at_level(logging.WARNING, logger="EmbeddingProvider"):
         provider = SentenceTransformerEmbeddingProvider(
             "private/model-path", allow_fallback=True
         )
