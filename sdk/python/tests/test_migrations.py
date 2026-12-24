@@ -90,6 +90,15 @@ class TestMigrations(unittest.TestCase):
             "RAISE EXCEPTION 'audit retention cutoff must be finite'",
             generated_sql,
         )
+        self.assertIn("OR p_tenant_id = '*'", generated_sql)
+        self.assertIn(
+            "p_created_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "p_expires_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
 
     def test_migrations_add_metadata_columns_and_ledger(self):
         applied = run_migrations(self._get_conn, is_postgres=False)
