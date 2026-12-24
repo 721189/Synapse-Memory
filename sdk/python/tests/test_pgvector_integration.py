@@ -2105,7 +2105,7 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             pool = getattr(writer, "_pool", None)
             if pool is not None:
                 pool.closeall()
-(self):
+    def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
         traces = RunTraceStore(self.admin)
         run_id = "trace_rls_" + uuid.uuid4().hex
