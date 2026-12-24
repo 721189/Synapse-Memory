@@ -2043,8 +2043,11 @@ def prune_audit_trail(
     """
     days = 90.0
     if payload and payload.get("older_than_days") is not None:
+        raw_days = payload["older_than_days"]
+        if isinstance(raw_days, bool):
+            raise HTTPException(status_code=400, detail="older_than_days must be a number, not a boolean.")
         try:
-            days = float(payload["older_than_days"])
+            days = float(raw_days)
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="older_than_days must be a finite number.")
     retention_seconds = days * 86400.0
