@@ -22,10 +22,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'gateway' | 'memories' | 'poisoning' | 'security' | 'retrieval' | 'decay' | 'graph' | 'knapsack' | 'multimodal' | 'rlaif' | 'differentiation' | 'infrastructure' | 'docs' | 'runs'>('gateway');
   const [memories, setMemories] = useState<MemoryNode[]>([]);
   const [stats, setStats] = useState<SystemStats>({
-    totalMemories: 4,
+    totalMemories: 0,
     quarantinedCount: 0,
-    avgRetrievalLatencyMs: 38,
-    totalTokenSavings: 14250
+    avgRetrievalLatencyMs: null,
+    totalTokenSavings: null
   });
   const [loading, setLoading] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
