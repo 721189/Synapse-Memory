@@ -4,6 +4,7 @@ import sys
 from importlib.metadata import distribution
 
 import pytest
+import requests
 
 if sys.version_info < (3, 11):
     pytest.skip("MCP SDK v2 requires Python 3.11+", allow_module_level=True)
@@ -89,6 +90,60 @@ def test_mcp_api_auth_failure_does_not_leak_upstream_body():
         api.request("GET", "/health")
 
     assert "internal auth diagnostics" not in str(exc_info.value)
+
+
+class PlainTextErrorResponse:
+    ok = False
+    status_code = 500
+
+    def __init__(self):
+        self.json_called = False
+
+    def json(self):
+        self.json_called = True
+        raise AssertionError("error response body must not be parsed")
+
+    @property
+    def text(self):
+        return "PRIVATE_ENGINE_DIAGNOSTIC secret=do-not-return"
+
+
+class PlainTextErrorSession:
+    def __init__(self):
+        self.response = PlainTextErrorResponse()
+
+    def request(self, *args, **kwargs):
+        return self.response
+
+
+def test_mcp_api_server_failure_does_not_leak_plaintext_upstream_body():
+    api = SynapseAPI("https://synapse.example.com", "test-key", "tenant-a")
+    api.session = PlainTextErrorSession()
+
+    with pytest.raises(RuntimeError, match="HTTP 500") as exc_info:
+        api.request("GET", "/api/agent-runs")
+
+    assert "PRIVATE_ENGINE_DIAGNOSTIC" not in str(exc_info.value)
+    assert "do-not-return" not in str(exc_info.value)
+    assert api.session.response.json_called is False
+
+
+class TransportFailureSession:
+    def request(self, *args, **kwargs):
+        raise requests.ConnectionError(
+            "connection failed for https://synapse.example.com/?token=PRIVATE_TRANSPORT_SECRET"
+        )
+
+
+def test_mcp_api_transport_failure_does_not_leak_request_diagnostics():
+    api = SynapseAPI("https://synapse.example.com", "test-key", "tenant-a")
+    api.session = TransportFailureSession()
+
+    with pytest.raises(RuntimeError, match="Synapse API transport failed") as exc_info:
+        api.request("GET", "/api/agent-runs")
+
+    assert "PRIVATE_TRANSPORT_SECRET" not in str(exc_info.value)
+    assert "synapse.example.com" not in str(exc_info.value)
 
 
 def test_mcp_server_rejects_invalid_timeout_configuration(monkeypatch):

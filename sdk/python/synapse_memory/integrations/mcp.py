@@ -75,27 +75,37 @@ class SynapseAPI:
             self.headers["X-Synapse-API-Key"] = api_key
 
     def request(self, method: str, path: str, *, params=None, json=None):
-        response = self.session.request(
-            method,
-            f"{self.base_url}{path}",
-            params=params,
-            json=json,
-            headers=self.headers,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
+        try:
+            response = self.session.request(
+                method,
+                f"{self.base_url}{path}",
+                params=params,
+                json=json,
+                headers=self.headers,
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            # Transport exceptions can embed full URLs and request diagnostics.
+            # MCP hosts may surface tool exception text directly to the caller.
+            raise RuntimeError("Synapse API transport failed") from None
+        except Exception:
+            # Keep unexpected adapter failures from serializing implementation
+            # details or request state into an MCP tool error.
+            raise RuntimeError("Synapse API request failed") from None
         if 300 <= response.status_code < 400:
             raise RuntimeError(
                 "Synapse API redirect refused for an authenticated request; "
                 "configure the final HTTPS endpoint directly."
             )
+        if not response.ok:
+            # Do not parse or echo error bodies: they may contain user data, and
+            # parsing an untrusted body is unnecessary for this status-only error.
+            raise RuntimeError(f"Synapse API request failed with HTTP {response.status_code}")
         try:
             body = response.json()
         except ValueError:
             body = None
-        if not response.ok:
-            # Do not echo response bodies: upstream errors can contain user data.
-            raise RuntimeError(f"Synapse API request failed with HTTP {response.status_code}")
         if isinstance(body, dict) and "success" in body and "data" in body:
             if not body["success"]:
                 raise RuntimeError("Synapse API reported an unsuccessful request")
