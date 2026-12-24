@@ -219,6 +219,27 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
             resolve_tenant(platform, "*")
         self.assertEqual(caught.exception.status_code, 400)
 
+    def test_platform_admin_must_select_a_tenant_when_header_is_missing(self):
+        platform = APIKeyRecord(
+            key_id="platform-missing-tenant",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        for requested_tenant in (None, ""):
+            with self.subTest(requested_tenant=requested_tenant):
+                with self.assertRaises(HTTPException) as caught:
+                    resolve_tenant(platform, requested_tenant)
+                self.assertEqual(caught.exception.status_code, 400)
+
     def test_wildcard_selector_itself_is_not_a_concrete_tenant(self):
         wildcard = self._record("*")
         with self.assertRaises(HTTPException) as caught:
