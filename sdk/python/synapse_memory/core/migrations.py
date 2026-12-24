@@ -25,6 +25,10 @@ from .migrations_v14 import (
     m14_auth_table_isolation_postgres,
     m14_auth_table_isolation_sqlite,
 )
+from .migrations_v15 import (
+    m15_granular_auth_scopes_postgres,
+    m15_granular_auth_scopes_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
@@ -1050,6 +1054,7 @@ MIGRATIONS: List[Migration] = [
     Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
     Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
     Migration(14, "auth_table_isolation", m14_auth_table_isolation_sqlite, m14_auth_table_isolation_postgres),
+    Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
 ]
 
 
