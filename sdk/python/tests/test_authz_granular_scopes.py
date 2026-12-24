@@ -617,6 +617,69 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     tenant_id="tenant_issue118_a",
                 )
 
+    def test_audit_reads_and_exports_are_durably_attributed(self):
+        token, principal = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        with (
+            patch.object(
+                security_manager, "get_audit_logs", return_value=[{"id": "read-row"}]
+            ),
+            patch.object(
+                security_manager, "export_audit_logs", return_value=[{"id": "export-row"}]
+            ),
+            patch.object(
+                security_manager, "log_audit_action", return_value=True
+            ) as audit,
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(export.status_code, 200, export.text)
+        self.assertEqual(
+            [call.kwargs["action"] for call in audit.call_args_list],
+            ["AUDIT_READ", "AUDIT_EXPORT"],
+        )
+        for call, route in zip(
+            audit.call_args_list,
+            ["/api/auth/audit", "/api/auth/audit/export"],
+        ):
+            self.assertEqual(call.kwargs["actor_key_id"], principal.key_id)
+            self.assertEqual(call.kwargs["tenant_id"], "tenant_issue118_a")
+            self.assertEqual(call.kwargs["resource"], "auth_audit_logs")
+            self.assertEqual(call.kwargs["status"], "SUCCESS")
+            self.assertEqual(call.kwargs["route"], route)
+            self.assertTrue(call.kwargs["force_flush"])
+            self.assertNotIn("metadata", call.kwargs)
+
+    def test_audit_reads_and_exports_fail_closed_when_access_event_cannot_commit(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        with (
+            patch.object(security_manager, "get_audit_logs", return_value=[]),
+            patch.object(security_manager, "export_audit_logs", return_value=[]),
+            patch.object(security_manager, "log_audit_action", return_value=False) as audit,
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+
+        self.assertEqual(read.status_code, 503, read.text)
+        self.assertEqual(export.status_code, 503, export.text)
+        self.assertEqual(audit.call_count, 2)
+        self.assertTrue(
+            all(call.kwargs["force_flush"] for call in audit.call_args_list)
+        )
+
     def test_audit_read_and_export_reject_non_positive_limits(self):
         token, _ = self.mint(
             tenant="tenant_issue118_a",
