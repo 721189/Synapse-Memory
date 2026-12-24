@@ -181,8 +181,15 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
 
     def test_wildcard_binding_cannot_select_other_tenants(self):
         wildcard = self._record("*")
+        self.assertFalse(tenant_selection_allowed(wildcard, None))
         self.assertFalse(tenant_selection_allowed(wildcard, "tenant_b"))
         self.assertFalse(tenant_selection_allowed(wildcard, "tenant_c"))
+
+    def test_wildcard_without_selector_is_forbidden(self):
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 403)
 
     def test_ordinary_binding_stays_inside_its_tenant(self):
         scoped = self._record("tenant_a")
