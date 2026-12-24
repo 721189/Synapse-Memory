@@ -1326,6 +1326,11 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             self.assertTrue(
                 runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
             )
+            # Revocation is a one-time state transition, which makes rotation
+            # compare-and-set safe across concurrent requests.
+            self.assertFalse(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            )
             allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
                 token_b, requested_tenant_id=self.TENANT_B, route=route
             )
