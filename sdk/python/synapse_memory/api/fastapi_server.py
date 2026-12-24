@@ -1904,10 +1904,15 @@ def revoke_api_key(
         )
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
+    if not bool(target.get("is_active", True)):
+        return envelope({"status": "ALREADY_REVOKED", "key_id": payload.key_id}, request)
     success = security_manager.revoke_api_key(
         payload.key_id, organization_id=target.get("organization_id")
     )
-    return envelope({"status": "REVOKED" if success else "NOT_FOUND", "key_id": payload.key_id}, request)
+    return envelope(
+        {"status": "REVOKED" if success else "ALREADY_REVOKED", "key_id": payload.key_id},
+        request,
+    )
 
 
 @app.get("/api/auth/audit", tags=["Enterprise Security"])
@@ -2025,6 +2030,8 @@ def rotate_api_key(
     allowed, reason = _authorize_api_key_target(principal, old)
     if not allowed:
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
+    if not bool(old.get("is_active", True)):
+        raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
     # Organization admins are bounded by _authorize_api_key_target to their
     # own organization and may manage keys across its projects/workspaces.
     if effective_role(principal) != "organization_admin":
@@ -2045,9 +2052,41 @@ def rotate_api_key(
         role=old.get("role", "developer"),
         ttl_days=365,
     )
-    security_manager.revoke_api_key(
-        payload.key_id, organization_id=old.get("organization_id")
-    )
+    try:
+        revoked = security_manager.revoke_api_key(
+            payload.key_id, organization_id=old.get("organization_id")
+        )
+    except Exception as exc:
+        try:
+            security_manager.revoke_api_key(
+                record.key_id, organization_id=record.organization_id
+            )
+        except Exception:
+            logging.getLogger(__name__).critical(
+                "Failed to clean up replacement API key after rotation failure: %s",
+                record.key_id,
+                exc_info=True,
+            )
+        raise HTTPException(
+            status_code=503,
+            detail="Key rotation could not complete; replacement credential was not returned.",
+        ) from exc
+    if not revoked:
+        try:
+            cleaned_up = security_manager.revoke_api_key(
+                record.key_id, organization_id=record.organization_id
+            )
+        except Exception:
+            cleaned_up = False
+        if not cleaned_up:
+            logging.getLogger(__name__).critical(
+                "Failed to clean up replacement API key after concurrent revocation: %s",
+                record.key_id,
+            )
+        raise HTTPException(
+            status_code=409,
+            detail="Target key was revoked concurrently; rotation was aborted.",
+        )
     return envelope(
         {
             "status": "ROTATED",
