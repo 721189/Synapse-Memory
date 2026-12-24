@@ -2045,8 +2045,13 @@ def prune_audit_trail(
     if payload and payload.get("older_than_days") is not None:
         try:
             days = float(payload["older_than_days"])
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="older_than_days must be a number.")
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail="older_than_days must be a finite number.")
+    if not math.isfinite(days) or days < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="older_than_days must be finite and non-negative.",
+        )
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
     system_scope = security_manager.is_system_principal(principal)
