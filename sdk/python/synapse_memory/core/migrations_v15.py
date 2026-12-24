@@ -19,8 +19,15 @@ def m15_granular_auth_scopes_postgres(cur: Any) -> None:
     cur.execute("SELECT current_user")
     row = cur.fetchone()
     migration_role = row[0] if row else None
-    if not isinstance(migration_role, str) or not migration_role:
-        raise RuntimeError("cannot resolve migration role for granular auth-scope migration")
+    expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin").strip()
+    if (
+        not isinstance(migration_role, str)
+        or not migration_role
+        or migration_role != expected_admin
+    ):
+        raise RuntimeError(
+            "migration v15 must run directly as SYNAPSE_DB_ADMIN_ROLE"
+        )
 
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
