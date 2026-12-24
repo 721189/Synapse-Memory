@@ -243,13 +243,23 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
     # Preserve platform-admin key-management compatibility explicitly. This
     # does not grant audit access; audit operations always require a dedicated
     # security:audit:* scope and the route separately enforces system identity.
-    if is_platform_admin(principal) and required_scope.startswith("auth:keys:"):
+    if (
+        is_platform_admin(principal)
+        and required_scope in {
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+        }
+    ):
         return True
     # The pre-granular security:audit scope was an explicit broad audit grant.
     # Preserve it only for the canonical platform-root principal; ordinary
     # principals must receive each operation-specific audit scope explicitly.
     if (
-        is_platform_admin(principal)
+        principal.organization_id == "org_root"
+        and principal.project_id == "proj_root"
+        and is_platform_admin(principal)
         and "security:audit" in scopes
         and required_scope in {
             "security:audit:read",
