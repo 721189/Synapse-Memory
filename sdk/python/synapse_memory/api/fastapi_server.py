@@ -1988,6 +1988,8 @@ def get_audit_trail(
     principal: APIKeyRecord = Depends(require_scope(AUDIT_READ_SCOPE))
 ):
     """Retrieves authorization audit logs."""
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
     system_scope = security_manager.is_system_principal(principal)
     if principal.tenant_id in ("*", "") and not system_scope:
         raise HTTPException(
@@ -2015,6 +2017,8 @@ def export_audit_trail(
     Intended for archival into SIEM/object storage. Non-admins export only
     their own tenant; admins export everything via tenant wildcard.
     """
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
     system_scope = security_manager.is_system_principal(principal)
     if principal.tenant_id in ("*", "") and not system_scope:
         raise HTTPException(
