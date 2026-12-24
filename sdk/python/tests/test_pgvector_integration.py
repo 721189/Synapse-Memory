@@ -2020,14 +2020,14 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
                     cur, self.tenant_id, (subject_ref,)
                 )
                 cur.execute(
-                    "SELECT current_setting('app.subject_erasure_tenant'), "
-                    "current_setting('app.subject_erasure_subject_refs'), "
-                    "current_setting('app.subject_erasure_signature')"
+                    "SELECT current_setting('app.subject_erasure_tenant') AS cap_tenant, "
+                    "current_setting('app.subject_erasure_subject_refs') AS cap_refs, "
+                    "current_setting('app.subject_erasure_signature') AS cap_signature"
                 )
                 capability_row = cur.fetchone()
                 old_capability = (
                     tuple(capability_row[key] for key in (
-                        "current_setting", "current_setting_1", "current_setting_2"
+                        "cap_tenant", "cap_refs", "cap_signature"
                     ))
                     if hasattr(capability_row, "keys")
                     else tuple(capability_row)
