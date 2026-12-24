@@ -76,6 +76,10 @@ def m15_granular_auth_scopes_postgres(
                    'developer', 'service', 'viewer'
                )
                OR p_scopes IS NULL
+               OR p_created_at IS NULL
+               OR p_created_at::text IN ('NaN', 'Infinity', '-Infinity')
+               OR (p_expires_at IS NOT NULL
+                   AND p_expires_at::text IN ('NaN', 'Infinity', '-Infinity'))
                OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
                 RETURN FALSE;
             END IF;
@@ -103,6 +107,7 @@ def m15_granular_auth_scopes_postgres(
             END IF;
             IF (
                 p_role = 'platform_admin'
+                OR p_tenant_id = '*'
                 OR v_scopes ?| ARRAY[
                     'admin', 'security:audit', 'memories:trust',
                     'auth:keys:list', 'auth:keys:create',
@@ -110,7 +115,7 @@ def m15_granular_auth_scopes_postgres(
                     'security:audit:read', 'security:audit:export',
                     'security:audit:prune'
                 ]
-            ) AND v_scope <> '*' THEN
+            ) AND v_scope IS DISTINCT FROM '*' THEN
                 RETURN FALSE;
             END IF;
             INSERT INTO public.api_keys (
