@@ -2050,13 +2050,13 @@ def prune_audit_trail(
     retention_seconds = days * 86400.0
     if (
         not math.isfinite(days)
-        or days < 0
         or not math.isfinite(retention_seconds)
     ):
         raise HTTPException(
             status_code=400,
-            detail="older_than_days must be finite, non-negative, and within range.",
+            detail="older_than_days must be finite and within range.",
         )
+    retention_seconds = max(0.0, retention_seconds)
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
     system_scope = security_manager.is_system_principal(principal)
