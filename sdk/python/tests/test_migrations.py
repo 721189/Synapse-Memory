@@ -4,8 +4,27 @@ import os
 import tempfile
 import unittest
 import sqlite3
+from unittest.mock import patch
 
 from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS
+from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
+
+
+class _RecordingMigrationCursor:
+    def __init__(self):
+        self.statements = []
+        self.rows = [
+            ("synapse_admin",),
+            ("synapse_app",),
+            ("public",),
+            (bytes.fromhex("ab" * 32),),
+        ]
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.rows.pop(0)
 
 
 class TestMigrations(unittest.TestCase):
@@ -53,6 +72,24 @@ class TestMigrations(unittest.TestCase):
             return {row[1] for row in cur.fetchall()}
         finally:
             conn.close()
+
+    def test_v14_audit_prune_function_rejects_non_finite_cutoffs(self):
+        cursor = _RecordingMigrationCursor()
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
+        }):
+            m14_auth_table_isolation_postgres(cursor)
+
+        generated_sql = "\\n".join(cursor.statements)
+        self.assertIn(
+            "IF p_before IS NULL OR p_before::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "RAISE EXCEPTION 'audit retention cutoff must be finite'",
+            generated_sql,
+        )
 
     def test_migrations_add_metadata_columns_and_ledger(self):
         applied = run_migrations(self._get_conn, is_postgres=False)
