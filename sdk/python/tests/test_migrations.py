@@ -476,6 +476,25 @@ class TestMigrations(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "history conflict at v14"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
+    def test_unknown_future_migration_version_fails_closed(self):
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, "
+                "applied_at DOUBLE PRECISION NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (17, "future_schema", 1.0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "unknown version v17"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
         self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
