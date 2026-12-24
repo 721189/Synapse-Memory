@@ -2024,7 +2024,14 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
                     "current_setting('app.subject_erasure_subject_refs'), "
                     "current_setting('app.subject_erasure_signature')"
                 )
-                old_capability = cur.fetchone()
+                capability_row = cur.fetchone()
+                old_capability = (
+                    tuple(capability_row[key] for key in (
+                        "current_setting", "current_setting_1", "current_setting_2"
+                    ))
+                    if hasattr(capability_row, "keys")
+                    else tuple(capability_row)
+                )
             conn.commit()
 
             with conn.cursor() as cur:
