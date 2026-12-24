@@ -300,6 +300,10 @@ class SynapseClient:
         )
 
     def list_memories(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError("limit must be an integer between 1 and 200")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
         return self._request("GET", f"/api/memories/list?limit={limit}&offset={offset}")
 
     def erase_subject(self, subject_id: str) -> Dict[str, Any]:
@@ -322,6 +326,8 @@ class SynapseClient:
         )
 
     def delete_memory(self, memory_id: str) -> Dict[str, Any]:
+        if not isinstance(memory_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", memory_id):
+            raise ValueError("memory_id must match [A-Za-z0-9._:-] and be 1–128 characters")
         return self._request("DELETE", f"/api/memories/{memory_id}")
 
     def retract_memory(self, memory_id: str, reason: str) -> Dict[str, Any]:

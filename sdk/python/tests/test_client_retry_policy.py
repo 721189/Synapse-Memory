@@ -172,6 +172,32 @@ class TestClientRetryPolicy(unittest.TestCase):
         self.assertIsNone(caught.exception.__cause__)
         self.assertTrue(caught.exception.__suppress_context__)
 
+    def test_delete_memory_rejects_invalid_path_ids_before_request(self):
+        invalid_ids = ("memory-1?tenant_id=other", "memory/1", "", None, 123)
+        with patch.object(self.client._session, "request") as request:
+            for memory_id in invalid_ids:
+                with self.subTest(memory_id=memory_id):
+                    with self.assertRaises(ValueError):
+                        self.client.delete_memory(memory_id)
+        request.assert_not_called()
+
+    def test_list_memories_rejects_query_injection_and_invalid_pagination(self):
+        invalid_arguments = (
+            ("50&tenant_id=other", 0),
+            (True, 0),
+            (0, 0),
+            (201, 0),
+            (50, "0&tenant_id=other"),
+            (50, True),
+            (50, -1),
+        )
+        with patch.object(self.client._session, "request") as request:
+            for limit, offset in invalid_arguments:
+                with self.subTest(limit=limit, offset=offset):
+                    with self.assertRaises(ValueError):
+                        self.client.list_memories(limit=limit, offset=offset)
+        request.assert_not_called()
+
     def test_invalid_retry_settings_are_rejected(self):
         with self.assertRaises(ValueError):
             SynapseClient(timeout=0)
