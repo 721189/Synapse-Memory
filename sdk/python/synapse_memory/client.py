@@ -163,8 +163,10 @@ class SynapseClient:
                             status=resp.status_code,
                             retryable=True,
                         )
+                    # Upstream error bodies may contain prompts, memory content, or
+                    # other tenant data. Never copy them into SDK exceptions.
                     last_error = SynapseError(
-                        f"Retryable {resp.status_code}: {resp.text[:200]}",
+                        f"Retryable HTTP {resp.status_code} from Synapse API",
                         status=resp.status_code,
                         retryable=True,
                     )
@@ -181,8 +183,9 @@ class SynapseClient:
                             except (TypeError, ValueError, OverflowError):
                                 retry_after = None
                 elif not resp.ok:
+                    # Do not expose untrusted upstream response bodies to callers.
                     raise SynapseError(
-                        f"Request failed {resp.status_code}: {resp.text[:500]}",
+                        f"Request failed with HTTP {resp.status_code}",
                         status=resp.status_code,
                     )
                 else:
@@ -196,7 +199,8 @@ class SynapseClient:
                     if isinstance(body, dict) and "success" in body and "data" in body:
                         if not body["success"]:
                             raise SynapseError(
-                                f"API error: {body.get('error')}", status=resp.status_code
+                                f"Synapse API reported an unsuccessful {method} {path} request",
+                                status=resp.status_code,
                             )
                         return body["data"]
                     return body
