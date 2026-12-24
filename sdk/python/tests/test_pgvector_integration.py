@@ -1613,6 +1613,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
             "erasure_receipts": "erasure_receipts_tenant_policy",
             "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+            "subject_ref_key_bindings": "subject_ref_key_bindings_tenant_policy",
         }
         conn = psycopg2.connect(self.app_url)
         try:
