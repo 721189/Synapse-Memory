@@ -467,8 +467,8 @@ class SubjectErasureService:
             raw = self._row_value(row, 2, "metadata_json") or "{}"
             try:
                 metadata = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise ErasureOperationError("trace_metadata_invalid") from exc
+            except (TypeError, ValueError):
+                raise ErasureOperationError("trace_metadata_invalid") from None
             if not isinstance(metadata, dict):
                 raise ErasureOperationError("trace_metadata_invalid")
             evidence = metadata.get("memory_evidence", [])
