@@ -401,6 +401,7 @@ def test_single_subject_ingestion_persists_key_binding_before_write(monkeypatch)
 
     payload = SimpleNamespace(
         content="synthetic subject-attributed memory",
+        tenant_id=None,
         subject_id="subject-binding-test",
         trust_level="unverified",
         category="interaction",
