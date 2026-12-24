@@ -204,7 +204,7 @@ class TestProvisioningContract(unittest.TestCase):
             runtime_exists=True, admin_exists=True,
             has_memories_table=True, current_owner=ADMIN,
             auth_tables=(),
-            append_only_tables=("erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"),
+            append_only_tables=("erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones", "subject_ref_key_bindings"),
         )
         statements = [sql for _label, sql, _params in plan]
         self.assertIn(
@@ -225,6 +225,14 @@ class TestProvisioningContract(unittest.TestCase):
         )
         self.assertIn(
             'GRANT SELECT, INSERT ON TABLE public.subject_erasure_tombstones TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.subject_ref_key_bindings TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.subject_ref_key_bindings FROM "synapse_app"',
             statements,
         )
 
