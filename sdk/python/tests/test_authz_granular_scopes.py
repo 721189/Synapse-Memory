@@ -721,6 +721,11 @@ class TestGranularAuthzScopes(unittest.TestCase):
             key for key in listed if key["key_id"] == target.key_id
         )
         self.assertFalse(bool(target_after.get("is_active", True)))
+        for replacement in active_replacements:
+            security_manager.revoke_api_key(
+                replacement["key_id"],
+                organization_id=target.organization_id,
+            )
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
         _, target = self.mint(
