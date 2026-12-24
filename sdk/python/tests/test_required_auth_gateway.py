@@ -115,8 +115,20 @@ class TestRequiredAuthAndGateway(unittest.TestCase):
             project_id="proj_test",
             tenant_id="tenant_alpha",
             scopes=["memories:read"],
-            ttl_days=-1  # Already expired
+            ttl_days=0  # Create without expiry, then expire the persisted row below.
         )
+        conn = security_manager._get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                security_manager._format_sql(
+                    "UPDATE api_keys SET expires_at = ? WHERE key_id = ?"
+                ),
+                (time.time() - 1.0, exp_rec.key_id),
+            )
+            conn.commit()
+        finally:
+            security_manager._return_connection(conn)
 
         headers = {"X-Synapse-API-Key": exp_token}
         resp = self.client.get("/api/memories", headers=headers)

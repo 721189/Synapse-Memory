@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -44,8 +45,9 @@ class APIKeyRecord:
     expires_at: Optional[float]
     created_at: float
     last_used_at: Optional[float]
-    # Owner identity bound to this key (user id or service principal id).
-    # Used to gate who may mint/rotate/revoke the key and what it may delegate.
+    # Creator/owner identity recorded for key lineage and lifecycle continuity.
+    # Authorization is enforced separately by role, scopes, and tenant hierarchy;
+    # owner_id is not currently an independent authorization boundary.
     owner_id: Optional[str] = None
 
 
@@ -74,7 +76,18 @@ _KEY_MINT_ROLES = frozenset({"platform_admin", "organization_admin", "workspace_
 
 # Scopes a non-platform caller may delegate. "admin" is never delegable
 # except by a platform_admin holding it.
-_ADMIN_ONLY_SCOPES = frozenset({"admin", "security:audit", "memories:trust"})
+_ADMIN_ONLY_SCOPES = frozenset({
+    "admin",
+    "security:audit",
+    "auth:keys:list",
+    "auth:keys:create",
+    "auth:keys:revoke",
+    "auth:keys:rotate",
+    "security:audit:read",
+    "security:audit:export",
+    "security:audit:prune",
+    "memories:trust",
+})
 
 # Canonical, closed allow-lists (F-01). Authorization is deny-by-default: a
 # role or scope that is not listed here is never granted, never delegated and
@@ -92,9 +105,13 @@ _ASSIGNABLE_ROLES = frozenset({
 _KNOWN_SCOPES = frozenset({
     "admin",
     "security:audit",
+    "auth:keys:list",
     "auth:keys:create",
     "auth:keys:rotate",
     "auth:keys:revoke",
+    "security:audit:read",
+    "security:audit:export",
+    "security:audit:prune",
     "memories:read",
     "memories:write",
     "memories:delete",
@@ -204,12 +221,17 @@ def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional
     stored role is never consulted — otherwise a delegated workspace key minted
     with role ``admin`` (or scopes ``["admin"]``) becomes a global key.
     """
-    if not requested_tenant:
-        return True
     if is_platform_admin(principal):
         return True
     bound = (principal.tenant_id or "").strip()
-    return bound == "*" or requested_tenant == bound
+    # A wildcard binding is a legacy broad grant, not an authorization role.
+    # Reject it even when the caller omits X-Tenant-ID; otherwise audit events
+    # can be attributed to the global "*" partition before route resolution.
+    if bound == "*":
+        return False
+    if not requested_tenant:
+        return True
+    return bool(bound) and requested_tenant == bound
 
 
 def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> bool:
@@ -224,6 +246,34 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
         return True
     scopes = set(principal.scopes or ())
     if required_scope in scopes:
+        return True
+    # Preserve platform-admin key-management compatibility explicitly. This
+    # does not grant audit access; audit operations always require a dedicated
+    # security:audit:* scope and the route separately enforces system identity.
+    if (
+        is_platform_admin(principal)
+        and required_scope in {
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+        }
+    ):
+        return True
+    # The pre-granular security:audit scope was an explicit broad audit grant.
+    # Preserve it only for the canonical platform-root principal; ordinary
+    # principals must receive each operation-specific audit scope explicitly.
+    if (
+        principal.organization_id == "org_root"
+        and principal.project_id == "proj_root"
+        and is_platform_admin(principal)
+        and "security:audit" in scopes
+        and required_scope in {
+            "security:audit:read",
+            "security:audit:export",
+            "security:audit:prune",
+        }
+    ):
         return True
     # Legacy admin is a memory-domain superuser, but trust elevation remains
     # an explicit capability: callers cannot self-promote evidence to medium,
@@ -317,6 +367,14 @@ def can_create_api_key(
         if leaked and caller_role != "platform_admin":
             return False, f"Scope(s) {leaked} require platform_admin; caller is '{caller_role}'."
 
+    # A wildcard tenant binding is deployment-wide, not merely
+    # organization-wide: tenant IDs are not joined back to organizations by
+    # the memory store. Only platform administrators may issue that binding.
+    # Legacy wildcard-bound non-platform keys are denied at request time too;
+    # operators must rotate or revoke them rather than preserving global reach.
+    if target_workspace == "*" and caller_role != "platform_admin":
+        return False, "Wildcard tenant bindings require platform_admin."
+
     # platform_admin is the only role that may mint across organizations.
     if caller_role == "platform_admin":
         return True, "Platform admin allowed."
@@ -328,6 +386,12 @@ def can_create_api_key(
     # Otherwise the caller is bound to a concrete workspace; restrict to that org.
     if target_org != principal.organization_id:
         return False, f"Organization boundary violation. Key organization {target_org} not controlled by caller {principal.organization_id}."
+
+    # Organization administrators may administer any project/workspace inside
+    # their own organization, but _can_delegate above still prevents them from
+    # granting a role or privileged scope above their authority.
+    if caller_role == "organization_admin":
+        return True, f"Organization admin for {target_org} allowed."
 
     # Workspace admins and below may only mint into workspaces they control:
     # the same workspace they are bound to (plus org-scoped workspaces where the
@@ -796,6 +860,60 @@ class SecurityManager:
                             "by the runtime role."
                         )
 
+                # The v15 migration extends the database-side scope
+                # allowlist and makes revocation a one-time state transition.
+                # Verify function bodies too: v14 has the same signatures and
+                # grants, so metadata-only checks would let an unmigrated DB
+                # start and then reject granular key creation at runtime.
+                create_signature = (
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,"
+                    "double precision,double precision,text)"
+                )
+                cur.execute(
+                    "SELECT pg_get_functiondef(to_regprocedure(%s))",
+                    (create_signature,),
+                )
+                create_definition_row = cur.fetchone()
+                create_definition = (
+                    str(create_definition_row[0]).lower()
+                    if create_definition_row and create_definition_row[0]
+                    else ""
+                )
+                required_granular_scopes = (
+                    "auth:keys:list",
+                    "auth:keys:create",
+                    "auth:keys:revoke",
+                    "auth:keys:rotate",
+                    "security:audit:read",
+                    "security:audit:export",
+                    "security:audit:prune",
+                )
+                if any(create_definition.count(scope) < 2 for scope in required_granular_scopes):
+                    raise RuntimeError(
+                        "Security violation: PostgreSQL auth key-creation function "
+                        "does not contain the v15 granular-scope allowlist and system-context guard."
+                    )
+
+                revoke_signature = "public.synapse_auth_revoke_key(text)"
+                cur.execute(
+                    "SELECT pg_get_functiondef(to_regprocedure(%s))",
+                    (revoke_signature,),
+                )
+                revoke_definition_row = cur.fetchone()
+                revoke_definition = (
+                    str(revoke_definition_row[0]).lower()
+                    if revoke_definition_row and revoke_definition_row[0]
+                    else ""
+                )
+                if (
+                    "k.is_active = 1" not in revoke_definition
+                    or "synapse_auth_context_valid" not in revoke_definition
+                ):
+                    raise RuntimeError(
+                        "Security violation: PostgreSQL auth-key revocation function "
+                        "does not enforce the v15 active-state compare-and-set."
+                    )
+
                 # Function existence and EXECUTE are checked independently of
                 # the row result: this call must succeed even on an empty table.
                 cur.execute(
@@ -807,7 +925,7 @@ class SecurityManager:
                 cur.execute("SELECT 1 FROM api_keys LIMIT 1")
 
             cur.execute("SELECT 1 FROM auth_audit_logs LIMIT 1")
-            logger.info("Auth schema validation passed: v14 table/RLS/function boundaries are intact.")
+            logger.info("Auth schema validation passed: v15 auth/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth schema validation failed: {e}") from e
@@ -951,7 +1069,7 @@ class SecurityManager:
         tenant_id: str = "default",
         scopes: Optional[List[str]] = None,
         role: str = "developer",
-        ttl_days: Optional[int] = 365,
+        ttl_days: Optional[float] = 365,
         owner_id: Optional[str] = None,
     ) -> Tuple[str, APIKeyRecord]:
         """
@@ -969,8 +1087,16 @@ class SecurityManager:
         full_token = f"syn_live_{key_id}_{secret_part}"
         key_hash = self.hash_secret(full_token)
 
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, (int, float)):
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+            ttl_value = float(ttl_days)
+            if not math.isfinite(ttl_value) or ttl_value < 0:
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+        else:
+            ttl_value = 0.0
         now = time.time()
-        expires_at = (now + (ttl_days * 86400)) if ttl_days else None
+        expires_at = (now + (ttl_value * 86400)) if ttl_value > 0 else None
         # NEVER auto-promote 'admin': the role/scopes above are authoritative and
         # come from the authenticated caller, so submitting role='admin' yields an
         # admin-scoped key only if that caller is actually allowed to delegate it.
@@ -1015,7 +1141,8 @@ class SecurityManager:
             )
             if self._is_postgres:
                 requires_system_scope = (
-                    record.role == "platform_admin"
+                    record.tenant_id == "*"
+                    or record.role == "platform_admin"
                     or bool(_ADMIN_ONLY_SCOPES.intersection(record.scopes))
                 )
                 if requires_system_scope:
@@ -1079,7 +1206,14 @@ class SecurityManager:
                         "org_root",
                         "proj_root",
                         "default",
-                        json.dumps(["admin", "memories:read", "memories:write", "memories:delete", "security:audit"]),
+                        json.dumps([
+                            "admin", "memories:read", "memories:write", "memories:delete",
+                            "security:audit",
+                            "auth:keys:list", "auth:keys:create",
+                            "auth:keys:revoke", "auth:keys:rotate",
+                            "security:audit:read", "security:audit:export",
+                            "security:audit:prune",
+                        ]),
                         "admin",
                         time.time()
                     ))
@@ -1167,9 +1301,9 @@ class SecurityManager:
             if revoked_or_expired is not None:
                 self._log_audit("key_env_master", requested_tenant_id or "default", route, action, revoked_or_expired, client_ip)
                 return False, None, "Environment master key is revoked or expired"
-            if required_scope and required_scope not in ("admin", "memories:read", "memories:write", "memories:delete", "security:audit"):
-                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
-                return False, None, f"Insufficient scopes. Required: {required_scope}"
+            # The environment master key is a platform-internal principal.
+            # Give it the granular operational scopes explicitly; do not treat
+            # legacy "admin" or "security:audit" as wildcard grants.
             admin_record = APIKeyRecord(
                 key_id="key_env_master",
                 key_hash=self.hash_secret(token),
@@ -1177,13 +1311,23 @@ class SecurityManager:
                 organization_id="org_system",
                 project_id="proj_system",
                 tenant_id=requested_tenant_id or "default",
-                scopes=["admin", "memories:read", "memories:write", "memories:delete", "security:audit"],
+                scopes=[
+                    "admin", "memories:read", "memories:write", "memories:delete",
+                    "security:audit",
+                    "auth:keys:list", "auth:keys:create",
+                    "auth:keys:revoke", "auth:keys:rotate",
+                    "security:audit:read", "security:audit:export",
+                    "security:audit:prune",
+                ],
                 role="platform_admin",
                 is_active=True,
                 expires_at=None,
                 created_at=time.time(),
                 last_used_at=time.time()
             )
+            if required_scope and not scope_satisfied(admin_record, required_scope):
+                self._log_audit("key_env_master", requested_tenant_id or "default", route, action, f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip)
+                return False, None, f"Insufficient scopes. Required: {required_scope}"
             self._log_audit(admin_record.key_id, requested_tenant_id or admin_record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, admin_record, "Authenticated"
 
@@ -1208,9 +1352,18 @@ class SecurityManager:
                         f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip
                     )
                     return False, record, f"Insufficient scopes. Required: {required_scope}"
-            if requested_tenant_id and not tenant_selection_allowed(record, requested_tenant_id):
+            if not tenant_selection_allowed(record, requested_tenant_id):
+                if record.tenant_id == "*":
+                    # Auth-audit RLS accepts organization scope identifiers;
+                    # attribute wildcard denials to the caller's organization,
+                    # never to the deployment-wide "*" partition or target.
+                    audit_tenant = record.organization_id or None
+                elif requested_tenant_id and requested_tenant_id != "*":
+                    audit_tenant = requested_tenant_id
+                else:
+                    audit_tenant = record.tenant_id
                 self._log_audit(
-                    record.key_id, requested_tenant_id, route, action,
+                    record.key_id, audit_tenant, route, action,
                     "DENIED_TENANT_MISMATCH", client_ip
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
@@ -1286,9 +1439,17 @@ class SecurityManager:
             # Tenant isolation (F-01): only the canonical platform_admin role may
             # act across tenants; an "admin" role/scope on a workspace-bound key
             # no longer widens the boundary.
-            if requested_tenant_id and not tenant_selection_allowed(record, requested_tenant_id):
+            if not tenant_selection_allowed(record, requested_tenant_id):
+                if record.tenant_id == "*":
+                    # Use the organization scope so its administrators can
+                    # inspect the denial without exposing the global partition.
+                    audit_tenant = record.organization_id or None
+                elif requested_tenant_id and requested_tenant_id != "*":
+                    audit_tenant = requested_tenant_id
+                else:
+                    audit_tenant = record.tenant_id
                 self._log_audit(
-                    record.key_id, requested_tenant_id, route, action,
+                    record.key_id, audit_tenant, route, action,
                     "DENIED_TENANT_MISMATCH", client_ip
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
@@ -1440,7 +1601,7 @@ class SecurityManager:
                 revoked = bool(row[0]) if row else False
             else:
                 sql = self._format_sql(
-                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ?"
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ? AND is_active = 1"
                 )
                 cur.execute(sql, (key_id,))
                 revoked = cur.rowcount > 0
@@ -1712,6 +1873,9 @@ class SecurityManager:
         self, limit: int = 100, tenant_id: Optional[str] = None, *,
         system_scope: bool = False,
     ) -> List[Dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("audit log limit must be a positive integer")
+        limit = min(limit, 50000)
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1771,6 +1935,9 @@ class SecurityManager:
         years-old tenant. Callers stream/export in pages keyed on the rows'
         `timestamp` values.
         """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("audit export limit must be a positive integer")
+        limit = min(limit, 50000)
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1792,7 +1959,7 @@ class SecurityManager:
             sql = self._format_sql(
                 f"SELECT * FROM auth_audit_logs {where} ORDER BY timestamp ASC LIMIT ?"
             )
-            params.append(min(limit, 50000))
+            params.append(limit)
             cur.execute(sql, tuple(params))
             return [
                 dict(row) if not isinstance(row, (tuple, list)) else {
@@ -1823,7 +1990,14 @@ class SecurityManager:
         tenant-bound admins must not be able to destroy other tenants'
         audit evidence. None (system principals only) prunes globally.
         """
-        cutoff = time.time() - max(0.0, float(older_than_seconds))
+        if isinstance(older_than_seconds, bool):
+            raise ValueError("older_than_seconds must be a number, not a boolean")
+        retention_seconds = float(older_than_seconds)
+        if not math.isfinite(retention_seconds):
+            raise ValueError("older_than_seconds must be finite")
+        # Preserve the established contract: a negative interval is treated
+        # as zero days (prune rows older than now), not as an invalid request.
+        cutoff = time.time() - max(0.0, retention_seconds)
         conn = self._get_connection()
         try:
             cur = conn.cursor()

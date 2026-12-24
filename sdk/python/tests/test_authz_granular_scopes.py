@@ -1,0 +1,1287 @@
+"""Regression tests for granular API-key and audit authorization (issue #118)."""
+import uuid
+import unittest
+import os
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.core.auth import (
+    APIKeyRecord,
+    can_create_api_key,
+    scope_satisfied,
+    tenant_selection_allowed,
+)
+
+
+class TestGranularAuthzScopes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        self._tokens = []
+
+    def tearDown(self):
+        for token, record in self._tokens:
+            try:
+                security_manager.revoke_api_key(
+                    record.key_id, organization_id=record.organization_id
+                )
+            except Exception:
+                pass
+
+    def mint(self, *, org="org_issue118", project="proj_issue118",
+             tenant="tenant_issue118_a", role="workspace_admin", scopes=None,
+             ttl_days=365, owner_id=None):
+        token, record = security_manager.generate_api_key(
+            name=f"issue118-{uuid.uuid4().hex[:10]}",
+            organization_id=org,
+            project_id=project,
+            tenant_id=tenant,
+            scopes=scopes or ["memories:read"],
+            role=role,
+            ttl_days=ttl_days,
+            owner_id=owner_id,
+        )
+        self._tokens.append((token, record))
+        return token, record
+
+    @staticmethod
+    def headers(token, tenant):
+        return {"X-Synapse-API-Key": token, "X-Tenant-ID": tenant}
+
+    def test_legacy_admin_scope_cannot_access_privileged_routes(self):
+        token, _ = self.mint(role="workspace_admin", scopes=["admin"])
+        headers = self.headers(token, "tenant_issue118_a")
+
+        responses = [
+            self.client.get("/api/auth/keys", headers=headers),
+            self.client.post("/api/auth/keys/revoke", json={"key_id": "missing"}, headers=headers),
+            self.client.post("/api/auth/keys/rotate", json={"key_id": "missing"}, headers=headers),
+            self.client.get("/api/auth/audit", headers=headers),
+            self.client.get("/api/auth/audit/export", headers=headers),
+            self.client.post("/api/auth/audit/prune", json={}, headers=headers),
+        ]
+        self.assertTrue(
+            all(response.status_code == 403 for response in responses),
+            [response.status_code for response in responses],
+        )
+
+    def test_workspace_admin_listing_is_project_and_tenant_scoped(self):
+        _, own = self.mint(tenant="tenant_issue118_a", project="proj_issue118")
+        _, other_tenant = self.mint(
+            tenant="tenant_issue118_b", project="proj_issue118"
+        )
+        _, other_project = self.mint(
+            tenant="tenant_issue118_a", project="proj_issue118_other"
+        )
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            project="proj_issue118",
+            role="workspace_admin",
+            scopes=["auth:keys:list"],
+        )
+
+        response = self.client.get(
+            "/api/auth/keys", headers=self.headers(token, "tenant_issue118_a")
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        keys = response.json()["data"]["keys"]
+        visible_ids = {item["key_id"] for item in keys}
+        self.assertIn(own.key_id, visible_ids)
+        self.assertNotIn(other_tenant.key_id, visible_ids)
+        self.assertNotIn(other_project.key_id, visible_ids)
+
+        # A lower-level principal with a deliberately provisioned list scope
+        # must remain confined to the same project + tenant pair.
+        developer_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            project="proj_issue118",
+            role="developer",
+            scopes=["auth:keys:list"],
+        )
+        developer_response = self.client.get(
+            "/api/auth/keys",
+            headers=self.headers(developer_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(developer_response.status_code, 200, developer_response.text)
+        developer_ids = {
+            item["key_id"] for item in developer_response.json()["data"]["keys"]
+        }
+        self.assertIn(own.key_id, developer_ids)
+        self.assertNotIn(other_tenant.key_id, developer_ids)
+        self.assertNotIn(other_project.key_id, developer_ids)
+
+    def test_workspace_admin_cannot_revoke_or_rotate_keys_outside_project_tenant_boundary(self):
+        targets = [
+            self.mint(
+                tenant="tenant_issue118_a",
+                project="proj_issue118_other",
+                role="developer",
+                scopes=["memories:read"],
+            ),
+            self.mint(
+                tenant="tenant_issue118_other",
+                project="proj_issue118",
+                role="developer",
+                scopes=["memories:read"],
+            ),
+        ]
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            project="proj_issue118",
+            role="workspace_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        missing_revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": "definitely-missing-key"},
+            headers=headers,
+        )
+        missing_rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": "definitely-missing-key"},
+            headers=headers,
+        )
+        self.assertEqual(missing_revoke.status_code, 200, missing_revoke.text)
+        self.assertEqual(missing_revoke.json()["data"]["status"], "NOT_FOUND")
+        self.assertEqual(missing_rotate.status_code, 404, missing_rotate.text)
+
+        for target_token, target in targets:
+            with self.subTest(project=target.project_id, tenant=target.tenant_id):
+                revoke = self.client.post(
+                    "/api/auth/keys/revoke",
+                    json={"key_id": target.key_id},
+                    headers=headers,
+                )
+                rotate = self.client.post(
+                    "/api/auth/keys/rotate",
+                    json={"key_id": target.key_id},
+                    headers=headers,
+                )
+
+                self.assertEqual(revoke.status_code, missing_revoke.status_code, revoke.text)
+                self.assertEqual(
+                    revoke.json()["data"]["status"],
+                    missing_revoke.json()["data"]["status"],
+                )
+                self.assertEqual(rotate.status_code, missing_rotate.status_code, rotate.text)
+                self.assertFalse(rotate.json()["success"])
+                self.assertEqual(rotate.json()["error"], missing_rotate.json()["error"])
+
+                valid, record, reason = security_manager.validate_api_key(
+                    token=target_token,
+                    required_scope="memories:read",
+                    requested_tenant_id=target.tenant_id,
+                    route="/test/out-of-boundary-key-still-active",
+                    action="GET",
+                )
+                self.assertTrue(valid, reason)
+                self.assertEqual(record.key_id, target.key_id)
+
+    def test_organization_admin_can_list_only_its_organization(self):
+        _, same_org = self.mint(tenant="tenant_issue118_b")
+        _, other_org = self.mint(org="org_issue118_other", tenant="tenant_issue118_c")
+        token, _ = self.mint(
+            tenant="tenant_issue118_admin",
+            role="organization_admin",
+            scopes=["auth:keys:list"],
+        )
+
+        response = self.client.get(
+            "/api/auth/keys",
+            headers=self.headers(token, "tenant_issue118_admin"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        visible_ids = {item["key_id"] for item in response.json()["data"]["keys"]}
+        self.assertIn(same_org.key_id, visible_ids)
+        self.assertNotIn(other_org.key_id, visible_ids)
+
+    def test_platform_admin_compatibility_is_key_management_only(self):
+        token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["memories:read"],
+        )
+        headers = self.headers(token, "*")
+        keys_response = self.client.get("/api/auth/keys", headers=headers)
+        self.assertEqual(keys_response.status_code, 200, keys_response.text)
+        audit_response = self.client.get("/api/auth/audit", headers=headers)
+        self.assertEqual(audit_response.status_code, 403, audit_response.text)
+
+    def test_platform_admin_with_audit_scope_still_cannot_access_global_audit(self):
+        token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=[
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ],
+        )
+        headers = self.headers(token, "*")
+
+        read = self.client.get("/api/auth/audit", headers=headers)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        prune = self.client.post(
+            "/api/auth/audit/prune",
+            json={"older_than_days": 30},
+            headers=headers,
+        )
+
+        self.assertEqual(read.status_code, 403, read.text)
+        self.assertEqual(export.status_code, 403, export.text)
+        self.assertEqual(prune.status_code, 403, prune.text)
+
+    def test_system_principal_needs_explicit_audit_scope(self):
+        token, _ = self.mint(
+            org="org_system",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["security:audit:read"],
+        )
+        response = self.client.get(
+            "/api/auth/audit", headers=self.headers(token, "*")
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune(self):
+        token, _ = self.mint(
+            org="org_system",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=[
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ],
+        )
+        headers = self.headers(token, "*")
+
+        with (
+            patch.object(security_manager, "get_audit_logs", return_value=[]) as get_logs,
+            patch.object(security_manager, "export_audit_logs", return_value=[]) as export_logs,
+            patch.object(security_manager, "prune_audit_logs", return_value=0) as prune_logs,
+            patch.object(security_manager, "log_audit_action", return_value=True),
+        ):
+            read = self.client.get("/api/auth/audit", headers=headers)
+            export = self.client.get("/api/auth/audit/export", headers=headers)
+            prune = self.client.post(
+                "/api/auth/audit/prune",
+                json={"older_than_days": 30},
+                headers=headers,
+            )
+
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(export.status_code, 200, export.text)
+        self.assertEqual(prune.status_code, 200, prune.text)
+        get_logs.assert_called_once_with(
+            limit=50, tenant_id=None, system_scope=True
+        )
+        export_logs.assert_called_once_with(
+            tenant_id=None, since=None, limit=5000, system_scope=True
+        )
+        prune_logs.assert_called_once_with(
+            older_than_seconds=30 * 86400.0,
+            tenant_id=None,
+            system_scope=True,
+        )
+
+    def test_only_platform_admin_can_delegate_granular_privileged_scopes(self):
+        workspace_admin = APIKeyRecord(
+            key_id="workspace-admin",
+            key_hash="",
+            name="workspace",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["auth:keys:create"],
+            role="workspace_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            workspace_admin,
+            target_org="org_issue118",
+            target_workspace="tenant_issue118_a",
+            requested_role="developer",
+            requested_scopes=["auth:keys:list"],
+        )
+        self.assertFalse(allowed)
+        self.assertIn("require platform_admin", reason)
+
+        organization_admin = APIKeyRecord(
+            key_id="organization-admin",
+            key_hash="",
+            name="organization",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["auth:keys:create"],
+            role="organization_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            organization_admin,
+            target_org="org_issue118",
+            target_workspace="*",
+            requested_role="developer",
+            requested_scopes=["memories:read"],
+        )
+        self.assertFalse(allowed)
+        self.assertIn("Wildcard tenant bindings require platform_admin", reason)
+
+        platform_admin = APIKeyRecord(
+            key_id="platform-admin",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["auth:keys:create"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            platform_admin,
+            target_org="org_issue118",
+            target_workspace="tenant_issue118_a",
+            requested_role="workspace_admin",
+            requested_scopes=["auth:keys:list", "security:audit:read"],
+        )
+        self.assertTrue(allowed, reason)
+        wildcard_allowed, wildcard_reason = can_create_api_key(
+            platform_admin,
+            target_org="org_issue118",
+            target_workspace="*",
+            requested_role="developer",
+            requested_scopes=["memories:read"],
+        )
+        self.assertTrue(wildcard_allowed, wildcard_reason)
+
+    def test_organization_admin_cannot_mint_wildcard_tenant_key(self):
+        caller_token, _ = self.mint(
+            tenant="*",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        with patch.object(
+            security_manager, "_log_audit", return_value="audit_test"
+        ) as audit:
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "forbidden-global-tenant-key",
+                    "organization_id": "org_issue118",
+                    "project_id": "proj_issue118",
+                    "tenant_id": "*",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers=self.headers(caller_token, "tenant_issue118_b"),
+            )
+        self.assertEqual(response.status_code, 403, response.text)
+        audit.assert_called_once()
+        self.assertEqual(audit.call_args.args[1], "org_issue118")
+        self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
+
+    def test_cached_wildcard_key_without_tenant_is_denied_without_global_audit(self):
+        token, record = self.mint(
+            tenant="*",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        security_manager._cache_key(record.key_hash, time.time(), record)
+        with patch.object(
+            security_manager, "_log_audit", return_value="audit_test"
+        ) as audit:
+            valid, returned, reason = security_manager.validate_api_key(
+                token,
+                required_scope="auth:keys:create",
+                requested_tenant_id=None,
+                route="/api/auth/keys/create",
+                action="POST",
+            )
+        self.assertFalse(valid)
+        self.assertIs(returned, record)
+        self.assertIn("Tenant authorization boundary violation", reason)
+        audit.assert_called_once()
+        self.assertEqual(audit.call_args.args[1], "org_issue118")
+        self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
+
+    def test_wildcard_org_admin_without_tenant_cannot_write_global_audit_partition(self):
+        caller_token, _ = self.mint(
+            tenant="*",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        for request_tenant in (None, "*"):
+            with self.subTest(request_tenant=request_tenant):
+                headers = {"X-Synapse-API-Key": caller_token}
+                if request_tenant is not None:
+                    headers["X-Tenant-ID"] = request_tenant
+                with patch.object(
+                    security_manager, "_log_audit", return_value="audit_test"
+                ) as audit:
+                    response = self.client.post(
+                        "/api/auth/keys/create",
+                        json={
+                            "name": "forbidden-unscoped-wildcard-key",
+                            "organization_id": "org_issue118",
+                            "project_id": "proj_issue118",
+                            "tenant_id": "*",
+                            "role": "developer",
+                            "scopes": ["memories:read"],
+                        },
+                        headers=headers,
+                    )
+                self.assertEqual(response.status_code, 403, response.text)
+                audit.assert_called_once()
+                self.assertEqual(audit.call_args.args[1], "org_issue118")
+                self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
+
+    def test_platform_admin_can_mint_wildcard_tenant_key(self):
+        caller_token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "platform-global-tenant-key",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118",
+                "tenant_id": "*",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["tenant_id"], "*")
+        security_manager.revoke_api_key(
+            response.json()["data"]["key_id"],
+            organization_id="org_issue118",
+        )
+
+    def test_environment_master_supports_only_explicit_granular_privileges(self):
+        token = "test-env-master-token"
+        scopes = [
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+            "security:audit:read",
+            "security:audit:export",
+            "security:audit:prune",
+        ]
+        with patch.dict(os.environ, {
+            "SYNAPSE_API_KEY": token,
+            "SYNAPSE_ALLOW_ENV_MASTER_KEY": "true",
+        }), patch.object(
+            security_manager, "_env_master_revoked_or_expired", return_value=None
+        ), patch.object(security_manager, "_log_audit"):
+            for required_scope in scopes:
+                with self.subTest(required_scope=required_scope):
+                    valid, record, reason = security_manager.validate_api_key(
+                        token=token,
+                        required_scope=required_scope,
+                        requested_tenant_id="tenant_issue118_system",
+                        route="/test",
+                        action="GET",
+                    )
+                    self.assertTrue(valid, reason)
+                    self.assertIsNotNone(record)
+                    self.assertEqual(record.key_id, "key_env_master")
+                    self.assertTrue(security_manager.is_system_principal(record))
+
+    def test_environment_master_does_not_gain_unknown_scope(self):
+        token = "test-env-master-token"
+        with patch.dict(os.environ, {
+            "SYNAPSE_API_KEY": token,
+            "SYNAPSE_ALLOW_ENV_MASTER_KEY": "true",
+        }), patch.object(
+            security_manager, "_env_master_revoked_or_expired", return_value=None
+        ), patch.object(security_manager, "_log_audit"):
+            valid, record, reason = security_manager.validate_api_key(
+                token=token,
+                required_scope="security:audit:delete",
+                requested_tenant_id="tenant_issue118_system",
+                route="/test",
+                action="DELETE",
+            )
+            self.assertFalse(valid)
+            self.assertIsNone(record)
+            self.assertIn("Insufficient scopes", reason)
+
+    def test_organization_admin_can_create_key_in_another_own_workspace(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "org-admin-cross-workspace",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118_other",
+                "tenant_id": "tenant_issue118_b",
+                "role": "workspace_admin",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["data"]["tenant_id"],
+            "tenant_issue118_b",
+        )
+        security_manager.revoke_api_key(
+            response.json()["data"]["key_id"],
+            organization_id="org_issue118",
+        )
+
+    def test_organization_admin_cannot_create_key_in_another_organization(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "org-admin-cross-org-denied",
+                "organization_id": "org_other",
+                "project_id": "proj_other",
+                "tenant_id": "tenant_other",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
+    def test_audit_prune_rejects_non_finite_and_negative_retention(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:prune"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        for invalid_days in ("NaN", "Infinity", "-Infinity", "1e308", True, False):
+            with patch.object(
+                security_manager, "prune_audit_logs", return_value=0
+            ) as prune:
+                response = self.client.post(
+                    "/api/auth/audit/prune",
+                    json={"older_than_days": invalid_days},
+                    headers=headers,
+                )
+                self.assertEqual(
+                    response.status_code,
+                    400,
+                    f"{invalid_days}: {response.text}",
+                )
+                prune.assert_not_called()
+
+        for invalid_seconds in (float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(ValueError):
+                security_manager.prune_audit_logs(
+                    older_than_seconds=invalid_seconds,
+                    tenant_id="tenant_issue118_a",
+                )
+
+    def test_audit_read_and_export_reject_non_positive_limits(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        for invalid_limit in ("0", "-1"):
+            with patch.object(
+                security_manager, "get_audit_logs", return_value=[]
+            ) as read_logs, patch.object(
+                security_manager, "export_audit_logs", return_value=[]
+            ) as export_logs:
+                read_response = self.client.get(
+                    f"/api/auth/audit?limit={invalid_limit}",
+                    headers=headers,
+                )
+                export_response = self.client.get(
+                    f"/api/auth/audit/export?limit={invalid_limit}",
+                    headers=headers,
+                )
+                self.assertEqual(read_response.status_code, 400, read_response.text)
+                self.assertEqual(export_response.status_code, 400, export_response.text)
+                read_logs.assert_not_called()
+                export_logs.assert_not_called()
+
+        with self.assertRaises(ValueError):
+            security_manager.get_audit_logs(
+                limit=-1,
+                tenant_id="tenant_issue118_a",
+            )
+        with self.assertRaises(ValueError):
+            security_manager.export_audit_logs(
+                limit=0,
+                tenant_id="tenant_issue118_a",
+            )
+
+    def test_key_lifecycle_routes_emit_audit_events_without_secrets(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=[
+                "auth:keys:create",
+                "auth:keys:revoke",
+                "auth:keys:rotate",
+            ],
+        )
+        _, revoke_target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        _, rotate_target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        with patch.object(
+            security_manager, "log_audit_action", return_value=True
+        ) as audit:
+            create = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "audited-create",
+                    "organization_id": "org_issue118",
+                    "project_id": "proj_issue118",
+                    "tenant_id": "tenant_issue118_b",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers=headers,
+            )
+            self.assertEqual(create.status_code, 200, create.text)
+            created_key_id = create.json()["data"]["key_id"]
+            created_secret = create.json()["data"]["api_key"]
+
+            revoke = self.client.post(
+                "/api/auth/keys/revoke",
+                json={"key_id": revoke_target.key_id},
+                headers=headers,
+            )
+            self.assertEqual(revoke.status_code, 200, revoke.text)
+
+            rotate = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": rotate_target.key_id},
+                headers=headers,
+            )
+            self.assertEqual(rotate.status_code, 200, rotate.text)
+            replacement_key_id = rotate.json()["data"]["key_id"]
+            replacement_secret = rotate.json()["data"]["api_key"]
+
+        actions = [call.kwargs["action"] for call in audit.call_args_list]
+        self.assertEqual(
+            actions,
+            ["API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_ROTATE"],
+        )
+        self.assertEqual(
+            audit.call_args_list[0].kwargs["resource"],
+            created_key_id,
+        )
+        self.assertEqual(
+            audit.call_args_list[0].kwargs["tenant_id"],
+            "tenant_issue118_b",
+        )
+        self.assertEqual(
+            audit.call_args_list[1].kwargs["resource"],
+            revoke_target.key_id,
+        )
+        self.assertEqual(
+            audit.call_args_list[1].kwargs["tenant_id"],
+            "tenant_issue118_a",
+        )
+        self.assertEqual(
+            audit.call_args_list[2].kwargs["resource"],
+            f"{rotate_target.key_id}->{replacement_key_id}",
+        )
+        self.assertEqual(
+            audit.call_args_list[2].kwargs["tenant_id"],
+            "tenant_issue118_a",
+        )
+        self.assertNotIn(created_secret, repr(audit.call_args_list))
+        self.assertNotIn(replacement_secret, repr(audit.call_args_list))
+        security_manager.revoke_api_key(
+            created_key_id, organization_id="org_issue118"
+        )
+        security_manager.revoke_api_key(
+            replacement_key_id, organization_id="org_issue118"
+        )
+
+    def test_organization_admin_can_manage_keys_across_own_workspaces(self):
+        revoke_token, revoke_target = self.mint(
+            project="proj_issue118_other",
+            tenant="tenant_issue118_b",
+            role="workspace_admin",
+            scopes=["memories:read"],
+        )
+        rotate_token, rotate_target = self.mint(
+            project="proj_issue118_other",
+            tenant="tenant_issue118_b",
+            role="workspace_admin",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": revoke_target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(revoke.status_code, 200, revoke.text)
+        self.assertEqual(revoke.json()["data"]["status"], "REVOKED")
+
+        rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": rotate_target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(rotate.status_code, 200, rotate.text)
+        self.assertEqual(rotate.json()["data"]["status"], "ROTATED")
+        new_key_id = rotate.json()["data"]["key_id"]
+        security_manager.revoke_api_key(
+            new_key_id, organization_id="org_issue118"
+        )
+
+    def test_lower_role_cannot_revoke_or_rotate_higher_privilege_key(self):
+        target_token, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(revoke.status_code, 403, revoke.text)
+
+        rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(rotate.status_code, 403, rotate.text)
+
+        valid, record, reason = security_manager.validate_api_key(
+            token=target_token,
+            required_scope="memories:read",
+            requested_tenant_id="tenant_issue118_a",
+            route="/test/target-still-active",
+            action="GET",
+        )
+        self.assertTrue(valid, reason)
+        self.assertEqual(record.key_id, target.key_id)
+
+    def test_concurrent_rotation_allows_exactly_one_replacement(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, caller_record = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+        original_revoke = security_manager.revoke_api_key
+        both_ready_to_revoke = threading.Barrier(2)
+
+        def synchronized_revoke(key_id, organization_id=None):
+            if key_id == target.key_id:
+                # Both requests must finish creating their replacement before
+                # either can win the old-key compare-and-set transition.
+                both_ready_to_revoke.wait(timeout=10)
+            return original_revoke(key_id, organization_id=organization_id)
+
+        with patch.object(
+            security_manager, "revoke_api_key", side_effect=synchronized_revoke
+        ):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = [
+                    executor.submit(
+                        self.client.post,
+                        "/api/auth/keys/rotate",
+                        json={"key_id": target.key_id},
+                        headers=headers,
+                    )
+                    for _ in range(2)
+                ]
+                responses = [future.result(timeout=20) for future in futures]
+
+        self.assertEqual(
+            sorted(response.status_code for response in responses),
+            [200, 409],
+            [response.status_code for response in responses],
+        )
+        listed = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        active_replacements = [
+            key for key in listed
+            if key.get("owner_id") == caller_record.key_id and key.get("key_id") != target.key_id
+            and bool(key.get("is_active", True))
+        ]
+        # The caller key is the owner of delegated keys; the target's owner is
+        # not assumed. Exactly one newly issued replacement may remain active.
+        self.assertEqual(len(active_replacements), 1)
+        target_after = next(
+            key for key in listed if key["key_id"] == target.key_id
+        )
+        self.assertFalse(bool(target_after.get("is_active", True)))
+        for replacement in active_replacements:
+            security_manager.revoke_api_key(
+                replacement["key_id"],
+                organization_id=target.organization_id,
+            )
+
+    def test_rotation_cannot_resurrect_a_revoked_key(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        self.assertTrue(
+            security_manager.revoke_api_key(
+                target.key_id, organization_id=target.organization_id
+            )
+        )
+        before_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        after_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        self.assertEqual(after_ids, before_ids)
+
+    def test_rotation_preserves_original_expiry_deadline(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=0.02,
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        replacement_id = response.json()["data"]["key_id"]
+        replacement = next(
+            key for key in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            ) if key["key_id"] == replacement_id
+        )
+        self.assertLessEqual(replacement["expires_at"], target.expires_at)
+
+    def test_rotation_preserves_unbounded_expiry_and_owner(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=0,
+        )
+        caller_token, caller = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        self.assertIsNone(target.expires_at)
+
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        replacement_id = response.json()["data"]["key_id"]
+        replacement = next(
+            key for key in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            ) if key["key_id"] == replacement_id
+        )
+        self.assertIsNone(replacement["expires_at"])
+        self.assertEqual(replacement["owner_id"], caller.key_id)
+
+    def test_rotation_preserves_original_owner_lineage(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=0,
+            owner_id="original-creator-identity",
+        )
+        caller_token, caller = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        replacement_id = response.json()["data"]["key_id"]
+        replacement = next(
+            key for key in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            ) if key["key_id"] == replacement_id
+        )
+        self.assertEqual(replacement["owner_id"], "original-creator-identity")
+        self.assertNotEqual(replacement["owner_id"], caller.key_id)
+
+    def test_key_creation_rejects_invalid_ttl_values(self):
+        for ttl_days in (float("nan"), float("inf"), float("-inf"), -1, True):
+            with self.subTest(ttl_days=ttl_days):
+                with self.assertRaises(ValueError):
+                    self.mint(
+                        tenant="tenant_issue118_a",
+                        role="developer",
+                        scopes=["memories:read"],
+                        ttl_days=ttl_days,
+                    )
+
+    def test_rotation_rejects_non_finite_expiry(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        rows = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        target_row = next(row for row in rows if row["key_id"] == target.key_id)
+        target_row["expires_at"] = float("nan")
+        with patch.object(security_manager, "list_api_keys", return_value=[target_row]):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
+        self.assertEqual(response.status_code, 409, response.text)
+
+    def test_rotation_cannot_revive_an_expired_key(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        rows = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        target_row = next(row for row in rows if row["key_id"] == target.key_id)
+        target_row["expires_at"] = time.time() - 1.0
+        before_ids = {row["key_id"] for row in rows}
+        with patch.object(security_manager, "list_api_keys", return_value=[target_row]):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
+        self.assertEqual(response.status_code, 409, response.text)
+        after_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        self.assertEqual(after_ids, before_ids)
+
+    def test_rotation_aborts_if_another_actor_revokes_target_first(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        before_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        original_revoke = security_manager.revoke_api_key
+
+        def revoke_as_concurrent_winner(key_id, organization_id=None):
+            if key_id == target.key_id:
+                self.assertTrue(
+                    original_revoke(key_id, organization_id=organization_id)
+                )
+                return False
+            return original_revoke(key_id, organization_id=organization_id)
+
+        with patch.object(
+            security_manager,
+            "revoke_api_key",
+            side_effect=revoke_as_concurrent_winner,
+        ):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
+
+        self.assertEqual(response.status_code, 409, response.text)
+        after = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        new_rows = [row for row in after if row["key_id"] not in before_ids]
+        self.assertEqual(len(new_rows), 1)
+        self.assertFalse(new_rows[0]["is_active"])
+
+    def test_tenant_audit_scope_cannot_read_another_tenant(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read"],
+        )
+        with patch.object(
+            security_manager, "get_audit_logs", return_value=[]
+        ) as get_logs:
+            response = self.client.get(
+                "/api/auth/audit",
+                headers=self.headers(token, "tenant_issue118_a"),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            get_logs.assert_called_once_with(
+                limit=50,
+                tenant_id="tenant_issue118_a",
+                system_scope=False,
+            )
+
+            get_logs.reset_mock()
+            cross_tenant = self.client.get(
+                "/api/auth/audit",
+                headers=self.headers(token, "tenant_issue118_b"),
+            )
+            self.assertEqual(cross_tenant.status_code, 403, cross_tenant.text)
+            get_logs.assert_not_called()
+
+    def test_legacy_audit_scope_compatibility_is_limited_to_platform_root(self):
+        root = APIKeyRecord(
+            key_id="key_root_bootstrap",
+            key_hash="",
+            name="legacy root bootstrap",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="default",
+            scopes=["security:audit"],
+            role="admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(scope_satisfied(root, "security:audit:read"))
+        self.assertTrue(scope_satisfied(root, "security:audit:export"))
+        self.assertTrue(scope_satisfied(root, "security:audit:prune"))
+
+        workspace = APIKeyRecord(
+            key_id="legacy-workspace-audit",
+            key_hash="",
+            name="legacy workspace",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["security:audit"],
+            role="workspace_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(scope_satisfied(workspace, "security:audit:read"))
+
+    def test_admin_scope_does_not_satisfy_new_authz_scopes(self):
+        legacy = APIKeyRecord(
+            key_id="legacy-admin",
+            key_hash="",
+            name="legacy",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["admin"],
+            role="workspace_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(scope_satisfied(legacy, "auth:keys:list"))
+        self.assertFalse(scope_satisfied(legacy, "security:audit:read"))
+        self.assertFalse(tenant_selection_allowed(legacy, "tenant_issue118_b"))
+
+    def test_platform_admin_does_not_receive_unknown_key_management_scopes(self):
+        principal = APIKeyRecord(
+            key_id="platform-admin-unknown-scope",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        for known_scope in (
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+        ):
+            self.assertTrue(scope_satisfied(principal, known_scope))
+        self.assertFalse(scope_satisfied(principal, "auth:keys:delete"))
+        self.assertFalse(scope_satisfied(principal, "auth:keys:admin"))
+
+    def test_legacy_audit_compatibility_is_root_binding_only(self):
+        non_root_system = APIKeyRecord(
+            key_id="non-root-system-legacy-audit",
+            key_hash="",
+            name="non-root system",
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["security:audit"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(scope_satisfied(non_root_system, "security:audit"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:read"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:export"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:prune"))
+
+
+    def test_key_creation_omitted_bindings_inherit_callers_boundary(self):
+        caller_token, caller = self.mint(
+            org="org_issue118_nondefault",
+            project="proj_issue118_nondefault",
+            tenant="tenant_issue118_nondefault",
+            role="workspace_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "inherits-caller-boundary",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_nondefault"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        created = response.json()["data"]
+        self.assertEqual(created["tenant_id"], caller.tenant_id)
+        self.assertEqual(created["scopes"], ["memories:read"])
+        rows = security_manager.list_api_keys(
+            organization_id=caller.organization_id
+        )
+        created_row = next(row for row in rows if row["key_id"] == created["key_id"])
+        self.assertEqual(created_row["project_id"], caller.project_id)
+        security_manager.revoke_api_key(
+            created["key_id"], organization_id=caller.organization_id
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

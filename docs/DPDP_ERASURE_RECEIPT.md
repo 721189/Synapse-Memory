@@ -2,6 +2,22 @@
 
 This feature adds subject-scoped deletion and a signed evidence receipt to Synapse Memory. It is technical infrastructure, not a legal certification or a guarantee about systems outside the configured database.
 
+## Migration lineage and upgrade safety
+
+The integrated migration sequence assigns one immutable purpose to each version:
+v14 isolates API-key and authentication-audit tables, v15 updates database
+authorization functions for granular scopes, and v16 adds immutable
+subject-reference key-version bindings. The migration runner validates both
+version numbers and recorded migration names. If a database records a
+different migration name for an already-used version (for example, an
+experimental v14 subject-key-binding migration), migration fails closed.
+Do not edit `schema_migrations` by hand or continue with a mixed history.
+Back up the database, verify the recorded version/name and existing table
+schema, then use a reviewed recovery procedure that preserves existing
+key-binding data while applying the missing v14/v15 controls and v16
+migration. Re-run database-role provisioning and validate runtime RLS and
+grants before restoring traffic.
+
 ## 1. Configure subject-reference keys
 
 Generate at least 32 random bytes and base64-encode them:
@@ -22,7 +38,7 @@ Generate the tombstone key independently using the same `secrets.token_bytes(32)
 
 Schema migration v12 stores the tenant reference derived from this stable key in the per-tenant receipt-chain head. Existing bindings are backfilled from signed receipt payloads. The PostgreSQL migration requires the configured non-superuser migration role to own both receipt tables; within the same migration transaction it temporarily removes FORCE ROW LEVEL SECURITY while holding the table locks, reads all tenant histories, and restores FORCE before commit. It does not grant BYPASSRLS or change runtime policies. Conflicting tenant bindings, unbound legacy receipts, historical orphan chain heads, or unexpected table ownership stop the migration. A pre-v12 empty chain-head row with no receipt hash, receipt row, or tombstone is discarded because it carries no erasure history and can be safely rebound on first use. After migration, subject-attributed API ingestion and erasure fail closed when the configured key does not match the stored binding. Restore the original tombstone key; do not generate a replacement to get the service running. Re-run PostgreSQL role provisioning after migration so the runtime role has no direct UPDATE permission on the chain-head table.
 
-Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable. The erasure service checks the tenant's stored memory references and trace evidence against the configured key versions before it can issue a `COMPLETED` receipt. If a stored reference uses a missing or malformed version, the operation fails closed and records a `PARTIAL` receipt with `subject_reference_key_version_missing`; restore the missing key version and retry. This check is intentionally conservative: an unknown version anywhere in that tenant's in-scope memory/trace data blocks completion because ownership cannot be proven.
+Keep retired key versions in the keyring until every record derived with them has been erased or deliberately migrated. Removing an old key too early makes those old subject references undiscoverable. Schema migration v16 persists a tenant-scoped HMAC fingerprint of each configured version's actual key bytes, keyed by the independent stable tombstone key. The service rejects ingestion/erasure when a version label is presented with different bytes. Rotate by adding a new label (for example `v2`) while retaining `v1`; remove `v1` only after all records and trace evidence derived from it have been migrated or erased. The first v16 rollout establishes initial fingerprints from the configured keyring, so verify historical key material before applying v16; it cannot retroactively detect a replacement made before fingerprints existed. The erasure service checks the tenant's stored memory references and trace evidence against the configured key versions before it can issue a `COMPLETED` receipt. If a stored reference uses a missing or malformed version, the operation fails closed and records a `PARTIAL` receipt with `subject_reference_key_version_missing`; restore the missing key version and retry. This check is intentionally conservative: an unknown version anywhere in that tenant's in-scope memory/trace data blocks completion because ownership cannot be proven.
 
 ## 2. Configure the Ed25519 receipt-signing key
 
@@ -117,6 +133,7 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 - Schema migration v10 adds the stable tombstone reference to memories and a tenant-isolated, append-only `subject_erasure_tombstones` ledger.
 - Schema migration v11 advances the per-tenant receipt-chain head through an owner-controlled database trigger after receipt insertion; the runtime role does not directly update chain-head rows.
 - Schema migration v12 binds each receipt-chain head to the stable tombstone key using signed receipt history; the PostgreSQL backfill temporarily relaxes FORCE RLS only for the table-owning migration role and restores it in the same transaction.
+- Schema migration v16 adds the tenant-scoped append-only `subject_ref_key_bindings` table. Re-run `scripts/provision_db_roles.py` after migration so the runtime role receives SELECT/INSERT only under signed tenant RLS.
 - Subject-scoped retrieval events persist each evidence item's tenant-scoped pseudonymous `subject_ref` (never the raw external subject ID). Erasure scrubs evidence by both memory ID and subject reference, so a trace remains attributable even if its memory row was hard-deleted earlier.
 - A successful erasure atomically commits memory deletion, trace-evidence scrubbing, the signed receipt, and the tombstone. Later writes for the same stable tombstone reference are rejected, including after ordinary subject-reference key rotation.
 - Legacy trace evidence without a `subject_ref` can be resolved while its referenced memory row still exists. If a legacy memory/lineage reference is already orphaned, its subject cannot be established; the operation returns a signed `PARTIAL` receipt with `trace_attribution_unverifiable` rather than claiming completion. Reconcile such records using an independently trusted lineage source before retrying.

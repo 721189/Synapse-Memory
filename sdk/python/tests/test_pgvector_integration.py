@@ -1,4 +1,5 @@
 import hashlib
+import json
 import hmac
 import math
 import os
@@ -56,6 +57,32 @@ def _set_signed_tenant_context(cur, tenant_id):
     )
 
 
+def _set_signed_auth_context(cur, organization_id):
+    """Sign the PostgreSQL auth-function context exactly as the runtime does."""
+    raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+        raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
+    cur.execute(
+        "SELECT pg_backend_pid(), session_user, current_database(), "
+        "pg_current_xact_id()::text"
+    )
+    backend_pid, session_user, database_name, transaction_id = cur.fetchone()
+    message = "\n".join((
+        "synapse-memory-auth-v1",
+        str(database_name),
+        str(session_user),
+        str(backend_pid),
+        str(transaction_id),
+        organization_id,
+    )).encode("utf-8")
+    signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+    cur.execute(
+        "SELECT set_config('app.auth_scope', %s, true), "
+        "set_config('app.auth_scope_signature', %s, true)",
+        (organization_id, signature),
+    )
+
+
 class TestPGVectorIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -107,6 +134,123 @@ class TestPGVectorIntegration(unittest.TestCase):
     def tearDown(self):
         if self.store.is_connected:
             self.store.clear_memories()
+
+    def test_v15_auth_functions_enforce_granular_privileges(self):
+        """Exercise the SECURITY DEFINER auth API through the real runtime DB role."""
+        organization_id = "org_v15_auth_function_test"
+        runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+        conn = self._app_connection()
+        created_key_id = f"v15-auth-{uuid.uuid4().hex}"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT session_user, current_user")
+                session_user, current_user = cur.fetchone()
+                self.assertEqual(session_user, runtime_role)
+                self.assertEqual(current_user, runtime_role)
+                _set_signed_auth_context(cur, organization_id)
+
+                common = (
+                    created_key_id,
+                    hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                    "v15-auth-function-test",
+                    organization_id,
+                    "proj_v15_auth_test",
+                    "tenant_v15_auth_test",
+                )
+                created_at = time.time()
+                granular_scopes = [
+                    "auth:keys:list",
+                    "auth:keys:create",
+                    "auth:keys:revoke",
+                    "auth:keys:rotate",
+                    "security:audit:read",
+                    "security:audit:export",
+                    "security:audit:prune",
+                ]
+
+                # Runtime-signed tenant/org context must not be enough to mint
+                # any of the seven granular key-management/audit capabilities.
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        json.dumps(granular_scopes), "developer",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        '["memories:read"]', "platform_admin",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        '["memories:read"]', "developer",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (created_key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (created_key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                # Every granular operational scope must be recognized by the
+                # PostgreSQL v15 allowlist, but only under a signed system
+                # context. A tenant-signed request cannot mint the same set.
+                privileged_key_id = f"v15-granular-{uuid.uuid4().hex}"
+                privileged_values = (
+                    privileged_key_id,
+                    hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                    "v15-granular-scope-test",
+                    "org_root",
+                    "proj_root",
+                    "*",
+                    json.dumps(granular_scopes),
+                    "platform_admin",
+                    None,
+                    time.time(),
+                    None,
+                )
+
+                # Re-sign for the wildcard system partition. This proves the
+                # DB allowlist accepts the complete scope vocabulary and the
+                # wildcard tenant binding only with explicit system context.
+                _set_signed_auth_context(cur, "*")
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    privileged_values,
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (privileged_key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def test_rls_isolation_and_cross_tenant_rejection(self):
         # 1. Tenant A inserts a memory
@@ -1203,10 +1347,70 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             )
             key_ids = [record_a.key_id, record_b.key_id]
 
+            # Granular scopes must be accepted by the PostgreSQL SECURITY
+            # DEFINER create-key function as well as Python's scope allowlist.
+            granular_scopes = [
+                "auth:keys:list",
+                "auth:keys:create",
+                "auth:keys:revoke",
+                "auth:keys:rotate",
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ]
+            granular_token, granular_record = admin_auth.generate_api_key(
+                name="runtime-auth-granular-scopes",
+                organization_id=org_a,
+                project_id="auth_project_a",
+                tenant_id=self.TENANT_A,
+                scopes=granular_scopes,
+                role="organization_admin",
+            )
+            key_ids.append(granular_record.key_id)
+            for required_scope in granular_scopes:
+                with self.subTest(granular_scope=required_scope):
+                    valid, authenticated, reason = runtime_auth.validate_api_key(
+                        granular_token,
+                        required_scope=required_scope,
+                        requested_tenant_id=self.TENANT_A,
+                        route=route + "/granular",
+                    )
+                    self.assertTrue(valid, reason)
+                    self.assertEqual(authenticated.key_id, granular_record.key_id)
+
             # Unsigned SECURITY DEFINER functions are not generic table proxies.
             raw = psycopg2.connect(self.app_url)
             try:
                 with raw.cursor() as cur:
+                    # A valid tenant-bound context must not be able to persist
+                    # platform-managed granular scopes through the DB function.
+                    runtime_auth._set_auth_context(cur, org_a)
+                    cur.execute(
+                        "SELECT public.synapse_auth_create_key("
+                        "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            "key_forbidden_granular_" + suffix,
+                            "f" * 64,
+                            "forbidden granular scope",
+                            org_a,
+                            "auth_project_a",
+                            self.TENANT_A,
+                            '["auth:keys:list"]',
+                            "developer",
+                            None,
+                            time.time(),
+                            None,
+                        ),
+                    )
+                    self.assertFalse(cur.fetchone()[0])
+
+                    # Restore an invalid context for the unsigned-function
+                    # denial assertion below.
+                    cur.execute(
+                        "SELECT set_config('app.auth_scope', '*', true), "
+                        "set_config('app.auth_scope_signature', %s, true)",
+                        ("0" * 64,),
+                    )
                     cur.execute("SELECT * FROM public.synapse_auth_list_keys(NULL)")
                     self.assertEqual(cur.fetchall(), [])
                     cur.execute(
@@ -1254,7 +1458,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             listed_a = runtime_auth.list_api_keys(organization_id=org_a)
             self.assertEqual(
                 {row["key_id"] for row in listed_a},
-                {record_a.key_id},
+                {record_a.key_id, granular_record.key_id},
             )
             self.assertFalse(any("key_hash" in row for row in listed_a))
 
@@ -1264,6 +1468,11 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_a)
             )
             self.assertTrue(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            )
+            # Revocation is a one-time state transition, which makes rotation
+            # compare-and-set safe across concurrent requests.
+            self.assertFalse(
                 runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
             )
             allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
@@ -1395,6 +1604,84 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 for predicate in (using, with_check):
                     self.assertIn("synapse_tenant_context_valid", predicate or "")
                     self.assertNotIn("current_setting", predicate or "")
+        finally:
+            conn.close()
+
+    def test_runtime_role_subject_ref_key_bindings_are_tenant_scoped_and_append_only(self):
+        key_version = "ci_" + uuid.uuid4().hex[:20]
+        fingerprint = "kf1:" + ("a" * 64)
+
+        # Seed through the migration/admin connection with an explicit signed
+        # tenant assertion. The application role must never see the other row.
+        conn = self.admin._get_connection()
+        try:
+            with conn.cursor() as cur:
+                for tenant in (self.TENANT_A, self.TENANT_B):
+                    self.admin._set_tenant_context(cur, tenant)
+                    cur.execute(
+                        "INSERT INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                        (tenant, key_version, fingerprint),
+                    )
+                    conn.commit()
+        finally:
+            self.admin._return_connection(conn)
+
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                # No assertion: fail closed.
+                cur.execute(
+                    "SELECT tenant_id FROM subject_ref_key_bindings WHERE key_version = %s",
+                    (key_version,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT tenant_id FROM subject_ref_key_bindings WHERE key_version = %s",
+                    (key_version,),
+                )
+                self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
+                cur.execute(
+                    "INSERT INTO subject_ref_key_bindings "
+                    "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                    (self.TENANT_A, key_version + "_allowed", fingerprint),
+                )
+                conn.commit()
+
+                # Re-establish transaction-local signed context after commit.
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as denied_insert:
+                    cur.execute(
+                        "INSERT INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                        (self.TENANT_B, key_version + "_x", fingerprint),
+                    )
+                self.assertEqual(denied_insert.exception.pgcode, "42501")
+            conn.rollback()
+
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as denied_update:
+                    cur.execute(
+                        "UPDATE subject_ref_key_bindings SET key_fingerprint = %s "
+                        "WHERE tenant_id = %s AND key_version = %s",
+                        ("kf1:" + ("b" * 64), self.TENANT_A, key_version),
+                    )
+                self.assertEqual(denied_update.exception.pgcode, "42501")
+            conn.rollback()
+
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as denied_delete:
+                    cur.execute(
+                        "DELETE FROM subject_ref_key_bindings "
+                        "WHERE tenant_id = %s AND key_version = %s",
+                        (self.TENANT_A, key_version),
+                    )
+                self.assertEqual(denied_delete.exception.pgcode, "42501")
+            conn.rollback()
         finally:
             conn.close()
 
@@ -1531,6 +1818,42 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             "embedding": [0.1] * 384,
             "feedback_multiplier": 1.0,
         }
+
+    def test_runtime_role_rejects_subject_key_bytes_reused_under_existing_version(self):
+        from synapse_memory.compliance.erasure_service import ErasureOperationError, SubjectErasureService
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        memory_id = "key_binding_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+
+        replacement = SubjectReferenceKeyring(
+            {"v1": b"replacement-postgres-subject-ref-key"},
+            "v1",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        service = SubjectErasureService(self.store, replacement, self.signer)
+        with self.assertRaises(ErasureOperationError) as raised:
+            service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(raised.exception.code, "subject_reference_key_mismatch")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
 
     def test_runtime_role_erasure_blocks_reingestion_and_is_tenant_scoped(self):
         from synapse_memory.compliance.erasure_receipt import verify_signed_receipt

@@ -45,6 +45,17 @@ compliance. Each item maps to the actual control in this repo.
   and scoped key lifecycle operations use migration-owned, fixed-search-path
   SECURITY DEFINER functions. The lookup returns no stored hash. API-key and
   audit data are protected by signed organization/tenant RLS.
+- **Subject-reference key continuity (schema migration v16):** each tenant's
+  configured key-version label is bound to an HMAC fingerprint of the actual
+  key bytes, keyed by the independent tombstone key. Reusing a label with
+  different bytes fails closed. The runtime role receives only SELECT/INSERT
+  under signed tenant RLS; it cannot update or delete bindings. Operators must
+  verify historical key material before the first v16 rollout.
+- **Migration history integrity:** before applying pending migrations, the
+  runner compares every known applied version/name pair with the registry.
+  A collision or renamed migration fails closed instead of silently skipping a
+  security migration. Database history must be reconciled through a reviewed
+  recovery procedure, never by editing ledger rows ad hoc.
 - **Audit protection:** runtime SQL can read/append only under a valid signed
   tenant scope; it cannot update or delete audit rows. Pruning is a narrowly
   scoped function that rechecks row tenant ownership. Invalid/missing-token
@@ -79,10 +90,12 @@ compliance. Each item maps to the actual control in this repo.
 
 ## API3 Broken Object Property-Level Authorization
 
-- **Control:** Pydantic schemas whitelist every field; `tenant_id` is resolved
-  server-side from the principal, never trusted from the body for non-admins.
-  Admin-only fields (key creation metadata, audit export) sit behind the
-  `admin` scope. `ttl_days`, `role`, `scopes` are range/pattern-bounded.
+- **Control:** Pydantic schemas whitelist every field; tenant selection is
+  resolved against the principal's authorization boundary. Key creation
+  metadata (`organization_id`, `project_id`, `tenant_id`, `role`, `scopes`,
+  and TTL) is protected by `auth:keys:create`; audit export is protected by
+  `security:audit:export`. `ttl_days`, `role`, and `scopes` are
+  range/allowlist-bounded.
 - **Mass-assignment:** extra body fields are ignored by Pydantic defaults;
   no endpoint merges raw request dicts into privileged records.
 
@@ -101,12 +114,26 @@ compliance. Each item maps to the actual control in this repo.
 - **Control:** scope matrix enforced by `require_scope` per route —
   `memories:read` (list/query/scrub), `memories:write` (ingest/feedback),
   `memories:delete` (delete/clear/gdpr-delete), `memories:trust` (medium/high/
-  authoritative provenance labels), `admin` (key + audit management).
-  The legacy `admin` scope does not imply `memories:trust`. See
-  `docs/api-reference.md` permission matrix.
-- **Admin surface:** key create/list/revoke/rotate, audit read/export/prune
-  are `admin`-only; key listing is organization-scoped. Documented in
-  `docs/api-reference.md`.
+  authoritative provenance labels), and operation-specific administrative
+  scopes. The legacy `admin` scope is memory-domain-only; it does not imply
+  key-management, audit, or `memories:trust` access.
+- **Key-management surface:** `auth:keys:create`, `auth:keys:list`,
+  `auth:keys:revoke`, and `auth:keys:rotate` are independently enforced.
+  Workspace administrators are limited to the same project+tenant boundary;
+  organization administrators are limited to their organization; platform
+  administrators may manage keys deployment-wide. Target role and scopes must
+  remain within the caller's delegation ceiling.
+- **Audit surface:** `security:audit:read`, `security:audit:export`, and
+  `security:audit:prune` are independently enforced and tenant-scoped.
+  The legacy `security:audit` compatibility grant is restricted to the
+  canonical `org_root` + `proj_root` platform-root binding; it does not
+  grant global audit access. Global audit operations require a system
+  principal. Legacy wildcard-bound non-platform keys are denied at the
+  authentication boundary for every request, including requests without a
+  tenant selector. Denial events are attributed to the caller's organization,
+  never the global wildcard tenant partition. Inventory and rotate/revoke
+  these credentials before rollout.
+  See `docs/api-reference.md` for the endpoint permission matrix.
 
 
 ## API6 Unrestricted Access to Sensitive Business Flows

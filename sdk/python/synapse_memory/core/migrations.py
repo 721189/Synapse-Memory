@@ -25,12 +25,20 @@ from .migrations_v14 import (
     m14_auth_table_isolation_postgres,
     m14_auth_table_isolation_sqlite,
 )
+from .migrations_v15 import (
+    m15_granular_auth_scopes_postgres,
+    m15_granular_auth_scopes_sqlite,
+)
+from .migrations_v16 import (
+    m16_subject_ref_key_bindings_postgres,
+    m16_subject_ref_key_bindings_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 16
 
 
 @dataclass
@@ -38,8 +46,8 @@ class Migration:
     version: int
     name: str
     # Callables receive a cursor + a `p` placeholder ('?' for sqlite, '%s' for pg)
-    sqlite: Optional[Callable[[Any], None]] = None
-    postgres: Optional[Callable[[Any], None]] = None
+    sqlite: Optional[Callable[..., None]] = None
+    postgres: Optional[Callable[..., None]] = None
 
 
 def _column_exists(cur: Any, table: str, column: str) -> bool:
@@ -1050,6 +1058,8 @@ MIGRATIONS: List[Migration] = [
     Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
     Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
     Migration(14, "auth_table_isolation", m14_auth_table_isolation_sqlite, m14_auth_table_isolation_postgres),
+    Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
+    Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
 ]
 
 
@@ -1063,12 +1073,41 @@ def _applied_versions(cur: Any) -> set:
         return set()
 
 
+def _validate_applied_migration_names(cur: Any) -> None:
+    """Reject a ledger whose version was previously assigned to another migration.
+
+    A version collision between independently developed branches must never
+    silently skip a required schema change. This check is deliberately
+    unconditional: an ambiguous schema history is unsafe even in best-effort mode.
+    """
+    cur.execute("SELECT version, name FROM schema_migrations;")
+    rows = cur.fetchall()
+    expected = {migration.version: migration.name for migration in MIGRATIONS}
+    for row in rows:
+        version = int(row[0] if isinstance(row, (tuple, list)) else row["version"])
+        name = row[1] if isinstance(row, (tuple, list)) else row["name"]
+        expected_name = expected.get(version)
+        if expected_name is None:
+            raise RuntimeError(
+                f"Schema migration history contains unknown version v{version} "
+                f"({name!r}); this runtime is older than the database schema."
+            )
+        if name != expected_name:
+            raise RuntimeError(
+                f"Schema migration history conflict at v{version}: "
+                f"ledger records {name!r}, expected {expected_name!r}. "
+                "Stop deployment and reconcile the database history manually."
+            )
+
+
 def run_migrations(
     get_connection: Callable[[], Any],
     is_postgres: bool,
     fail_closed: bool = False,
     close_on_exit: bool = True,
     owns_connection: bool = True,
+    admin_role: Optional[str] = None,
+    runtime_role: Optional[str] = None,
 ) -> int:
     """Apply all pending forward migrations. Returns count applied. Idempotent.
 
@@ -1102,6 +1141,7 @@ def run_migrations(
         conn.commit()
 
         done = _applied_versions(cur)
+        _validate_applied_migration_names(cur)
         for migration in MIGRATIONS:
             if migration.version in done:
                 continue
@@ -1109,7 +1149,16 @@ def run_migrations(
             if fn is None:
                 continue
             try:
-                fn(cur)
+                if is_postgres and migration.version == 15:
+                    fn(
+                        cur,
+                        expected_admin_role=admin_role,
+                        runtime_role=runtime_role,
+                    )
+                elif is_postgres and migration.version == 16:
+                    fn(cur, expected_admin_role=admin_role)
+                else:
+                    fn(cur)
                 cur.execute(
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
                     if is_postgres

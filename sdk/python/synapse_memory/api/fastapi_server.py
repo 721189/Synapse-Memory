@@ -41,6 +41,7 @@ from synapse_memory.core.auth import (
     APIKeyRecord,
     can_create_api_key,
     can_assign_memory_trust,
+    effective_role,
     is_platform_admin,
     tenant_selection_allowed,
 )
@@ -513,6 +514,11 @@ def resolve_tenant(
     delegated workspace key can never operate on another tenant by asking.
     """
     if is_platform_admin(principal):
+        if requested_tenant == "*":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Platform administrators must select a concrete tenant ID."
+            )
         if requested_tenant:
             return requested_tenant
         if principal.tenant_id not in ("*", ""):
@@ -522,22 +528,17 @@ def resolve_tenant(
             detail="Explicit tenant_id is required for admin cross-tenant operations."
         )
 
+    if requested_tenant == "*":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A wildcard is not a concrete tenant ID."
+        )
+
     if not tenant_selection_allowed(principal, requested_tenant):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant mismatch."
         )
-
-    # A wildcard-bound non-platform principal may select one tenant per
-    # request, but the wildcard itself must never reach a storage backend:
-    # offline caches interpret "*" as an administrative all-tenant selector.
-    if principal.tenant_id == "*":
-        if not requested_tenant:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Explicit tenant_id is required for wildcard-bound keys."
-            )
-        return requested_tenant
 
     return principal.tenant_id or "default"
 
@@ -784,9 +785,11 @@ class FeedbackRequest(SynapseAPIModel):
 
 class CreateKeyRequest(SynapseAPIModel):
     name: str = Field(..., min_length=1, max_length=128)
-    organization_id: str = Field("org_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    project_id: str = Field("proj_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    tenant_id: str = Field("default", min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
+    # Omitted bindings inherit the caller's own boundary in the endpoint.
+    # Hard-coded global defaults silently misroute non-default organizations.
+    organization_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    project_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    tenant_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
     scopes: List[str] = Field(["memories:read", "memories:write"], min_length=1, max_length=16)
     # Accepts the canonical roles plus the legacy "admin" string. The legacy
     # string stays schema-valid so can_create_api_key() can reject it with a
@@ -803,7 +806,105 @@ class RevokeKeyRequest(SynapseAPIModel):
     key_id: str = Field(..., min_length=1, max_length=128)
 
 
+AUTH_KEYS_LIST_SCOPE = "auth:keys:list"
 AUTH_KEYS_CREATE_SCOPE = "auth:keys:create"
+AUTH_KEYS_REVOKE_SCOPE = "auth:keys:revoke"
+AUTH_KEYS_ROTATE_SCOPE = "auth:keys:rotate"
+AUDIT_READ_SCOPE = "security:audit:read"
+AUDIT_EXPORT_SCOPE = "security:audit:export"
+AUDIT_PRUNE_SCOPE = "security:audit:prune"
+
+
+def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
+    """Return only keys visible inside the caller's authorization boundary."""
+    global_scope = security_manager.can_manage_global_api_keys(principal)
+    organization_id = None if global_scope else principal.organization_id
+    keys = security_manager.list_api_keys(
+        organization_id=organization_id, system_scope=global_scope
+    )
+    # Only organization/platform administrators may enumerate across
+    # workspaces. Any lower-level principal with an explicitly granted list
+    # capability remains confined to its own tenant.
+    if effective_role(principal) not in {"organization_admin", "platform_admin"}:
+        tenant_id = (principal.tenant_id or "").strip()
+        project_id = (principal.project_id or "").strip()
+        # A workspace binding is the full project + tenant pair. Filtering only
+        # by tenant_id can disclose key metadata when tenant identifiers are
+        # reused across projects in the same organization.
+        return [
+            key for key in keys
+            if (key.get("tenant_id") or "").strip() == tenant_id
+            and (key.get("project_id") or "").strip() == project_id
+        ]
+    return keys
+
+
+def _authorize_api_key_target(
+    principal: APIKeyRecord, target: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Ensure the caller could legitimately delegate the target key's authority."""
+    target_record = APIKeyRecord(
+        key_id=str(target.get("key_id") or ""),
+        key_hash="",
+        name=str(target.get("name") or "target"),
+        organization_id=str(target.get("organization_id") or principal.organization_id or "org_default"),
+        project_id=str(target.get("project_id") or principal.project_id or "proj_default"),
+        tenant_id=str(target.get("tenant_id") or principal.tenant_id or "default"),
+        scopes=list(target.get("scopes") or []),
+        role=str(target.get("role") or "developer"),
+        is_active=bool(target.get("is_active", True)),
+        expires_at=target.get("expires_at"),
+        created_at=float(target.get("created_at") or 0.0),
+        last_used_at=target.get("last_used_at"),
+        owner_id=target.get("owner_id"),
+    )
+    return can_create_api_key(
+        principal,
+        target_org=target_record.organization_id,
+        target_workspace=target_record.tenant_id,
+        requested_role=effective_role(target_record),
+        requested_scopes=target_record.scopes,
+    )
+
+
+def _record_api_key_lifecycle_event(
+    principal: APIKeyRecord,
+    request: Request,
+    action: str,
+    outcome: str,
+    resource: str,
+    *,
+    tenant_id: Optional[str] = None,
+) -> bool:
+    """Queue a key-management audit event without recording credential material.
+
+    Attribute the event to the affected key's tenant when known. This matters
+    for organization admins managing keys across multiple workspaces.
+    """
+    # auth_audit_logs.outcome is VARCHAR(64); account for the action/status
+    # prefix so legacy long key IDs cannot make audit insertion fail.
+    resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
+    audit_tenant = tenant_id
+    if audit_tenant is None:
+        requested_tenant = request.headers.get("X-Tenant-ID")
+        if requested_tenant and requested_tenant != "*":
+            audit_tenant = requested_tenant
+        elif principal.tenant_id == "*" and not is_platform_admin(principal):
+            # A wildcard-bound non-platform principal has no safe tenant
+            # attribution without an explicit request selector. Never let it
+            # write into the global "*" audit partition by omission.
+            return False
+        else:
+            audit_tenant = principal.tenant_id or "default"
+    return security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=audit_tenant,
+        action=action,
+        resource=resource[:resource_limit],
+        status=outcome,
+        route=request.url.path,
+        client_ip=request.client.host if request.client else None,
+    )
 
 
 # --- Telemetry (no auth) ---
@@ -1760,6 +1861,7 @@ def create_api_key(
     # binding so a caller cannot mint a key for an org/workspace they do not own.
     target_org = (payload.organization_id or caller_org).strip() or caller_org
     target_workspace = payload.tenant_id or caller_tenant
+    target_project = payload.project_id or principal.project_id or "proj_default"
     requested_role = payload.role or "developer"
 
     allowed, reason = can_create_api_key(
@@ -1773,23 +1875,32 @@ def create_api_key(
         requested_scopes=payload.scopes,
     )
     if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_CREATE", "DENIED", "request"
+        )
         raise HTTPException(status_code=403, detail=reason)
 
-    # Defense-in-depth: still re-validate the org/project/tenant bounding via the
-    # generic hierarchy check (system principals bypass it).
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target_org,
-        requested_project=payload.project_id,
-        requested_tenant=target_workspace,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    # Organization admins may create keys across projects/workspaces inside
+    # their own organization. can_create_api_key has already enforced that
+    # organization boundary and the role/scope delegation ceiling. Other roles
+    # retain the full org/project/tenant hierarchy check.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target_org,
+            requested_project=target_project,
+            requested_tenant=target_workspace,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_CREATE", "DENIED", "request"
+            )
+            raise HTTPException(status_code=403, detail=reason)
 
     token, record = security_manager.generate_api_key(
         name=payload.name,
         organization_id=target_org,
-        project_id=payload.project_id,
+        project_id=target_project,
         tenant_id=target_workspace,
         scopes=payload.scopes,
         role=requested_role,
@@ -1797,6 +1908,10 @@ def create_api_key(
         owner_id=principal.key_id,
     )
 
+    _record_api_key_lifecycle_event(
+        principal, request, "API_KEY_CREATE", "SUCCESS", record.key_id,
+        tenant_id=record.tenant_id,
+    )
     return envelope(
         {
             "status": "CREATED",
@@ -1814,64 +1929,86 @@ def create_api_key(
 @app.get("/api/auth/keys", tags=["Enterprise Security"])
 def list_api_keys(
     request: Request,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_LIST_SCOPE))
 ):
     """Lists registered API keys without exposing secrets."""
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
-    return envelope(
-        {
-            "keys": security_manager.list_api_keys(
-                organization_id=scoped_org, system_scope=system_scope
-            )
-        },
-        request,
-    )
+    return envelope({"keys": _list_authorized_api_keys(principal)}, request)
 
 
 @app.post("/api/auth/keys/revoke", tags=["Enterprise Security"])
 def revoke_api_key(
     request: Request,
     payload: RevokeKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_REVOKE_SCOPE))
 ):
     """Revokes an API key immediately.
 
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
     target = next(
-        (k for k in security_manager.list_api_keys(
-            organization_id=scoped_org, system_scope=system_scope
-         ) if k.get("key_id") == payload.key_id),
+        (key for key in _list_authorized_api_keys(principal)
+         if key.get("key_id") == payload.key_id),
         None,
     )
     if target is None:
         # Never leak whether a key exists outside the caller's boundary.
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "NOT_FOUND", "not_found"
+        )
         return envelope({"status": "NOT_FOUND", "key_id": payload.key_id}, request)
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target.get("organization_id") or None,
-        requested_project=target.get("project_id") or None,
-        requested_tenant=target.get("tenant_id") or None,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    allowed, reason = _authorize_api_key_target(principal, target)
+    if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "DENIED", str(target.get("key_id") or "unknown")
+        )
+        raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
+    # Organization admins are bounded by _authorize_api_key_target to their
+    # own organization and may manage keys across its projects/workspaces.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target.get("organization_id") or None,
+            requested_project=target.get("project_id") or None,
+            requested_tenant=target.get("tenant_id") or None,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
+            )
+            raise HTTPException(status_code=403, detail=reason)
+    if not bool(target.get("is_active", True)):
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id,
+            tenant_id=target.get("tenant_id"),
+        )
+        return envelope({"status": "ALREADY_REVOKED", "key_id": payload.key_id}, request)
     success = security_manager.revoke_api_key(
         payload.key_id, organization_id=target.get("organization_id")
     )
-    return envelope({"status": "REVOKED" if success else "NOT_FOUND", "key_id": payload.key_id}, request)
+    _record_api_key_lifecycle_event(
+        principal,
+        request,
+        "API_KEY_REVOKE",
+        "REVOKED" if success else "ALREADY_REVOKED",
+        payload.key_id,
+        tenant_id=target.get("tenant_id"),
+    )
+    return envelope(
+        {"status": "REVOKED" if success else "ALREADY_REVOKED", "key_id": payload.key_id},
+        request,
+    )
 
 
 @app.get("/api/auth/audit", tags=["Enterprise Security"])
 def get_audit_trail(
     request: Request,
     limit: int = 50,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_READ_SCOPE))
 ):
     """Retrieves authorization audit logs."""
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
     system_scope = security_manager.is_system_principal(principal)
     if principal.tenant_id in ("*", "") and not system_scope:
         raise HTTPException(
@@ -1892,13 +2029,15 @@ def export_audit_trail(
     request: Request,
     since: Optional[float] = None,
     limit: int = 5000,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_EXPORT_SCOPE))
 ):
     """Compliance export of audit records (tenant-scoped, bounded, time-ordered).
 
     Intended for archival into SIEM/object storage. Non-admins export only
     their own tenant; admins export everything via tenant wildcard.
     """
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
     system_scope = security_manager.is_system_principal(principal)
     if principal.tenant_id in ("*", "") and not system_scope:
         raise HTTPException(
@@ -1919,7 +2058,7 @@ def export_audit_trail(
 def prune_audit_trail(
     request: Request,
     payload: Optional[Dict[str, Any]] = None,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_PRUNE_SCOPE))
 ):
     """Delete audit records older than the retention window (default 90 days).
 
@@ -1927,10 +2066,23 @@ def prune_audit_trail(
     """
     days = 90.0
     if payload and payload.get("older_than_days") is not None:
+        raw_days = payload["older_than_days"]
+        if isinstance(raw_days, bool):
+            raise HTTPException(status_code=400, detail="older_than_days must be a number, not a boolean.")
         try:
-            days = float(payload["older_than_days"])
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="older_than_days must be a number.")
+            days = float(raw_days)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail="older_than_days must be a finite number.")
+    retention_seconds = days * 86400.0
+    if (
+        not math.isfinite(days)
+        or not math.isfinite(retention_seconds)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="older_than_days must be finite and within range.",
+        )
+    retention_seconds = max(0.0, retention_seconds)
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
     system_scope = security_manager.is_system_principal(principal)
@@ -1941,7 +2093,7 @@ def prune_audit_trail(
         )
     scoped_tenant = None if system_scope else principal.tenant_id
     deleted = security_manager.prune_audit_logs(
-        older_than_seconds=max(0.0, days) * 86400,
+        older_than_seconds=retention_seconds,
         tenant_id=scoped_tenant,
         system_scope=system_scope,
     )
@@ -1964,7 +2116,7 @@ class RotateKeyRequest(SynapseAPIModel):
 def rotate_api_key(
     request: Request,
     payload: RotateKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_ROTATE_SCOPE))
 ):
     """Rotates an API key: revokes old, issues new with same metadata. Zero-downtime rotation.
 
@@ -1972,23 +2124,71 @@ def rotate_api_key(
     principals manage everything) and inherit only hierarchy-compatible
     metadata.
     """
-    system_scope = security_manager.can_manage_global_api_keys(principal)
-    scoped_org = None if system_scope else principal.organization_id
-    keys = security_manager.list_api_keys(
-        organization_id=scoped_org, system_scope=system_scope
-    )
+    keys = _list_authorized_api_keys(principal)
     old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
     if not old:
         # 404 both for missing keys and keys outside the caller's boundary.
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "NOT_FOUND", "not_found"
+        )
         raise HTTPException(status_code=404, detail="Key not found.")
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=old.get("organization_id") or None,
-        requested_project=old.get("project_id") or None,
-        requested_tenant=old.get("tenant_id") or None,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    allowed, reason = _authorize_api_key_target(principal, old)
+    if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "DENIED", str(old.get("key_id") or "unknown")
+        )
+        raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
+    if not bool(old.get("is_active", True)):
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "ALREADY_REVOKED", payload.key_id,
+            tenant_id=old.get("tenant_id"),
+        )
+        raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
+    # Preserve the target key's expiry semantics: an unbounded key stays
+    # unbounded, while an expiring key keeps its original absolute deadline.
+    rotation_ttl_days: Optional[float] = None
+    original_expiry = old.get("expires_at")
+    if original_expiry is not None:
+        try:
+            expiry_timestamp = float(original_expiry)
+            if not math.isfinite(expiry_timestamp):
+                raise ValueError("expiry must be finite")
+            remaining_seconds = expiry_timestamp - time.time() - 1.0
+        except (TypeError, ValueError, OverflowError):
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY", payload.key_id,
+                tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="The target key has an invalid expiry and cannot be rotated.",
+            )
+        if remaining_seconds <= 0:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "EXPIRED", payload.key_id,
+                tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="An expired API key cannot be rotated.",
+            )
+        # Keep the replacement's expiry at least one second before the
+        # original deadline to account for generation latency.
+        rotation_ttl_days = remaining_seconds / 86400.0
+    # Organization admins are bounded by _authorize_api_key_target to their
+    # own organization and may manage keys across its projects/workspaces.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=old.get("organization_id") or None,
+            requested_project=old.get("project_id") or None,
+            requested_tenant=old.get("tenant_id") or None,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
+            )
+            raise HTTPException(status_code=403, detail=reason)
     token, record = security_manager.generate_api_key(
         name=old.get("name", "rotated"),
         organization_id=old.get("organization_id", principal.organization_id),
@@ -1996,10 +2196,61 @@ def rotate_api_key(
         tenant_id=old.get("tenant_id", principal.tenant_id),
         scopes=old.get("scopes", ["memories:read", "memories:write"]),
         role=old.get("role", "developer"),
-        ttl_days=365,
+        ttl_days=rotation_ttl_days,
+        owner_id=old.get("owner_id") or principal.key_id,
     )
-    security_manager.revoke_api_key(
-        payload.key_id, organization_id=old.get("organization_id")
+    try:
+        revoked = security_manager.revoke_api_key(
+            payload.key_id, organization_id=old.get("organization_id")
+        )
+    except Exception as exc:
+        try:
+            cleaned_up = security_manager.revoke_api_key(
+                record.key_id, organization_id=record.organization_id
+            )
+        except Exception:
+            cleaned_up = False
+        if not cleaned_up:
+            logging.getLogger(__name__).critical(
+                "Failed to clean up replacement API key after rotation failure: %s",
+                record.key_id,
+                exc_info=True,
+            )
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "FAILED", payload.key_id,
+            tenant_id=old.get("tenant_id"),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Key rotation could not complete; replacement credential was not returned.",
+        ) from exc
+    if not revoked:
+        try:
+            cleaned_up = security_manager.revoke_api_key(
+                record.key_id, organization_id=record.organization_id
+            )
+        except Exception:
+            cleaned_up = False
+        if not cleaned_up:
+            logging.getLogger(__name__).critical(
+                "Failed to clean up replacement API key after concurrent revocation: %s",
+                record.key_id,
+            )
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "CONFLICT", payload.key_id,
+            tenant_id=old.get("tenant_id"),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="Target key was revoked concurrently; rotation was aborted.",
+        )
+    _record_api_key_lifecycle_event(
+        principal,
+        request,
+        "API_KEY_ROTATE",
+        "SUCCESS",
+        f"{payload.key_id}->{record.key_id}",
+        tenant_id=record.tenant_id,
     )
     return envelope(
         {

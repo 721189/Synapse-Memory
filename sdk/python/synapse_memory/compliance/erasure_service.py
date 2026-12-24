@@ -44,6 +44,10 @@ class SubjectErasureService:
         """Erase one subject and return a signed COMPLETED or PARTIAL receipt."""
         if not isinstance(tenant_id, str) or not tenant_id:
             raise ValueError("tenant_id must be a non-empty string")
+        # Verify stable tenant and subject-key bindings before deriving
+        # candidates. A reused version label with different bytes must never
+        # degrade into a zero-hit COMPLETED receipt.
+        self.verify_tombstone_key_continuity(tenant_id)
         refs = self.keyring.derive_candidates(tenant_id, subject_id)
         tombstone_ref = self.keyring.derive_tombstone_ref(tenant_id, subject_id)
         requested_at = datetime.now(timezone.utc)
@@ -55,9 +59,11 @@ class SubjectErasureService:
                 "receipt_hash": receipt["payload_sha256"],
             }
         except Exception as exc:
-            if isinstance(exc, ErasureOperationError) and exc.code == "tombstone_key_mismatch":
-                # Do not append a new receipt under a replacement key: that
-                # would make one tenant's history carry conflicting bindings.
+            if isinstance(exc, ErasureOperationError) and exc.code in {
+                "tombstone_key_mismatch", "subject_reference_key_mismatch"
+            }:
+                # Do not sign a receipt under a key configuration that failed
+                # its persisted continuity check.
                 raise
             code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
             try:
@@ -251,6 +257,63 @@ class SubjectErasureService:
                 or not hmac.compare_digest(stored, expected)
             ):
                 raise ErasureOperationError("tombstone_key_mismatch")
+
+            # Bind every configured subject-reference key version to its
+            # actual bytes. Version labels are immutable per tenant; rotation
+            # adds a new label and retains old labels until their data is gone.
+            cur.execute(
+                f"SELECT key_version, key_fingerprint FROM subject_ref_key_bindings "
+                f"WHERE tenant_id = {p}",
+                (tenant_id,),
+            )
+            existing_bindings = {
+                str(self._row_value(row, 0, "key_version")):
+                str(self._row_value(row, 1, "key_fingerprint"))
+                for row in cur.fetchall()
+            }
+            now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            for version in self.keyring.key_versions:
+                expected_fingerprint = self.keyring.derive_key_fingerprint(tenant_id, version)
+                existing_fingerprint = existing_bindings.get(version)
+                if existing_fingerprint is not None:
+                    if not hmac.compare_digest(existing_fingerprint, expected_fingerprint):
+                        raise ErasureOperationError("subject_reference_key_mismatch")
+                    continue
+
+                if self.is_postgres:
+                    cur.execute(
+                        "INSERT INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint, created_at) "
+                        "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, key_version) DO NOTHING",
+                        (tenant_id, version, expected_fingerprint, now),
+                    )
+                    cur.execute(
+                        "SELECT key_fingerprint FROM subject_ref_key_bindings "
+                        "WHERE tenant_id = %s AND key_version = %s",
+                        (tenant_id, version),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT OR IGNORE INTO subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint, created_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (tenant_id, version, expected_fingerprint, now),
+                    )
+                    cur.execute(
+                        "SELECT key_fingerprint FROM subject_ref_key_bindings "
+                        "WHERE tenant_id = ? AND key_version = ?",
+                        (tenant_id, version),
+                    )
+                inserted_or_existing = cur.fetchone()
+                persisted_fingerprint = (
+                    self._row_value(inserted_or_existing, 0, "key_fingerprint")
+                    if inserted_or_existing is not None else None
+                )
+                if (
+                    not isinstance(persisted_fingerprint, str)
+                    or not hmac.compare_digest(persisted_fingerprint, expected_fingerprint)
+                ):
+                    raise ErasureOperationError("subject_reference_key_mismatch")
             conn.commit()
         except ErasureOperationError:
             if conn is not None:

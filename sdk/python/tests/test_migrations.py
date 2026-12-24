@@ -4,8 +4,29 @@ import os
 import tempfile
 import unittest
 import sqlite3
+from unittest.mock import patch
 
 from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS
+from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
+from synapse_memory.core.migrations_v15 import m15_granular_auth_scopes_postgres
+from synapse_memory.core.migrations_v16 import m16_subject_ref_key_bindings_postgres
+
+
+class _RecordingMigrationCursor:
+    def __init__(self):
+        self.statements = []
+        self.rows = [
+            ("synapse_admin",),
+            ("synapse_app",),
+            ("public",),
+            (bytes.fromhex("ab" * 32),),
+        ]
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.rows.pop(0)
 
 
 class TestMigrations(unittest.TestCase):
@@ -53,6 +74,86 @@ class TestMigrations(unittest.TestCase):
             return {row[1] for row in cur.fetchall()}
         finally:
             conn.close()
+
+    def test_v14_audit_prune_function_rejects_non_finite_cutoffs(self):
+        cursor = _RecordingMigrationCursor()
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
+        }):
+            m14_auth_table_isolation_postgres(cursor)
+
+        generated_sql = "\\n".join(cursor.statements)
+        self.assertIn(
+            "IF p_before IS NULL OR p_before::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "RAISE EXCEPTION 'audit retention cutoff must be finite'",
+            generated_sql,
+        )
+        self.assertIn("OR p_tenant_id = '*'", generated_sql)
+        self.assertIn(
+            "p_created_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "p_expires_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+
+    def test_v16_requires_direct_migration_role_and_creates_signed_rls(self):
+        cursor = _RecordingMigrationCursor()
+        cursor.rows = [("synapse_admin", "synapse_admin")]
+        m16_subject_ref_key_bindings_postgres(
+            cursor,
+            expected_admin_role="synapse_admin",
+        )
+        generated_sql = "\\n".join(cursor.statements)
+        self.assertIn("CREATE TABLE IF NOT EXISTS public.subject_ref_key_bindings", generated_sql)
+        self.assertIn("ALTER TABLE public.subject_ref_key_bindings FORCE ROW LEVEL SECURITY", generated_sql)
+        self.assertIn("public.synapse_tenant_context_valid(tenant_id)", generated_sql)
+        self.assertIn("key_fingerprint ~ '^kf1:[0-9a-f]{64}$'", generated_sql)
+
+        wrong_role = _RecordingMigrationCursor()
+        wrong_role.rows = [("synapse_app", "synapse_admin")]
+        with self.assertRaisesRegex(RuntimeError, "require the direct migration role"):
+            m16_subject_ref_key_bindings_postgres(
+                wrong_role,
+                expected_admin_role="synapse_admin",
+            )
+
+    def test_v15_preserves_wildcard_and_finite_key_issuance_guards(self):
+        cursor = _RecordingMigrationCursor()
+        function_metadata = (
+            True,
+            "synapse_admin",
+            ["search_path=pg_catalog"],
+            True,
+            False,
+        )
+        cursor.rows = [
+            ("synapse_admin", "synapse_admin"),
+            ("synapse_app",),
+            function_metadata,
+            function_metadata,
+        ]
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_ADMIN_ROLE": "synapse_admin",
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+        }):
+            m15_granular_auth_scopes_postgres(cursor)
+
+        generated_sql = "\\n".join(cursor.statements)
+        self.assertIn("OR p_tenant_id = '*'", generated_sql)
+        self.assertIn(
+            "p_created_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
+        self.assertIn(
+            "p_expires_at::text IN ('NaN', 'Infinity', '-Infinity')",
+            generated_sql,
+        )
 
     def test_migrations_add_metadata_columns_and_ledger(self):
         applied = run_migrations(self._get_conn, is_postgres=False)
@@ -111,7 +212,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-3]
+        migration_module.MIGRATIONS = original_registry[:-5]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -147,7 +248,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 14)
+            self.assertEqual(version, 16)
         finally:
             conn.close()
 
@@ -156,7 +257,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-3]
+        migration_module.MIGRATIONS = original_registry[:-5]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -232,7 +333,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-3]
+        migration_module.MIGRATIONS = original_registry[:-5]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -269,7 +370,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-3]
+        migration_module.MIGRATIONS = original_registry[:-5]
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -334,9 +435,80 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(second, 0, "re-running migrations must apply nothing new")
         self.assertGreaterEqual(first, 2)
 
+    def test_v16_subject_reference_key_bindings_are_immutable(self):
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO subject_ref_key_bindings "
+                "(tenant_id, key_version, key_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+                ("tenant-v16", "v1", "kf1:" + ("a" * 64), "2026-12-24T00:00:00Z"),
+            )
+            conn.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE subject_ref_key_bindings SET key_fingerprint = ? "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("kf1:" + ("b" * 64), "tenant-v16", "v1"),
+                )
+            conn.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "DELETE FROM subject_ref_key_bindings WHERE tenant_id = ? AND key_version = ?",
+                    ("tenant-v16", "v1"),
+                )
+            conn.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO subject_ref_key_bindings "
+                    "(tenant_id, key_version, key_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+                    ("tenant-v16", "v2", "not-a-fingerprint", "2026-12-24T00:00:00Z"),
+                )
+        finally:
+            conn.close()
+
+    def test_migration_history_name_collision_fails_closed(self):
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, "
+                "applied_at DOUBLE PRECISION NOT NULL)"
+            )
+            # This is the conflicting v14 name from the abandoned sibling branch.
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (14, "subject_ref_key_bindings", 1.0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "history conflict at v14"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+    def test_unknown_future_migration_version_fails_closed(self):
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, "
+                "applied_at DOUBLE PRECISION NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (17, "future_schema", 1.0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "unknown version v17"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 14)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
 
 
 
