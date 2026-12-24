@@ -1699,5 +1699,36 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertNotIn(untrusted_marker, response.text)
 
 
+
+    def test_unhandled_api_exception_returns_generic_request_id_envelope(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["memories:read"],
+        )
+        private_detail = "postgres://private-host/secret-database"
+        client = TestClient(app, raise_server_exceptions=False)
+
+        with patch(
+            "synapse_memory.api.fastapi_server.store.count_memories",
+            side_effect=RuntimeError(private_detail),
+        ):
+            response = client.get(
+                "/health",
+                headers={
+                    **self.headers(token, "tenant_issue118_a"),
+                    "X-Request-ID": f"bad {private_detail}",
+                },
+            )
+
+        self.assertEqual(response.status_code, 500, response.text)
+        self.assertEqual(response.json()["error"], "Internal server error.")
+        self.assertEqual(
+            response.json()["request_id"], response.headers["X-Request-ID"]
+        )
+        self.assertTrue(response.json()["request_id"].startswith("req_"))
+        self.assertNotIn(private_detail, response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
