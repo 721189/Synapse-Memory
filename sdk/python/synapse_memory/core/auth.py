@@ -1962,9 +1962,11 @@ class SecurityManager:
         audit evidence. None (system principals only) prunes globally.
         """
         retention_seconds = float(older_than_seconds)
-        if not math.isfinite(retention_seconds) or retention_seconds < 0:
-            raise ValueError("older_than_seconds must be finite and non-negative")
-        cutoff = time.time() - retention_seconds
+        if not math.isfinite(retention_seconds):
+            raise ValueError("older_than_seconds must be finite")
+        # Preserve the established contract: a negative interval is treated
+        # as zero days (prune rows older than now), not as an invalid request.
+        cutoff = time.time() - max(0.0, retention_seconds)
         conn = self._get_connection()
         try:
             cur = conn.cursor()
