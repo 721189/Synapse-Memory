@@ -1212,8 +1212,8 @@ class PGVectorMemoryStore:
             transaction_id = row["transaction_id"]
         else:
             backend_pid, session_user, database_name, transaction_id = row
-        refs_text = "\\n".join(canonical_refs)
-        message = "\\n".join((
+        refs_text = "\n".join(canonical_refs)
+        message = "\n".join((
             "synapse-memory-subject-erasure-delete-v1",
             str(database_name),
             str(session_user),
