@@ -43,7 +43,7 @@ def m17_subject_attribution_delete_guard_postgres(
     cur.execute(
         "SELECT has_schema_privilege(current_user, %s, 'USAGE'), "
         "has_function_privilege(current_user, %s, 'EXECUTE')",
-        (extension_schema, extension_schema + ".hmac(bytea,bytea,text)"),
+        (extension_schema, crypto_schema + ".hmac(bytea,bytea,text)"),
     )
     crypto_privileges = cur.fetchone()
     if (
