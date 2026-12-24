@@ -254,7 +254,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             scopes=["auth:keys:create"],
         )
         response = self.client.post(
-            "/api/auth/keys",
+            "/api/auth/keys/create",
             json={
                 "name": "org-admin-cross-workspace",
                 "organization_id": "org_issue118",
@@ -282,7 +282,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             scopes=["auth:keys:create"],
         )
         response = self.client.post(
-            "/api/auth/keys",
+            "/api/auth/keys/create",
             json={
                 "name": "org-admin-cross-org-denied",
                 "organization_id": "org_other",
