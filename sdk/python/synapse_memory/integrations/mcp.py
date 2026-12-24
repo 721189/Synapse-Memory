@@ -98,13 +98,14 @@ class SynapseAPI:
                 "Synapse API redirect refused for an authenticated request; "
                 "configure the final HTTPS endpoint directly."
             )
+        if not response.ok:
+            # Do not parse or echo error bodies: they may contain user data, and
+            # parsing an untrusted body is unnecessary for this status-only error.
+            raise RuntimeError(f"Synapse API request failed with HTTP {response.status_code}")
         try:
             body = response.json()
         except ValueError:
             body = None
-        if not response.ok:
-            # Do not echo response bodies: upstream errors can contain user data.
-            raise RuntimeError(f"Synapse API request failed with HTTP {response.status_code}")
         if isinstance(body, dict) and "success" in body and "data" in body:
             if not body["success"]:
                 raise RuntimeError("Synapse API reported an unsuccessful request")
