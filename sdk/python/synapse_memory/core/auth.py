@@ -1506,7 +1506,7 @@ class SecurityManager:
                 revoked = bool(row[0]) if row else False
             else:
                 sql = self._format_sql(
-                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ?"
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ? AND is_active = 1"
                 )
                 cur.execute(sql, (key_id,))
                 revoked = cur.rowcount > 0
