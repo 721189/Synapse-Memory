@@ -121,6 +121,24 @@ VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "AND pg_get_function_identity_arguments(p.oid) = ''"
 )
 
+VERIFY_SUBJECT_DELETE_GUARD_SQL = (
+    "SELECT t.tgenabled, t.tgtype, p.prosecdef, owner.rolname, p.proconfig, "
+    "ARRAY(SELECT a.attname FROM unnest(t.tgattr) AS attrs(attnum) "
+    "JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+    "ORDER BY a.attname), "
+    "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+    "acldefault('f', p.proowner))) acl "
+    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+    "FROM pg_trigger t "
+    "JOIN pg_class c ON c.oid = t.tgrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_proc p ON p.oid = t.tgfoid "
+    "JOIN pg_roles owner ON owner.oid = p.proowner "
+    "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+    "AND t.tgname = 'trg_synapse_subject_memory_attribution_guard' "
+    "AND NOT t.tgisinternal"
+)
+
 
 class IdentifierError(ValueError):
     """Raised when a role or identifier name is not safe to interpolate."""
@@ -723,6 +741,29 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             failures.append(
                 "signed tenant-context key store is missing; apply schema migration v13 before verification"
             )
+
+        subject_guard = _fetchone(cur, VERIFY_SUBJECT_DELETE_GUARD_SQL, ())
+        if subject_guard is None:
+            if verify_only:
+                failures.append(
+                    "subject-attribution DELETE guard is missing; apply schema migration v17 before verification"
+                )
+        else:
+            update_columns = set(subject_guard[5] or ())
+            if (
+                subject_guard[0] != "A"
+                or int(subject_guard[1]) != 27
+                or not bool(subject_guard[2])
+                or subject_guard[3] != admin_role
+                or "search_path=pg_catalog" not in str(subject_guard[4])
+                or update_columns != {"subject_ref", "tombstone_ref"}
+                or bool(subject_guard[6])
+            ):
+                failures.append(
+                    "subject-attribution DELETE guard must be migration-role-owned, "
+                    "SECURITY DEFINER, fixed-search-path, ALWAYS enabled, immutable "
+                    "for both attribution columns, and not executable by PUBLIC"
+                )
 
         admin_create_database = _fetchone(
             cur,
