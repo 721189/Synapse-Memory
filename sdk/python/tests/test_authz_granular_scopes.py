@@ -264,23 +264,28 @@ class TestGranularAuthzScopes(unittest.TestCase):
             role="organization_admin",
             scopes=["auth:keys:create"],
         )
-        with patch.object(
-            security_manager, "log_audit_action", return_value=True
-        ) as audit:
-            response = self.client.post(
-                "/api/auth/keys/create",
-                json={
-                    "name": "forbidden-unscoped-wildcard-key",
-                    "organization_id": "org_issue118",
-                    "project_id": "proj_issue118",
-                    "tenant_id": "*",
-                    "role": "developer",
-                    "scopes": ["memories:read"],
-                },
-                headers={"X-Synapse-API-Key": caller_token},
-            )
-        self.assertEqual(response.status_code, 403, response.text)
-        audit.assert_not_called()
+        for request_tenant in (None, "*"):
+            with self.subTest(request_tenant=request_tenant):
+                headers = {"X-Synapse-API-Key": caller_token}
+                if request_tenant is not None:
+                    headers["X-Tenant-ID"] = request_tenant
+                with patch.object(
+                    security_manager, "log_audit_action", return_value=True
+                ) as audit:
+                    response = self.client.post(
+                        "/api/auth/keys/create",
+                        json={
+                            "name": "forbidden-unscoped-wildcard-key",
+                            "organization_id": "org_issue118",
+                            "project_id": "proj_issue118",
+                            "tenant_id": "*",
+                            "role": "developer",
+                            "scopes": ["memories:read"],
+                        },
+                        headers=headers,
+                    )
+                self.assertEqual(response.status_code, 403, response.text)
+                audit.assert_not_called()
 
     def test_platform_admin_can_mint_wildcard_tenant_key(self):
         caller_token, _ = self.mint(
