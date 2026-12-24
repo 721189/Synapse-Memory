@@ -276,7 +276,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
                 "role": "developer",
                 "scopes": ["memories:read"],
             },
-            headers=self.headers(caller_token, "*"),
+            headers=self.headers(caller_token, "tenant_issue118_a"),
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["tenant_id"], "*")
