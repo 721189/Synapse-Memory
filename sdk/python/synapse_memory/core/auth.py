@@ -845,6 +845,60 @@ class SecurityManager:
                             "by the runtime role."
                         )
 
+                # The v15 migration extends the database-side scope
+                # allowlist and makes revocation a one-time state transition.
+                # Verify function bodies too: v14 has the same signatures and
+                # grants, so metadata-only checks would let an unmigrated DB
+                # start and then reject granular key creation at runtime.
+                create_signature = (
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,"
+                    "double precision,double precision,text)"
+                )
+                cur.execute(
+                    "SELECT pg_get_functiondef(to_regprocedure(%s))",
+                    (create_signature,),
+                )
+                create_definition_row = cur.fetchone()
+                create_definition = (
+                    str(create_definition_row[0]).lower()
+                    if create_definition_row and create_definition_row[0]
+                    else ""
+                )
+                required_granular_scopes = (
+                    "auth:keys:list",
+                    "auth:keys:create",
+                    "auth:keys:revoke",
+                    "auth:keys:rotate",
+                    "security:audit:read",
+                    "security:audit:export",
+                    "security:audit:prune",
+                )
+                if any(create_definition.count(scope) < 2 for scope in required_granular_scopes):
+                    raise RuntimeError(
+                        "Security violation: PostgreSQL auth key-creation function "
+                        "does not contain the v15 granular-scope allowlist and system-context guard."
+                    )
+
+                revoke_signature = "public.synapse_auth_revoke_key(text)"
+                cur.execute(
+                    "SELECT pg_get_functiondef(to_regprocedure(%s))",
+                    (revoke_signature,),
+                )
+                revoke_definition_row = cur.fetchone()
+                revoke_definition = (
+                    str(revoke_definition_row[0]).lower()
+                    if revoke_definition_row and revoke_definition_row[0]
+                    else ""
+                )
+                if (
+                    "k.is_active = 1" not in revoke_definition
+                    or "synapse_auth_context_valid" not in revoke_definition
+                ):
+                    raise RuntimeError(
+                        "Security violation: PostgreSQL auth-key revocation function "
+                        "does not enforce the v15 active-state compare-and-set."
+                    )
+
                 # Function existence and EXECUTE are checked independently of
                 # the row result: this call must succeed even on an empty table.
                 cur.execute(
@@ -856,7 +910,7 @@ class SecurityManager:
                 cur.execute("SELECT 1 FROM api_keys LIMIT 1")
 
             cur.execute("SELECT 1 FROM auth_audit_logs LIMIT 1")
-            logger.info("Auth schema validation passed: v14 table/RLS/function boundaries are intact.")
+            logger.info("Auth schema validation passed: v15 auth/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
                 raise RuntimeError(f"Auth schema validation failed: {e}") from e
