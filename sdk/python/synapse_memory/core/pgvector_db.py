@@ -458,7 +458,7 @@ class PGVectorMemoryStore:
                 # The runtime role must not start against a schema where raw SQL
                 # can remove subject-attributed memories or strip their attribution.
                 cur.execute(
-                    "SELECT t.tgenabled, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig "
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig "
                     "FROM pg_trigger t "
                     "JOIN pg_class c ON c.oid = t.tgrelid "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -468,12 +468,13 @@ class PGVectorMemoryStore:
                     "AND NOT t.tgisinternal"
                 )
                 subject_guard = cur.fetchone()
-                guard_config = subject_guard[3] if subject_guard else None
+                guard_config = subject_guard[4] if subject_guard else None
                 if (
                     not subject_guard
                     or subject_guard[0] != "A"
-                    or not bool(subject_guard[1])
-                    or subject_guard[2] != self.admin_role
+                    or int(subject_guard[1]) != 27
+                    or not bool(subject_guard[2])
+                    or subject_guard[3] != self.admin_role
                     or "search_path=pg_catalog" not in str(guard_config)
                 ):
                     raise RuntimeError(
