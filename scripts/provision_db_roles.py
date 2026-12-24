@@ -15,9 +15,14 @@ requires, then VERIFIES the result and exits non-zero if the invariant is broken
   <admin role>    default ``synapse_admin``  owns the schema; runs DDL/migrations.
   <runtime role>  default ``synapse_app``    what the engine connects as. DML only.
 
-Deployment topology: run this once, then run the schema migration step as the
-admin role, then start the engine with ``SYNAPSE_APPLY_DB_SCHEMA=false`` and a
-``DATABASE_URL`` built from the runtime role. The engine refuses to start if
+Deployment topology: prefer ``--apply-migrations``, which provisions
+roles, applies schema with the distinct migration DSN, and reapplies explicit
+runtime grants after migration. If migrations are run externally, provision
+roles first, run migrations as the admin role, then rerun this script to grant
+and verify access to the enumerated tables before starting the engine with
+``SYNAPSE_APPLY_DB_SCHEMA=false`` and the runtime-role ``DATABASE_URL``.
+Future tables are default-denied; they do not inherit runtime access merely
+because the migration role created them. The engine refuses to start if
 ``memories`` is missing instead of silently degrading to in-memory storage.
 
 Idempotent: safe to re-run; existing roles are ALTERed back to the required
