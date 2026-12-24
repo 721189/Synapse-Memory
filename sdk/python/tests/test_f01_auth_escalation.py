@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from synapse_memory.api.fastapi_server import app, security_manager, resolve_tenant
@@ -198,6 +199,12 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         wildcard = self._record("*")
         self.assertEqual(resolve_tenant(wildcard, "tenant_b"), "tenant_b")
         self.assertEqual(resolve_tenant(wildcard, "tenant_c"), "tenant_c")
+
+    def test_wildcard_selector_itself_is_not_a_concrete_tenant(self):
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, "*")
+        self.assertEqual(caught.exception.status_code, 400)
 
     def test_wildcard_request_requires_an_explicit_tenant(self):
         from fastapi import HTTPException
