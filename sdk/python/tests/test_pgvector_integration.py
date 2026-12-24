@@ -4,9 +4,11 @@ import hmac
 import math
 import os
 import re
+import threading
 import time
 import unittest
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
@@ -20,7 +22,12 @@ except ImportError:
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
-from synapse_memory.core.run_trace_store import RunTraceError, RunTraceStore
+from synapse_memory.core.run_trace_store import (
+    RunConflictError,
+    RunTraceError,
+    RunTraceStore,
+)
+from synapse_memory.runtime import RunEventType, RunStatus
 
 
 def _set_signed_tenant_context(cur, tenant_id):
@@ -573,6 +580,8 @@ class TestPGVectorIntegration(unittest.TestCase):
         self.assertEqual(self.store.clear_memories(tenant_id=""), 0)
         self.assertEqual(self.store.count_memories(tenant_id=tenant_a), 1)
         self.assertEqual(self.store.count_memories(tenant_id=tenant_b), 1)
+
+
 
 
 if __name__ == "__main__":
@@ -1919,6 +1928,246 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             "embedding": [0.1] * 384,
             "feedback_multiplier": 1.0,
         }
+
+
+    def test_trace_append_waiting_behind_erasure_cannot_restore_stale_evidence(self):
+        """A runtime trace writer blocked by erasure must revalidate after commit."""
+        suffix = uuid.uuid4().hex
+        memory_id = "pg_erasure_memory_" + suffix
+        run_id = "pg_erasure_run_" + suffix
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        traces = RunTraceStore(self.store, require_subject_attribution=True)
+
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        traces.create_run(self.tenant_id, run_id)
+        traces.append_event(self.tenant_id, run_id, {
+            "schema_version": 1,
+            "event_id": "start-" + suffix,
+            "run_id": run_id,
+            "event_type": RunEventType.RUN_STARTED.value,
+            "timestamp": time.time(),
+            "run_status": RunStatus.RUNNING.value,
+        })
+
+        erasure_has_trace_lock = threading.Event()
+        release_erasure = threading.Event()
+        append_started = threading.Event()
+        append_finished = threading.Event()
+        outcomes = {}
+        original_scrub = self.service._scrub_trace_evidence
+
+        def pause_after_trace_lock(cur, locked_tenant, memory_ids, subject_refs):
+            # Erasure reaches this point only after acquiring the tenant lock
+            # shared with RunTraceStore write transactions.
+            erasure_has_trace_lock.set()
+            if not release_erasure.wait(timeout=15):
+                raise RuntimeError("test_erasure_release_timeout")
+            return original_scrub(cur, locked_tenant, memory_ids, subject_refs)
+
+        self.service._scrub_trace_evidence = pause_after_trace_lock
+
+        stale_event = {
+            "schema_version": 1,
+            "event_id": "stale-retrieval-" + suffix,
+            "run_id": run_id,
+            "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+            "timestamp": time.time(),
+            "run_status": RunStatus.RUNNING.value,
+            "retrieval_id": "retrieval-" + suffix,
+            "memory_evidence": [{
+                "memory_id": memory_id,
+                "subject_ref": subject_ref,
+                "rank": 1,
+            }],
+        }
+
+        def erase_subject():
+            try:
+                outcomes["erasure"] = self.service.erase_subject(
+                    self.tenant_id, self.subject_id
+                )
+            except Exception as exc:  # surfaced by assertions below
+                outcomes["erasure_error"] = exc
+
+        def append_stale_evidence():
+            append_started.set()
+            try:
+                outcomes["append"] = traces.append_event(
+                    self.tenant_id, run_id, stale_event
+                )
+            except Exception as exc:  # surfaced by assertions below
+                outcomes["append_error"] = exc
+            finally:
+                append_finished.set()
+
+        erasure_thread = threading.Thread(target=erase_subject, name="pg-erasure-race")
+        append_thread = threading.Thread(
+            target=append_stale_evidence, name="pg-trace-race"
+        )
+        erasure_thread.start()
+        try:
+            self.assertTrue(
+                erasure_has_trace_lock.wait(timeout=10),
+                "erasure did not acquire the tenant trace lock",
+            )
+            append_thread.start()
+            self.assertTrue(append_started.wait(timeout=5))
+            # The append cannot pass the advisory lock while erasure holds it.
+            # Once released, its liveness query must observe the committed delete.
+            self.assertFalse(
+                append_finished.wait(timeout=0.5),
+                "trace append completed while erasure held the tenant lock",
+            )
+        finally:
+            release_erasure.set()
+            erasure_thread.join(timeout=20)
+            if append_thread.ident is not None:
+                append_thread.join(timeout=20)
+
+        self.assertFalse(erasure_thread.is_alive(), "erasure worker did not finish")
+        self.assertFalse(
+            append_thread.is_alive() if append_thread.ident is not None else False,
+            "trace append worker did not finish",
+        )
+        self.assertNotIn("erasure_error", outcomes)
+        self.assertEqual(outcomes["erasure"]["status"], "COMPLETED")
+        self.assertIsInstance(outcomes.get("append_error"), RunConflictError)
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        events = traces.list_events(self.tenant_id, run_id)
+        self.assertEqual(
+            [event["event_type"] for event in events],
+            [RunEventType.RUN_STARTED.value],
+            "stale retrieval evidence must not persist after subject erasure",
+        )
+
+
+    def test_trace_append_committing_before_erasure_is_scrubbed_atomically(self):
+        """If a trace append owns the tenant lock first, erasure must scrub it."""
+        suffix = uuid.uuid4().hex
+        memory_id = "pg_erasure_first_memory_" + suffix
+        run_id = "pg_erasure_first_run_" + suffix
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        traces = RunTraceStore(self.store, require_subject_attribution=True)
+
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        traces.create_run(self.tenant_id, run_id)
+        traces.append_event(self.tenant_id, run_id, {
+            "schema_version": 1,
+            "event_id": "start-" + suffix,
+            "run_id": run_id,
+            "event_type": RunEventType.RUN_STARTED.value,
+            "timestamp": time.time(),
+            "run_status": RunStatus.RUNNING.value,
+        })
+
+        append_has_lock = threading.Event()
+        release_append = threading.Event()
+        append_finished = threading.Event()
+        erasure_started = threading.Event()
+        erasure_finished = threading.Event()
+        outcomes = {}
+        original_session = traces._session
+
+        @contextmanager
+        def pause_append_after_lock(tenant_id, *, write=False):
+            with original_session(tenant_id, write=write) as resources:
+                if write and threading.current_thread().name == "pg-trace-first":
+                    # The original session has already acquired the PostgreSQL
+                    # tenant advisory lock before yielding control to append_event.
+                    append_has_lock.set()
+                    if not release_append.wait(timeout=15):
+                        raise RuntimeError("test_append_release_timeout")
+                yield resources
+
+        traces._session = pause_append_after_lock
+        retrieval_event = {
+            "schema_version": 1,
+            "event_id": "retrieval-" + suffix,
+            "run_id": run_id,
+            "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+            "timestamp": time.time(),
+            "run_status": RunStatus.RUNNING.value,
+            "retrieval_id": "retrieval-" + suffix,
+            "memory_evidence": [{
+                "memory_id": memory_id,
+                "subject_ref": subject_ref,
+                "rank": 1,
+            }],
+        }
+
+        def append_evidence():
+            try:
+                outcomes["append"] = traces.append_event(
+                    self.tenant_id, run_id, retrieval_event
+                )
+            except Exception as exc:  # surfaced by assertions below
+                outcomes["append_error"] = exc
+            finally:
+                append_finished.set()
+
+        def erase_subject():
+            erasure_started.set()
+            try:
+                outcomes["erasure"] = self.service.erase_subject(
+                    self.tenant_id, self.subject_id
+                )
+            except Exception as exc:  # surfaced by assertions below
+                outcomes["erasure_error"] = exc
+            finally:
+                erasure_finished.set()
+
+        append_thread = threading.Thread(
+            target=append_evidence, name="pg-trace-first"
+        )
+        erasure_thread = threading.Thread(
+            target=erase_subject, name="pg-erasure-second"
+        )
+        append_thread.start()
+        try:
+            self.assertTrue(
+                append_has_lock.wait(timeout=10),
+                "trace append did not acquire the tenant lock",
+            )
+            erasure_thread.start()
+            self.assertTrue(erasure_started.wait(timeout=5))
+            self.assertFalse(
+                erasure_finished.wait(timeout=0.5),
+                "erasure completed while the trace append held the tenant lock",
+            )
+        finally:
+            release_append.set()
+            append_thread.join(timeout=20)
+            if erasure_thread.ident is not None:
+                erasure_thread.join(timeout=20)
+
+        self.assertFalse(append_thread.is_alive(), "trace append worker did not finish")
+        self.assertFalse(
+            erasure_thread.is_alive() if erasure_thread.ident is not None else False,
+            "erasure worker did not finish",
+        )
+        self.assertNotIn("append_error", outcomes)
+        self.assertNotIn("erasure_error", outcomes)
+        self.assertEqual(outcomes["erasure"]["status"], "COMPLETED")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+
+        events = traces.list_events(self.tenant_id, run_id)
+        retrieval_events = [
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        ]
+        self.assertEqual(len(retrieval_events), 1)
+        self.assertEqual(
+            retrieval_events[0]["memory_evidence"], [],
+            "erasure must scrub evidence committed before it acquired the tenant lock",
+        )
 
     def test_runtime_role_rejects_subject_key_bytes_reused_under_existing_version(self):
         from synapse_memory.compliance.erasure_service import ErasureOperationError, SubjectErasureService

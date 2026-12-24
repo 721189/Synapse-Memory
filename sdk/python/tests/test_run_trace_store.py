@@ -337,6 +337,38 @@ class TestRunTraceStore(unittest.TestCase):
             RunStatus.ABORTED.value,
         )
 
+
+    def test_storage_failure_suppresses_driver_exception_context(self):
+        secret = "postgresql://private-user:private-password@db.internal/private"
+
+        class FailingCursor:
+            def close(self):
+                pass
+
+        class FailingConnection:
+            def cursor(self):
+                return FailingCursor()
+
+            def commit(self):
+                raise RuntimeError(secret)
+
+            def rollback(self):
+                pass
+
+        class Backend:
+            db_path = ":memory:"
+
+            def _get_connection(self):
+                return FailingConnection()
+
+        traces = RunTraceStore(Backend())
+        with self.assertRaises(RunTraceError) as raised:
+            with traces._session("tenant-alpha"):
+                pass
+
+        self.assertEqual(str(raised.exception), "Agent trace storage operation failed.")
+        self.assertTrue(raised.exception.__suppress_context__)
+
     def test_delete_removes_run_and_events(self):
         run = self._completed_run("trace-delete")
         self._persist("tenant-alpha", run)

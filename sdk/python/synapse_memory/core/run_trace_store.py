@@ -166,7 +166,7 @@ class RunTraceStore:
                     pass
             if isinstance(exc, (RunTraceError, ValueError, TypeError)) or not isinstance(exc, Exception):
                 raise
-            raise RunTraceError("Agent trace storage operation failed.") from exc
+            raise RunTraceError("Agent trace storage operation failed.") from None
         finally:
             if cursor is not None:
                 try:
@@ -405,8 +405,8 @@ class RunTraceStore:
                 raw_metadata = record.get("metadata_json") or "{}"
                 try:
                     metadata = json.loads(raw_metadata)
-                except (TypeError, ValueError) as exc:
-                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from exc
+                except (TypeError, ValueError):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from None
                 if not isinstance(metadata, dict):
                     raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.")
                 evidence = metadata.get("memory_evidence", [])
@@ -452,8 +452,8 @@ class RunTraceStore:
                 record = _as_dict(cur, row)
                 try:
                     metadata = json.loads(record.get("metadata_json") or "{}")
-                except (TypeError, ValueError) as exc:
-                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from exc
+                except (TypeError, ValueError):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from None
                 if not isinstance(metadata, dict) or not isinstance(metadata.get("memory_evidence", []), list):
                     raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
                 for item in metadata.get("memory_evidence", []):

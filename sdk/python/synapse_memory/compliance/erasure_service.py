@@ -68,8 +68,8 @@ class SubjectErasureService:
             code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
             try:
                 receipt = self._record_partial_receipt(tenant_id, refs[0], requested_at, code)
-            except Exception as receipt_exc:
-                raise ErasureOperationError("receipt_persistence_failed") from receipt_exc
+            except Exception:
+                raise ErasureOperationError("receipt_persistence_failed") from None
             return {
                 "status": "PARTIAL",
                 "receipt": receipt,
@@ -322,13 +322,13 @@ class SubjectErasureService:
                 except Exception:
                     pass
             raise
-        except Exception as exc:
+        except Exception:
             if conn is not None:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
-            raise ErasureOperationError("storage_unavailable") from exc
+            raise ErasureOperationError("storage_unavailable") from None
         finally:
             if conn is not None:
                 self._release(conn, cur)
@@ -420,8 +420,8 @@ class SubjectErasureService:
             raw = self._row_value(row, 2, "metadata_json") or "{}"
             try:
                 metadata = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise ErasureOperationError("trace_metadata_invalid") from exc
+            except (TypeError, ValueError):
+                raise ErasureOperationError("trace_metadata_invalid") from None
             if not isinstance(metadata, dict):
                 raise ErasureOperationError("trace_metadata_invalid")
             evidence = metadata.get("memory_evidence", [])
@@ -467,8 +467,8 @@ class SubjectErasureService:
             raw = self._row_value(row, 2, "metadata_json") or "{}"
             try:
                 metadata = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise ErasureOperationError("trace_metadata_invalid") from exc
+            except (TypeError, ValueError):
+                raise ErasureOperationError("trace_metadata_invalid") from None
             if not isinstance(metadata, dict):
                 raise ErasureOperationError("trace_metadata_invalid")
             evidence = metadata.get("memory_evidence", [])
@@ -660,7 +660,7 @@ class SubjectErasureService:
                     pass
             if isinstance(exc, ErasureOperationError):
                 raise
-            raise ErasureOperationError("operation_failed") from exc
+            raise ErasureOperationError("operation_failed") from None
         finally:
             if conn is not None:
                 self._release(conn, cur)
