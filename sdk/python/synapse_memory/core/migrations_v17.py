@@ -148,13 +148,24 @@ def m17_subject_attribution_delete_guard_postgres(
             END IF;
 
             v_message :=
-                'synapse-memory-subject-erasure-delete-v1' || pg_catalog.chr(10)
-                || pg_catalog.current_database() || pg_catalog.chr(10)
-                || session_user || pg_catalog.chr(10)
-                || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
-                || v_xid || pg_catalog.chr(10)
-                || v_tenant || pg_catalog.chr(10)
-                || v_refs_text;
+                pg_catalog.octet_length(pg_catalog.convert_to(
+                    'synapse-memory-subject-erasure-delete-v1', 'UTF8'
+                ))::text || ':' || 'synapse-memory-subject-erasure-delete-v1'
+                || pg_catalog.octet_length(pg_catalog.convert_to(
+                    pg_catalog.current_database(), 'UTF8'
+                ))::text || ':' || pg_catalog.current_database()
+                || pg_catalog.octet_length(pg_catalog.convert_to(
+                    session_user, 'UTF8'
+                ))::text || ':' || session_user
+                || pg_catalog.octet_length(pg_catalog.convert_to(
+                    pg_catalog.pg_backend_pid()::text, 'UTF8'
+                ))::text || ':' || pg_catalog.pg_backend_pid()::text
+                || pg_catalog.octet_length(pg_catalog.convert_to(v_xid, 'UTF8'))::text
+                || ':' || v_xid
+                || pg_catalog.octet_length(pg_catalog.convert_to(v_tenant, 'UTF8'))::text
+                || ':' || v_tenant
+                || pg_catalog.octet_length(pg_catalog.convert_to(v_refs_text, 'UTF8'))::text
+                || ':' || v_refs_text;
             EXECUTE 'SELECT {crypto_schema}.hmac(pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
                 INTO v_expected USING v_message, v_key;
 
