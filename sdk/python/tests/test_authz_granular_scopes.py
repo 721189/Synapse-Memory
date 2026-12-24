@@ -247,6 +247,54 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertIsNone(record)
             self.assertIn("Insufficient scopes", reason)
 
+    def test_organization_admin_can_create_key_in_another_own_workspace(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys",
+            json={
+                "name": "org-admin-cross-workspace",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118_other",
+                "tenant_id": "tenant_issue118_b",
+                "role": "workspace_admin",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["data"]["tenant_id"],
+            "tenant_issue118_b",
+        )
+        security_manager.revoke_api_key(
+            response.json()["data"]["key_id"],
+            organization_id="org_issue118",
+        )
+
+    def test_organization_admin_cannot_create_key_in_another_organization(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys",
+            json={
+                "name": "org-admin-cross-org-denied",
+                "organization_id": "org_other",
+                "project_id": "proj_other",
+                "tenant_id": "tenant_other",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
     def test_organization_admin_can_manage_keys_across_own_workspaces(self):
         revoke_token, revoke_target = self.mint(
             project="proj_issue118_other",
