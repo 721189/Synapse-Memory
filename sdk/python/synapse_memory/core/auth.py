@@ -1961,6 +1961,8 @@ class SecurityManager:
         tenant-bound admins must not be able to destroy other tenants'
         audit evidence. None (system principals only) prunes globally.
         """
+        if isinstance(older_than_seconds, bool):
+            raise ValueError("older_than_seconds must be a number, not a boolean")
         retention_seconds = float(older_than_seconds)
         if not math.isfinite(retention_seconds):
             raise ValueError("older_than_seconds must be finite")
