@@ -68,6 +68,103 @@ def _service(store):
     return keyring, signer, SubjectErasureService(store, keyring, signer)
 
 
+def test_subject_reference_key_version_bytes_are_bound_and_immutable():
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    original_keyring, signer, original_service = _service(store)
+    subject_id = "subject-key-version-binding"
+    subject_ref = original_keyring.derive("tenant-a", subject_id)
+    tombstone_ref = original_keyring.derive_tombstone_ref("tenant-a", subject_id)
+    try:
+        original_service.verify_tombstone_key_continuity("tenant-a")
+        store.insert_memory(
+            _memory("mem_key_binding", "tenant-a", subject_ref, tombstone_ref)
+        )
+
+        replacement_keyring = SubjectReferenceKeyring(
+            {"v1": b"replacement-subject-reference-key-32"},
+            "v1",
+            tombstone_key=b"stable-tombstone-key-material-32bytes",
+        )
+        replacement_service = SubjectErasureService(store, replacement_keyring, signer)
+        with pytest.raises(ErasureOperationError) as raised:
+            replacement_service.erase_subject("tenant-a", subject_id)
+        assert raised.value.code == "subject_reference_key_mismatch"
+        assert store.count_memories("tenant-a") == 1
+        with store._get_connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                ("tenant-a",),
+            ).fetchone()[0] == 0
+            fingerprint = conn.execute(
+                "SELECT key_fingerprint FROM subject_ref_key_bindings "
+                "WHERE tenant_id = ? AND key_version = ?",
+                ("tenant-a", "v1"),
+            ).fetchone()[0]
+        assert fingerprint == original_keyring.derive_key_fingerprint("tenant-a", "v1")
+        with store._get_connection() as conn:
+            with pytest.raises(Exception, match="append-only"):
+                conn.execute(
+                    "UPDATE subject_ref_key_bindings SET key_fingerprint = ? "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("kf1:" + "0" * 64, "tenant-a", "v1"),
+                )
+            conn.rollback()
+            with pytest.raises(Exception, match="append-only"):
+                conn.execute(
+                    "DELETE FROM subject_ref_key_bindings "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("tenant-a", "v1"),
+                )
+            conn.rollback()
+    finally:
+        store.close()
+
+
+def test_subject_reference_key_rotation_adds_version_without_rebinding_old_key():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    original_keyring, signer, original_service = _service(store)
+    subject_id = "subject-key-rotation"
+    try:
+        original_service.verify_tombstone_key_continuity("tenant-a")
+        old_ref = original_keyring.derive("tenant-a", subject_id)
+        tombstone_ref = original_keyring.derive_tombstone_ref("tenant-a", subject_id)
+        store.insert_memory(_memory("mem_old_key", "tenant-a", old_ref, tombstone_ref))
+
+        rotated_keyring = SubjectReferenceKeyring(
+            {
+                "v2": b"rotated-subject-reference-key-32b",
+                "v1": b"subject-ref-key-material-32bytes",
+            },
+            "v2",
+            tombstone_key=b"stable-tombstone-key-material-32bytes",
+        )
+        rotated_service = SubjectErasureService(store, rotated_keyring, signer)
+        rotated_service.verify_tombstone_key_continuity("tenant-a")
+        new_ref = rotated_keyring.derive("tenant-a", subject_id)
+        store.insert_memory(_memory("mem_new_key", "tenant-a", new_ref, tombstone_ref))
+
+        result = rotated_service.erase_subject("tenant-a", subject_id)
+        assert result["status"] == "COMPLETED"
+        assert store.count_memories("tenant-a") == 0
+        with store._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT key_version FROM subject_ref_key_bindings "
+                "WHERE tenant_id = ? ORDER BY key_version",
+                ("tenant-a",),
+            ).fetchall()
+        assert [row[0] for row in rows] == ["v1", "v2"]
+    finally:
+        store.close()
+
+
 def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomically():
     store = SQLiteMemoryStore(
         ":memory:",
