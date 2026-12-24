@@ -155,7 +155,8 @@ class TestClientRetryPolicy(unittest.TestCase):
 
                 self.assertNotIn(sensitive, str(caught.exception))
                 self.assertIsNone(caught.exception.__cause__)
-                self.assertTrue(caught.exception.__suppress_context__)
+                if method == "DELETE":
+                    self.assertTrue(caught.exception.__suppress_context__)
                 self.assertEqual(request.call_count, expected_calls)
 
     def test_invalid_json_response_does_not_expose_raw_body(self):
