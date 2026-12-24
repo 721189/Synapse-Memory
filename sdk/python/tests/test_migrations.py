@@ -30,6 +30,13 @@ class _RecordingMigrationCursor:
 
 
 class TestMigrations(unittest.TestCase):
+    def test_v17_subject_attribution_guard_is_registered_forward_only(self):
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 17)
+        self.assertEqual(MIGRATIONS[-1].version, 17)
+        self.assertEqual(MIGRATIONS[-1].name, "subject_attribution_delete_guard")
+        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
