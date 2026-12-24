@@ -99,17 +99,24 @@ class SentenceTransformerEmbeddingProvider(EmbeddingProvider):
             self._model = SentenceTransformer(model_name)
             self._dim = int(self._model.get_sentence_embedding_dimension())
             self._is_using_real_model = True
-            logger.info(f"Loaded neural embedding model '{model_name}' (dim: {self._dim}).")
+            logger.info("Loaded neural embedding model (dimension=%d).", self._dim)
         except Exception as err:
+            error_type = type(err).__name__
             if not allow_fallback:
+                # Model loader exceptions can contain local paths, download URLs,
+                # credentials, or provider diagnostics. Do not expose their text.
                 raise ImportError(
-                    f"Failed to load semantic embedding model '{model_name}': {err}. "
-                    "For production neural embeddings, install sentence-transformers or set provider='deterministic'."
-                ) from err
+                    "Failed to load semantic embedding model "
+                    f"(error_type={error_type}). "
+                    "For production neural embeddings, install sentence-transformers "
+                    "or set provider='deterministic'."
+                ) from None
             logger.warning(
-                f"[SynapseEmbedder Warning] sentence-transformers not installed ({err}). "
-                "Falling back to DeterministicHashEmbeddingProvider for non-production development. "
-                "For production neural embeddings, install with: pip install sentence-transformers"
+                "[SynapseEmbedder Warning] sentence-transformers model load failed "
+                "(error_type=%s). Falling back to DeterministicHashEmbeddingProvider "
+                "for non-production development. For production neural embeddings, "
+                "install with: pip install sentence-transformers",
+                error_type,
             )
             self._fallback = DeterministicHashEmbeddingProvider()
             self._dim = self._fallback.dimension
