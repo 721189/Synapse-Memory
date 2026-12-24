@@ -129,7 +129,10 @@ def m17_subject_attribution_delete_guard_postgres(
 
             SELECT pg_catalog.array_agg(ref ORDER BY ref COLLATE "C")
             INTO v_sorted_refs
-            FROM (SELECT DISTINCT pg_catalog.unnest(v_refs) AS ref) AS refs;
+            FROM (
+                SELECT DISTINCT ref COLLATE "C" AS ref
+                FROM pg_catalog.unnest(v_refs) AS refs(ref)
+            ) AS refs;
             IF pg_catalog.cardinality(v_sorted_refs) <> pg_catalog.cardinality(v_refs)
                OR pg_catalog.array_to_string(v_sorted_refs, pg_catalog.chr(10)) <> v_refs_text THEN
                 RAISE EXCEPTION USING
@@ -158,8 +161,8 @@ def m17_subject_attribution_delete_guard_postgres(
                 INTO v_expected USING v_message, v_key;
 
             IF pg_catalog.encode(v_expected, 'hex') <> v_signature
-               OR OLD.tenant_id::text <> v_tenant
-               OR NOT (OLD.subject_ref = ANY(v_sorted_refs)) THEN
+               OR OLD.tenant_id::text COLLATE "C" <> v_tenant COLLATE "C"
+               OR NOT (OLD.subject_ref::text COLLATE "C" = ANY(v_sorted_refs)) THEN
                 RAISE EXCEPTION USING
                     ERRCODE = '42501',
                     MESSAGE = 'subject-attributed deletion requires a valid erasure capability';
