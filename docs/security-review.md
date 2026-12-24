@@ -51,6 +51,11 @@ compliance. Each item maps to the actual control in this repo.
   different bytes fails closed. The runtime role receives only SELECT/INSERT
   under signed tenant RLS; it cannot update or delete bindings. Operators must
   verify historical key material before the first v16 rollout.
+- **Migration history integrity:** before applying pending migrations, the
+  runner compares every known applied version/name pair with the registry.
+  A collision or renamed migration fails closed instead of silently skipping a
+  security migration. Database history must be reconciled through a reviewed
+  recovery procedure, never by editing ledger rows ad hoc.
 - **Audit protection:** runtime SQL can read/append only under a valid signed
   tenant scope; it cannot update or delete audit rows. Pruning is a narrowly
   scoped function that rechecks row tenant ownership. Invalid/missing-token
