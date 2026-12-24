@@ -296,6 +296,86 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403, response.text)
 
+    def test_key_lifecycle_routes_emit_audit_events_without_secrets(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=[
+                "auth:keys:create",
+                "auth:keys:revoke",
+                "auth:keys:rotate",
+            ],
+        )
+        _, revoke_target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        _, rotate_target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        with patch.object(
+            security_manager, "log_audit_action", return_value=True
+        ) as audit:
+            create = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "audited-create",
+                    "organization_id": "org_issue118",
+                    "project_id": "proj_issue118",
+                    "tenant_id": "tenant_issue118_a",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers=headers,
+            )
+            self.assertEqual(create.status_code, 200, create.text)
+            created_key_id = create.json()["data"]["key_id"]
+            created_secret = create.json()["data"]["api_key"]
+
+            revoke = self.client.post(
+                "/api/auth/keys/revoke",
+                json={"key_id": revoke_target.key_id},
+                headers=headers,
+            )
+            self.assertEqual(revoke.status_code, 200, revoke.text)
+
+            rotate = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": rotate_target.key_id},
+                headers=headers,
+            )
+            self.assertEqual(rotate.status_code, 200, rotate.text)
+            replacement_key_id = rotate.json()["data"]["key_id"]
+            replacement_secret = rotate.json()["data"]["api_key"]
+
+        actions = [call.kwargs["action"] for call in audit.call_args_list]
+        self.assertEqual(
+            actions,
+            ["API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_ROTATE"],
+        )
+        self.assertEqual(
+            audit.call_args_list[0].kwargs["resource"],
+            created_key_id,
+        )
+        self.assertEqual(
+            audit.call_args_list[1].kwargs["resource"],
+            revoke_target.key_id,
+        )
+        self.assertEqual(
+            audit.call_args_list[2].kwargs["resource"],
+            f"{rotate_target.key_id}->{replacement_key_id}",
+        )
+        self.assertNotIn(created_secret, repr(audit.call_args_list))
+        self.assertNotIn(replacement_secret, repr(audit.call_args_list))
+        security_manager.revoke_api_key(
+            replacement_key_id, organization_id="org_issue118"
+        )
+
     def test_organization_admin_can_manage_keys_across_own_workspaces(self):
         revoke_token, revoke_target = self.mint(
             project="proj_issue118_other",
