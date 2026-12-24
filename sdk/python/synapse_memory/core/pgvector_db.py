@@ -928,37 +928,46 @@ class PGVectorMemoryStore:
                 runtime_role=self.runtime_role,
             )
         except Exception as mig_err:
+            error_type = type(mig_err).__name__
             if self.fail_closed:
-                # Fail-closed deployments must NEVER boot with a half-migrated
-                # schema: defer-and-warn turns a migration bug into silent
-                # data-shape corruption at query time.
-                raise RuntimeError(f"Schema migrations failed (fail_closed): {mig_err}") from mig_err
-            logger.warning(f"Schema migrations deferred: {mig_err}")
+                # Never surface migration-driver details: they may contain DSNs,
+                # SQL, schema data, or credentials.
+                raise RuntimeError(
+                    "Schema migrations failed; inspect sanitized server logs."
+                ) from None
+            logger.warning(
+                "Schema migrations deferred error_type=%s", error_type
+            )
 
     def _handle_db_error(self, operation: str, error: Exception) -> None:
+        error_type = type(error).__name__
         if self.fail_closed:
             raise RuntimeError(
-                f"PostgreSQL operation failed: {operation}: {error}"
-            ) from error
+                f"PostgreSQL operation failed: {operation} (error_type={error_type})."
+            ) from None
         logger.error(
-            "PostgreSQL operation failed: %s: %s",
+            "PostgreSQL operation failed: %s error_type=%s",
             operation,
-            error
+            error_type,
         )
 
     def _encrypt_field(self, plaintext: str) -> str:
         try:
             return self.encryption_provider.encrypt(plaintext)
-        except Exception as e:
-            logger.error("Field encryption failed: %s", e)
-            raise RuntimeError(f"Field encryption failed: {e}") from e
+        except Exception as exc:
+            logger.error(
+                "Field encryption failed error_type=%s", type(exc).__name__
+            )
+            raise RuntimeError("Field encryption failed.") from None
 
     def _decrypt_field(self, ciphertext: str) -> str:
         try:
             return self.encryption_provider.decrypt(ciphertext)
-        except Exception as e:
+        except Exception:
             logger.error("Field decryption failed (wrong key or corrupt payload).")
-            raise RuntimeError("Field decryption failed: wrong key or corrupt payload.") from e
+            raise RuntimeError(
+                "Field decryption failed: wrong key or corrupt payload."
+            ) from None
 
     def _decrypt_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         mem = dict(row)
@@ -1348,13 +1357,13 @@ class PGVectorMemoryStore:
             if getattr(e, "pgcode", None) == "42501":
                 # A row-level security denial must not be swallowed by the
                 # optional fail-open storage error policy.
-                raise RuntimeError("tenant_isolation_violation") from e
+                raise RuntimeError("tenant_isolation_violation") from None
             if tombstone_ref is not None:
                 if isinstance(e, RuntimeError) and str(e) == "subject_erased":
                     raise
                 # Tombstone lookup/locking failures must never degrade into a
                 # successful-looking write when fail_closed is otherwise false.
-                raise RuntimeError("subject_erasure_check_unavailable") from e
+                raise RuntimeError("subject_erasure_check_unavailable") from None
             self._handle_db_error("insert_memory", e)
         finally:
             self._return_connection(conn)
@@ -2108,7 +2117,7 @@ class PGVectorMemoryStore:
                 conn.rollback()
             except Exception:
                 pass
-            raise RuntimeError("Subject deletion transaction failed.") from exc
+            raise RuntimeError("Subject deletion transaction failed.") from None
         finally:
             self._return_connection(conn)
 
