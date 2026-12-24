@@ -24,25 +24,23 @@ Do not introduce a second secret or assume `pgcrypto` lives in `public`. The mig
 
 ## Selected implementation shape
 
-Use a database trigger that validates subject-attribution pairs on INSERT, makes attribution immutable on UPDATE, and verifies a domain-separated, transaction-bound HMAC capability before DELETE of any attributed row. Treat either non-NULL `subject_ref` or `tombstone_ref` as attributed; malformed half-attributed rows must fail closed rather than become deletable ordinary rows.
+Use a database trigger that requires domain-separated, transaction-bound HMAC capabilities for attributed INSERT and DELETE, and makes attribution immutable on UPDATE. Treat either non-NULL `subject_ref` or `tombstone_ref` as attributed; malformed half-attributed rows must fail closed. For attributed INSERT, the trigger must also acquire the same tenant-inventory and tombstone advisory locks as the application/erasure workflow and check the append-only tombstone ledger before accepting the row. This prevents raw SQL from bypassing the erasure race barrier or re-ingesting a tombstoned subject pair.
 
 1. Add a forward-only schema migration (next schema version; never edit released migrations).
 2. Create a migration-owned, fixed-search-path `SECURITY DEFINER` trigger function. It reads the key only from `synapse_private.tenant_context_keys`, and calls the discovered/qualified `pgcrypto.hmac` function.
-3. On INSERT, require `subject_ref` and `tombstone_ref` to be either both NULL or both present with their strict versioned formats. On UPDATE, reject any change to either attribution field. On DELETE, allow an ordinary row only when both fields are NULL; reject malformed partial attribution, and for a fully attributed row read transaction-local capability fields:
+3. On INSERT, require `subject_ref` and `tombstone_ref` to be either both NULL or both present with their strict versioned formats. For attributed inserts, verify transaction-local capability fields:
+   - `app.subject_attribution_tenant`;
+   - `app.subject_attribution_subject_ref`;
+   - `app.subject_attribution_tombstone_ref`;
+   - `app.subject_attribution_signature`.
+   Then acquire the tenant-inventory shared advisory lock followed by the tombstone exclusive advisory lock, using exactly the lock keys already used by the application and erasure service, and reject a matching row in `public.subject_erasure_tombstones`. On UPDATE, reject any change to either attribution field. On DELETE, allow an ordinary row only when both fields are NULL; reject malformed partial attribution, and for a fully attributed row read transaction-local capability fields:
    - `app.subject_erasure_tenant`;
    - `app.subject_erasure_subject_refs` (canonical newline-delimited set);
    - `app.subject_erasure_signature`.
-4. The signed message must encode each UTF-8 field as `<byte-length>:<field>` with no ambiguous separators. The subject-reference set itself is sorted bytewise and newline-delimited; references cannot contain newlines. Bind:
-   - a dedicated versioned purpose string (not the tenant-RLS message);
-   - `current_database()`;
-   - `session_user`;
-   - `pg_backend_pid()`;
-   - the current transaction ID;
-   - tenant ID;
-   - the complete, sorted, duplicate-free subject-reference set.
+4. Each signed message must encode every UTF-8 field as `<byte-length>:<field>` with no ambiguous separators. Use separate versioned purpose strings for INSERT and DELETE. Both capabilities bind `current_database()`, `session_user`, `pg_backend_pid()`, the current transaction ID, and tenant ID. The INSERT capability additionally binds the exact subject-reference and tombstone-reference pair; the DELETE capability binds the complete, sorted, duplicate-free subject-reference set, newline-delimited with no embedded newlines.
 5. The trigger validates the signature, validates every reference's strict format, and requires both `OLD.tenant_id` to equal the signed tenant and `OLD.subject_ref` to be a member of the signed set. Invalid, absent, malformed, cross-tenant, stale, or forged capability fails closed with a generic database exception.
 6. Implement the guard as a BEFORE INSERT OR UPDATE OF `subject_ref`, `tombstone_ref` OR DELETE trigger. INSERT validation prevents raw SQL from creating half-attributed rows; UPDATE immutability prevents clearing or changing attribution before deletion. Enable the trigger ALWAYS and keep it owned by the migration role.
-7. The Python erasure service obtains backend PID and transaction ID inside its already-open transaction, constructs the exact canonical message, signs it using the existing configured key, and sets the three GUCs transaction-locally immediately before its existing subject-scoped DELETE. The trigger verifies the capability for each deleted row. No durable capability table or caller-writable receipt row is involved.
+7. The PostgreSQL memory writer obtains backend PID and transaction ID inside its already-open transaction, signs the exact tenant/subject/tombstone tuple using the existing configured key, and sets the four INSERT GUCs transaction-locally immediately before its INSERT. The erasure service similarly signs its canonical subject-reference set and sets the three DELETE GUCs immediately before its existing subject-scoped DELETE. The trigger verifies each capability. No durable capability table or caller-writable receipt row is involved.
 8. Keep the existing RLS boundary and privilege model. Direct runtime DELETE may remain granted for unattributed rows, but it must not be sufficient to delete an attributed row. Runtime must not gain access to the private schema/key, trigger-management privileges, or the migration role.
 9. Update role provisioning and runtime startup verification to assert the trigger/function owner, SECURITY DEFINER, fixed search path, ALWAYS-enabled trigger, absence of PUBLIC execute where applicable, private-key unreadability, and expected effective privileges.
 10. The trigger must not create receipts or tombstones. Those remain the responsibility of the existing atomic subject-erasure transaction; the database capability is only an authorization proof for its memory DELETE step.
@@ -51,9 +49,11 @@ The capability is short-lived and transaction-bound, not a persistent erasure re
 
 ## Required regression and adversarial tests
 
-- Raw INSERT as runtime role cannot create a half-attributed row (only one of `subject_ref` / `tombstone_ref` present) or malformed references.
+- Raw INSERT as runtime role cannot create a half-attributed row, malformed reference, or complete attributed pair without a valid INSERT capability.
+- Attributed INSERT takes the same tenant-inventory and tombstone locks as erasure and fails if its tombstone already exists.
+- A raw SQL attributed INSERT racing an erasure either commits before the erasure inventory scan or waits and is rejected after the tombstone commits.
 - Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
-- Raw SQL cannot bypass the guard by setting arbitrary/forged `app.*` GUC values.
+- Raw SQL cannot bypass the INSERT or DELETE guards by setting arbitrary/forged `app.*` GUC values.
 - Raw SQL cannot bypass the guard by updating `subject_ref` or `tombstone_ref` to NULL or another value before deleting.
 - A valid capability works only for the exact tenant, subject-reference set, database, authenticated login, backend PID, and transaction ID for which it was issued.
 - Replaying a capability in another transaction or backend fails.
