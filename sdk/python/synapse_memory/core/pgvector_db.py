@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
+from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
     KeyManagementProvider,
@@ -2122,57 +2123,122 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
+        """Hard-delete an ordinary memory, refusing subject-attributed records."""
         cached = self._fallback_cache.get(memory_id)
-        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
-            self._fallback_cache.pop(memory_id, None)
+        if (
+            cached is not None
+            and self._fallback_tenant_matches(cached, tenant_id)
+            and cached.get("subject_ref") is not None
+        ):
+            raise SubjectErasureRequiredError(
+                "Subject-attributed memories require the verified subject-erasure workflow."
+            )
         if not self._connected or not HAS_PSYCOPG2:
+            if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+                self._fallback_cache.pop(memory_id, None)
             return
+
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
                 if tenant_id is not None and tenant_id != "*":
-                    cur.execute("DELETE FROM memories WHERE id = %s AND tenant_id = %s;", (memory_id, tenant_id))
+                    cur.execute(
+                        "SELECT subject_ref FROM memories "
+                        "WHERE id = %s AND tenant_id = %s FOR UPDATE",
+                        (memory_id, tenant_id),
+                    )
                 else:
-                    cur.execute("DELETE FROM memories WHERE id = %s;", (memory_id,))
+                    cur.execute(
+                        "SELECT subject_ref FROM memories WHERE id = %s FOR UPDATE",
+                        (memory_id,),
+                    )
+                row = cur.fetchone()
+                if row is not None:
+                    subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
+                    if subject_ref is not None:
+                        raise SubjectErasureRequiredError(
+                            "Subject-attributed memories require the verified subject-erasure workflow."
+                        )
+                if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
+                        (memory_id, tenant_id),
+                    )
+                else:
+                    cur.execute("DELETE FROM memories WHERE id = %s", (memory_id,))
                 conn.commit()
-        except Exception as e:
+            if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+                self._fallback_cache.pop(memory_id, None)
+        except SubjectErasureRequiredError:
             conn.rollback()
-            self._handle_db_error("delete_memory", e)
+            raise
+        except Exception as exc:
+            conn.rollback()
+            self._handle_db_error("delete_memory", exc)
         finally:
             self._return_connection(conn)
 
     def clear_memories(self, tenant_id: Optional[str] = None) -> int:
-        deleted_count = 0
-        if tenant_id is not None and tenant_id != "*":
+        """Clear ordinary memories, refusing to bypass subject-erasure controls."""
+        def in_scope(value: Dict[str, Any]) -> bool:
+            return tenant_id is None or tenant_id == "*" or value.get("tenant_id") == tenant_id
+
+        if any(
+            in_scope(value) and value.get("subject_ref") is not None
+            for value in self._fallback_cache.values()
+        ):
+            raise SubjectErasureRequiredError(
+                "Subject-attributed memories require the verified subject-erasure workflow."
+            )
+
+        if not self._connected or not HAS_PSYCOPG2:
             before_len = len(self._fallback_cache)
             self._fallback_cache = {
                 key: value for key, value in self._fallback_cache.items()
-                if value.get("tenant_id") != tenant_id
+                if not in_scope(value)
             }
-            deleted_count = before_len - len(self._fallback_cache)
-        else:
-            deleted_count = len(self._fallback_cache)
-            self._fallback_cache.clear()
-
-        if not self._connected or not HAS_PSYCOPG2:
-            return deleted_count
+            return before_len - len(self._fallback_cache)
 
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # A bulk clear must not race an attributed insert after its
+                # preflight check. This lock serializes table writers until commit.
+                cur.execute("LOCK TABLE public.memories IN SHARE ROW EXCLUSIVE MODE")
                 if tenant_id is not None and tenant_id != "*":
-                    cur.execute("DELETE FROM memories WHERE tenant_id = %s;", (tenant_id,))
+                    cur.execute(
+                        "SELECT 1 FROM memories WHERE tenant_id = %s "
+                        "AND subject_ref IS NOT NULL LIMIT 1",
+                        (tenant_id,),
+                    )
                 else:
-                    cur.execute("DELETE FROM memories;")
-                deleted_count = cur.rowcount
+                    cur.execute(
+                        "SELECT 1 FROM memories WHERE subject_ref IS NOT NULL LIMIT 1"
+                    )
+                if cur.fetchone() is not None:
+                    raise SubjectErasureRequiredError(
+                        "Subject-attributed memories require the verified subject-erasure workflow."
+                    )
+                if tenant_id is not None and tenant_id != "*":
+                    cur.execute("DELETE FROM memories WHERE tenant_id = %s", (tenant_id,))
+                else:
+                    cur.execute("DELETE FROM memories")
+                deleted_count = max(0, int(cur.rowcount))
                 conn.commit()
-                return deleted_count
-        except Exception as e:
-            conn.rollback()
-            self._handle_db_error("clear_memories", e)
+            self._fallback_cache = {
+                key: value for key, value in self._fallback_cache.items()
+                if not in_scope(value)
+            }
             return deleted_count
+        except SubjectErasureRequiredError:
+            conn.rollback()
+            raise
+        except Exception as exc:
+            conn.rollback()
+            self._handle_db_error("clear_memories", exc)
+            return 0
         finally:
             self._return_connection(conn)
 
