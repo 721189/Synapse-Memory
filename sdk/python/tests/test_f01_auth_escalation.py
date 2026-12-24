@@ -200,6 +200,25 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         self.assertEqual(resolve_tenant(wildcard, "tenant_b"), "tenant_b")
         self.assertEqual(resolve_tenant(wildcard, "tenant_c"), "tenant_c")
 
+    def test_platform_admin_must_select_a_concrete_tenant(self):
+        platform = APIKeyRecord(
+            key_id="platform-wildcard-selector",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(platform, "*")
+        self.assertEqual(caught.exception.status_code, 400)
+
     def test_wildcard_selector_itself_is_not_a_concrete_tenant(self):
         wildcard = self._record("*")
         with self.assertRaises(HTTPException) as caught:
