@@ -258,6 +258,30 @@ class TestGranularAuthzScopes(unittest.TestCase):
             "tenant_issue118_b",
         )
 
+    def test_wildcard_org_admin_without_tenant_cannot_write_global_audit_partition(self):
+        caller_token, _ = self.mint(
+            tenant="*",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        with patch.object(
+            security_manager, "log_audit_action", return_value=True
+        ) as audit:
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json={
+                    "name": "forbidden-unscoped-wildcard-key",
+                    "organization_id": "org_issue118",
+                    "project_id": "proj_issue118",
+                    "tenant_id": "*",
+                    "role": "developer",
+                    "scopes": ["memories:read"],
+                },
+                headers={"X-Synapse-API-Key": caller_token},
+            )
+        self.assertEqual(response.status_code, 403, response.text)
+        audit.assert_not_called()
+
     def test_platform_admin_can_mint_wildcard_tenant_key(self):
         caller_token, _ = self.mint(
             org="org_root",
