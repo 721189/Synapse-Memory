@@ -982,6 +982,44 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.rollback()
             store._return_connection(conn)
 
+    def test_pooled_connection_return_clears_transaction_local_tenant_context(self):
+        """A reused runtime connection must not inherit the previous request's tenant."""
+        store = self._runtime_store()
+        first = store._get_connection()
+        try:
+            with first.cursor() as cur:
+                store._set_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT pg_backend_pid(), current_setting('app.current_tenant'), "
+                    "current_setting('app.tenant_context_signature')"
+                )
+                backend_pid, tenant, signature = cur.fetchone()
+                self.assertEqual(tenant, self.TENANT_A)
+                self.assertRegex(signature, r"^[0-9a-f]{64}$")
+        finally:
+            # _return_connection must roll back the transaction before pooling.
+            store._return_connection(first)
+
+        second = store._get_connection()
+        try:
+            with second.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_backend_pid(), "
+                    "current_setting('app.current_tenant', true), "
+                    "current_setting('app.tenant_context_signature', true), "
+                    "current_setting('app.admin_bypass_rls', true)"
+                )
+                reused_pid, tenant_after, signature_after, bypass_after = cur.fetchone()
+            self.assertEqual(
+                reused_pid, backend_pid,
+                "the test must inspect the same pooled backend",
+            )
+            self.assertNotEqual(tenant_after, self.TENANT_A)
+            self.assertNotEqual(signature_after, signature)
+            self.assertNotEqual(bypass_after, "on")
+        finally:
+            store._return_connection(second)
+
     def test_runtime_store_reads_only_its_own_tenant(self):
         store = self._runtime_store()
         self.assertEqual(len(store.get_all_memories(tenant_id=self.TENANT_A)), 2)
