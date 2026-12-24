@@ -117,7 +117,9 @@ compliance. Each item maps to the actual control in this repo.
   The legacy `security:audit` compatibility grant is restricted to the
   canonical `org_root` + `proj_root` platform-root binding; it does not
   grant global audit access. Global audit operations require a system
-  principal. See `docs/api-reference.md` for the endpoint permission matrix.
+  principal. Legacy wildcard-bound non-platform keys cannot select arbitrary
+  tenants at request time; inventory and rotate/revoke them before rollout.
+  See `docs/api-reference.md` for the endpoint permission matrix.
 
 
 ## API6 Unrestricted Access to Sensitive Business Flows
