@@ -79,10 +79,12 @@ compliance. Each item maps to the actual control in this repo.
 
 ## API3 Broken Object Property-Level Authorization
 
-- **Control:** Pydantic schemas whitelist every field; `tenant_id` is resolved
-  server-side from the principal, never trusted from the body for non-admins.
-  Admin-only fields (key creation metadata, audit export) sit behind the
-  `admin` scope. `ttl_days`, `role`, `scopes` are range/pattern-bounded.
+- **Control:** Pydantic schemas whitelist every field; tenant selection is
+  resolved against the principal's authorization boundary. Key creation
+  metadata (`organization_id`, `project_id`, `tenant_id`, `role`, `scopes`,
+  and TTL) is protected by `auth:keys:create`; audit export is protected by
+  `security:audit:export`. `ttl_days`, `role`, and `scopes` are
+  range/allowlist-bounded.
 - **Mass-assignment:** extra body fields are ignored by Pydantic defaults;
   no endpoint merges raw request dicts into privileged records.
 
@@ -101,12 +103,21 @@ compliance. Each item maps to the actual control in this repo.
 - **Control:** scope matrix enforced by `require_scope` per route —
   `memories:read` (list/query/scrub), `memories:write` (ingest/feedback),
   `memories:delete` (delete/clear/gdpr-delete), `memories:trust` (medium/high/
-  authoritative provenance labels), `admin` (key + audit management).
-  The legacy `admin` scope does not imply `memories:trust`. See
-  `docs/api-reference.md` permission matrix.
-- **Admin surface:** key create/list/revoke/rotate, audit read/export/prune
-  are `admin`-only; key listing is organization-scoped. Documented in
-  `docs/api-reference.md`.
+  authoritative provenance labels), and operation-specific administrative
+  scopes. The legacy `admin` scope is memory-domain-only; it does not imply
+  key-management, audit, or `memories:trust` access.
+- **Key-management surface:** `auth:keys:create`, `auth:keys:list`,
+  `auth:keys:revoke`, and `auth:keys:rotate` are independently enforced.
+  Workspace administrators are limited to the same project+tenant boundary;
+  organization administrators are limited to their organization; platform
+  administrators may manage keys deployment-wide. Target role and scopes must
+  remain within the caller's delegation ceiling.
+- **Audit surface:** `security:audit:read`, `security:audit:export`, and
+  `security:audit:prune` are independently enforced and tenant-scoped.
+  The legacy `security:audit` compatibility grant is restricted to the
+  canonical `org_root` + `proj_root` platform-root binding; it does not
+  grant global audit access. Global audit operations require a system
+  principal. See `docs/api-reference.md` for the endpoint permission matrix.
 
 
 ## API6 Unrestricted Access to Sensitive Business Flows
