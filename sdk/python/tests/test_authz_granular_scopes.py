@@ -188,7 +188,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
     def test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune(self):
-        token, principal = self.mint(
+        token, _ = self.mint(
             org="org_system",
             project="proj_root",
             tenant="*",
