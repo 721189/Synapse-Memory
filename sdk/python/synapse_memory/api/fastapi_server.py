@@ -528,6 +528,12 @@ def resolve_tenant(
             detail="Explicit tenant_id is required for admin cross-tenant operations."
         )
 
+    if requested_tenant == "*":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A wildcard is not a concrete tenant ID."
+        )
+
     if not tenant_selection_allowed(principal, requested_tenant):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
