@@ -196,13 +196,16 @@ class SynapseClient:
                             f"API returned invalid JSON for {method} {path}",
                             status=resp.status_code,
                         ) from exc
-                    if isinstance(body, dict) and "success" in body and "data" in body:
+                    if isinstance(body, dict) and "success" in body:
                         if not body["success"]:
+                            # FastAPI error envelopes may omit "data"; reject them
+                            # regardless of shape and never expose their error field.
                             raise SynapseError(
                                 f"Synapse API reported an unsuccessful {method} {path} request",
                                 status=resp.status_code,
                             )
-                        return body["data"]
+                        if "data" in body:
+                            return body["data"]
                     return body
 
             if attempt < max_attempts - 1:
