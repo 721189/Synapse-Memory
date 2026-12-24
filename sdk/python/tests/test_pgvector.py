@@ -265,5 +265,51 @@ class TestPGVectorMemoryStore(unittest.TestCase):
         self.assertFalse(store.is_connected)
 
 
+
+    def test_database_operation_errors_never_reflect_driver_details(self):
+        secret = "postgresql://secret_user:secret_password@db.internal/private_db"
+        store = PGVectorMemoryStore(auto_init=False, fail_closed=True)
+
+        with self.assertRaisesRegex(
+            RuntimeError, "PostgreSQL operation failed: insert_memory"
+        ) as raised:
+            store._handle_db_error("insert_memory", RuntimeError(secret))
+
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertTrue(raised.exception.__suppress_context__)
+
+    def test_best_effort_database_error_logs_only_exception_type(self):
+        secret = "postgresql://secret_user:secret_password@db.internal/private_db"
+        store = PGVectorMemoryStore(auto_init=False, fail_closed=False)
+
+        with self.assertLogs("PGVectorMemoryStore", level="ERROR") as captured:
+            store._handle_db_error("insert_memory", RuntimeError(secret))
+
+        rendered = "\\n".join(captured.output)
+        self.assertIn("error_type=RuntimeError", rendered)
+        self.assertNotIn("secret_password", rendered)
+        self.assertNotIn("db.internal", rendered)
+
+    def test_field_encryption_failure_does_not_expose_provider_exception(self):
+        secret = "encryption-key-material-private"
+
+        class FailingProvider:
+            def encrypt(self, _plaintext):
+                raise RuntimeError(secret)
+
+        store = PGVectorMemoryStore(auto_init=False)
+        store.encryption_provider = FailingProvider()
+
+        with self.assertLogs("PGVectorMemoryStore", level="ERROR") as captured:
+            with self.assertRaisesRegex(RuntimeError, "Field encryption failed") as raised:
+                store._encrypt_field("synthetic payload")
+
+        rendered = "\\n".join(captured.output)
+        self.assertIn("error_type=RuntimeError", rendered)
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertTrue(raised.exception.__suppress_context__)
+
+
 if __name__ == "__main__":
     unittest.main()
