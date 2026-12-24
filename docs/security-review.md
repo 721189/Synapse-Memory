@@ -45,6 +45,12 @@ compliance. Each item maps to the actual control in this repo.
   and scoped key lifecycle operations use migration-owned, fixed-search-path
   SECURITY DEFINER functions. The lookup returns no stored hash. API-key and
   audit data are protected by signed organization/tenant RLS.
+- **Subject-reference key continuity (schema migration v16):** each tenant's
+  configured key-version label is bound to an HMAC fingerprint of the actual
+  key bytes, keyed by the independent tombstone key. Reusing a label with
+  different bytes fails closed. The runtime role receives only SELECT/INSERT
+  under signed tenant RLS; it cannot update or delete bindings. Operators must
+  verify historical key material before the first v16 rollout.
 - **Audit protection:** runtime SQL can read/append only under a valid signed
   tenant scope; it cannot update or delete audit rows. Pruning is a narrowly
   scoped function that rechecks row tenant ownership. Invalid/missing-token
