@@ -189,7 +189,10 @@ def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
     )
 
     cur.execute(
-        "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig "
+        "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+        "pg_catalog.acldefault('f', p.proowner))) acl "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
         "FROM pg_trigger t "
         "JOIN pg_class c ON c.oid = t.tgrelid "
         "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -206,5 +209,6 @@ def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
         or not bool(result[2])
         or result[3] != expected_admin
         or "search_path=pg_catalog" not in str(result[4])
+        or bool(result[5])
     ):
         raise RuntimeError("v17 subject-attribution trigger security invariant failed")
