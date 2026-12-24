@@ -773,6 +773,8 @@ class RunTraceStore:
             )
             if not isinstance(metadata, dict):
                 raise ValueError("trace metadata must be a JSON object")
+            if event_type not in {item.value for item in RunEventType}:
+                raise ValueError("stored trace event type is unsupported")
 
             if event_type != RunEventType.MEMORY_RETRIEVAL.value:
                 if metadata:
@@ -791,7 +793,10 @@ class RunTraceStore:
 
             # Reuse the ingestion validator so persisted retrieval evidence
             # must satisfy exactly the same allowlists and value constraints.
-            normalized = json.loads(self._safe_metadata(metadata, event_type))
+            canonical_json = self._safe_metadata(metadata, event_type)
+            normalized = json.loads(canonical_json)
+            if canonical_json != (raw_metadata or "{}"):
+                raise ValueError("stored trace metadata is not canonically serialized")
             if normalized != metadata:
                 raise ValueError("stored trace metadata is not canonical")
             return normalized
