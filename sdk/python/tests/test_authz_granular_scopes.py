@@ -1029,6 +1029,34 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertTrue(valid, reason)
         self.assertEqual(record.key_id, target.key_id)
 
+    def test_request_validation_errors_do_not_echo_input_or_untrusted_request_id(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:write"],
+        )
+        marker = "PRIVATE_VALIDATION_INPUT_MUST_NOT_ESCAPE"
+        headers = self.headers(token, "tenant_issue118_a")
+        headers["X-Request-ID"] = f"untrusted request {marker}"
+
+        response = self.client.post(
+            "/ingest",
+            json={"content": {"private_value": marker}},
+            headers=headers,
+        )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertNotIn(marker, response.text)
+        payload = response.json()
+        self.assertEqual(payload["error"], "Request validation failed.")
+        self.assertNotIn("input", payload["details"][0])
+        self.assertEqual(
+            response.headers["X-Request-ID"],
+            payload["request_id"],
+        )
+        self.assertNotIn(marker, payload["request_id"])
+        self.assertRegex(payload["request_id"], r"^req_[0-9a-f]{12}$")
+
     def test_auth_audit_flush_logs_exception_type_without_database_details(self):
         previous_buffer = security_manager._audit_buffer
         previous_flush_time = security_manager._last_audit_flush
