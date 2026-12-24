@@ -1073,6 +1073,36 @@ def _applied_versions(cur: Any) -> set:
         return set()
 
 
+def _validate_migration_history(cur: Any, migrations: List[Migration]) -> None:
+    """Reject databases whose recorded migration names conflict with this release.
+
+    Version numbers are immutable identifiers. A prior branch accidentally
+    assigning a different migration to an existing version must fail closed;
+    silently skipping the expected migration can leave security controls absent.
+    """
+    expected = {migration.version: migration.name for migration in migrations}
+    cur.execute("SELECT version, name FROM schema_migrations;")
+    rows = cur.fetchall()
+    for row in rows:
+        if isinstance(row, (tuple, list)):
+            version, name = row[0], row[1]
+        else:
+            version, name = row["version"], row["name"]
+        version = int(version)
+        expected_name = expected.get(version)
+        if expected_name is None:
+            raise RuntimeError(
+                f"Database schema migration v{version} is not present in this release; "
+                "use a compatible application version or a reviewed forward migration."
+            )
+        if name != expected_name:
+            raise RuntimeError(
+                f"Database schema migration history conflict at v{version}: "
+                f"recorded {name!r}, expected {expected_name!r}. "
+                "Do not continue with a mixed migration history; follow the documented repair plan."
+            )
+
+
 def run_migrations(
     get_connection: Callable[[], Any],
     is_postgres: bool,
@@ -1113,6 +1143,7 @@ def run_migrations(
         _m2_migration_ledger(cur)
         conn.commit()
 
+        _validate_migration_history(cur, MIGRATIONS)
         done = _applied_versions(cur)
         for migration in MIGRATIONS:
             if migration.version in done:
