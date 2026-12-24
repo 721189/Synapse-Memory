@@ -40,9 +40,12 @@ to `pg_dump -Fc` / `pg_restore` and re-verifies via `psycopg2`; it SKIPs cleanly
 when the client tools or `DATABASE_URL` are absent.
 
 ## 4. Retention & deletion
-- `clear_memories(tenant_id)` deletes only that tenant's rows; returns the
-  actual deleted count (verified by `deleted_count` in the API response).
-- GDPR delete (`/api/security/gdpr-delete`) is the same path + audit log.
+- `clear_memories(tenant_id)` deletes ordinary, unattributed rows for that
+  tenant and returns the actual deleted count. It refuses the operation if
+  subject-attributed rows are present; use the verified
+  `POST /api/memories/erase-subject` workflow for those records.
+- Legacy GDPR delete (`/api/security/gdpr-delete`) follows the same restriction
+  and is not a substitute for subject-scoped erasure.
 - No background hard-delete job ships; retention windows are operator policy.
 
 ## 5. Key rotation (no silent re-encryption)
