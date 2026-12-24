@@ -514,6 +514,11 @@ def resolve_tenant(
     delegated workspace key can never operate on another tenant by asking.
     """
     if is_platform_admin(principal):
+        if requested_tenant == "*":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Platform administrators must select a concrete tenant ID."
+            )
         if requested_tenant:
             return requested_tenant
         if principal.tenant_id not in ("*", ""):
