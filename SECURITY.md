@@ -73,8 +73,14 @@ To help us triage and resolve the issue quickly, please include:
      ```
      The script installs pgvector/pg_trgm/pgcrypto using the bootstrap connection, creates
      the roles, applies schema through SYNAPSE_MIGRATION_DATABASE_URL, creates
-     the auth schema/root key, then reapplies runtime DML grants. It rejects a
-     configuration where bootstrap and migration roles are the same.
+     the auth schema/root key, then reapplies explicit runtime grants. Future
+     tables are default-denied: runtime and PUBLIC receive no inherited table
+     privileges merely because the migration role creates a new relation. If
+     migrations are run externally instead of with `--apply-migrations`, rerun
+     the provisioner after migrations so it can grant and verify only the
+     enumerated memories, trace, auth, and append-only tables. The provisioner
+     checks global and public-schema default ACLs for runtime/PUBLIC grants.
+     It rejects a configuration where bootstrap and migration roles are the same.
    
    - The runtime role must authenticate directly as the configured runtime login:
      startup requires both PostgreSQL `session_user` and `current_user` to equal
