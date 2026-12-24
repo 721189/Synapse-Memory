@@ -25,8 +25,8 @@ export interface TelemetryLog {
 export interface SystemStats {
   totalMemories: number;
   quarantinedCount: number;
-  avgRetrievalLatencyMs: number;
-  totalTokenSavings: number;
+  avgRetrievalLatencyMs: number | null;
+  totalTokenSavings: number | null;
 }
 
 export interface GraphCommunity {
