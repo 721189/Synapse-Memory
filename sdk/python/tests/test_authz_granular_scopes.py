@@ -435,6 +435,17 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertLessEqual(replacement["expires_at"], target.expires_at)
 
+    def test_key_creation_rejects_invalid_ttl_values(self):
+        for ttl_days in (float("nan"), float("inf"), float("-inf"), -1, True):
+            with self.subTest(ttl_days=ttl_days):
+                with self.assertRaises(ValueError):
+                    self.mint(
+                        tenant="tenant_issue118_a",
+                        role="developer",
+                        scopes=["memories:read"],
+                        ttl_days=ttl_days,
+                    )
+
     def test_rotation_rejects_non_finite_expiry(self):
         _, target = self.mint(
             tenant="tenant_issue118_a",
@@ -464,24 +475,24 @@ class TestGranularAuthzScopes(unittest.TestCase):
             tenant="tenant_issue118_a",
             role="developer",
             scopes=["memories:read"],
-            ttl_days=-0.01,
         )
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
             role="workspace_admin",
             scopes=["auth:keys:rotate"],
         )
-        before_ids = {
-            row["key_id"]
-            for row in security_manager.list_api_keys(
-                organization_id=target.organization_id
-            )
-        }
-        response = self.client.post(
-            "/api/auth/keys/rotate",
-            json={"key_id": target.key_id},
-            headers=self.headers(caller_token, "tenant_issue118_a"),
+        rows = security_manager.list_api_keys(
+            organization_id=target.organization_id
         )
+        target_row = next(row for row in rows if row["key_id"] == target.key_id)
+        target_row["expires_at"] = time.time() - 1.0
+        before_ids = {row["key_id"] for row in rows}
+        with patch.object(security_manager, "list_api_keys", return_value=[target_row]):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
         self.assertEqual(response.status_code, 409, response.text)
         after_ids = {
             row["key_id"]
