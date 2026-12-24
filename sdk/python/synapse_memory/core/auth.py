@@ -45,8 +45,9 @@ class APIKeyRecord:
     expires_at: Optional[float]
     created_at: float
     last_used_at: Optional[float]
-    # Owner identity bound to this key (user id or service principal id).
-    # Used to gate who may mint/rotate/revoke the key and what it may delegate.
+    # Creator/owner identity recorded for key lineage and lifecycle continuity.
+    # Authorization is enforced separately by role, scopes, and tenant hierarchy;
+    # owner_id is not currently an independent authorization boundary.
     owner_id: Optional[str] = None
 
 
