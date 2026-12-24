@@ -203,14 +203,17 @@ def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional
     stored role is never consulted — otherwise a delegated workspace key minted
     with role ``admin`` (or scopes ``["admin"]``) becomes a global key.
     """
-    if not requested_tenant:
-        return True
     if is_platform_admin(principal):
         return True
     bound = (principal.tenant_id or "").strip()
     # A wildcard binding is a legacy broad grant, not an authorization role.
-    # Only the canonical platform_admin branch above may select across tenants.
-    return bound not in ("", "*") and requested_tenant == bound
+    # Reject it even when the caller omits X-Tenant-ID; otherwise audit events
+    # can be attributed to the global "*" partition before route resolution.
+    if bound == "*":
+        return False
+    if not requested_tenant:
+        return True
+    return bool(bound) and requested_tenant == bound
 
 
 def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> bool:
@@ -872,9 +875,14 @@ class SecurityManager:
                         f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip
                     )
                     return False, record, f"Insufficient scopes. Required: {required_scope}"
-            if requested_tenant_id and not tenant_selection_allowed(record, requested_tenant_id):
+            if not tenant_selection_allowed(record, requested_tenant_id):
+                audit_tenant = (
+                    requested_tenant_id
+                    if requested_tenant_id and requested_tenant_id != "*"
+                    else (record.tenant_id if record.tenant_id != "*" else None)
+                )
                 self._log_audit(
-                    record.key_id, requested_tenant_id, route, action,
+                    record.key_id, audit_tenant, route, action,
                     "DENIED_TENANT_MISMATCH", client_ip
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
@@ -941,9 +949,14 @@ class SecurityManager:
             # Tenant isolation (F-01): only the canonical platform_admin role may
             # act across tenants; an "admin" role/scope on a workspace-bound key
             # no longer widens the boundary.
-            if requested_tenant_id and not tenant_selection_allowed(record, requested_tenant_id):
+            if not tenant_selection_allowed(record, requested_tenant_id):
+                audit_tenant = (
+                    requested_tenant_id
+                    if requested_tenant_id and requested_tenant_id != "*"
+                    else (record.tenant_id if record.tenant_id != "*" else None)
+                )
                 self._log_audit(
-                    record.key_id, requested_tenant_id, route, action,
+                    record.key_id, audit_tenant, route, action,
                     "DENIED_TENANT_MISMATCH", client_ip
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
