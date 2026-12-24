@@ -373,6 +373,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertNotIn(created_secret, repr(audit.call_args_list))
         self.assertNotIn(replacement_secret, repr(audit.call_args_list))
         security_manager.revoke_api_key(
+            created_key_id, organization_id="org_issue118"
+        )
+        security_manager.revoke_api_key(
             replacement_key_id, organization_id="org_issue118"
         )
 
