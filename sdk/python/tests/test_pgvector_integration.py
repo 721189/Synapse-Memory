@@ -66,7 +66,7 @@ def _set_signed_auth_context(cur, organization_id):
         "pg_current_xact_id()::text"
     )
     backend_pid, session_user, database_name, transaction_id = cur.fetchone()
-    message = "\\n".join((
+    message = "\n".join((
         "synapse-memory-auth-v1",
         str(database_name),
         str(session_user),
