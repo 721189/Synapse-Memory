@@ -44,7 +44,7 @@ def m15_granular_auth_scopes_postgres(
     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
     if cur.fetchone() is None:
         raise RuntimeError(
-            "runtime role synapse_app must exist before applying migration v15"
+            f"configured runtime role {runtime_role!r} must exist before applying migration v15"
         )
 
     cur.execute("""
