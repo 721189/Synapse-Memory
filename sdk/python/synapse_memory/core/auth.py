@@ -1054,7 +1054,7 @@ class SecurityManager:
         tenant_id: str = "default",
         scopes: Optional[List[str]] = None,
         role: str = "developer",
-        ttl_days: Optional[int] = 365,
+        ttl_days: Optional[float] = 365,
         owner_id: Optional[str] = None,
     ) -> Tuple[str, APIKeyRecord]:
         """
