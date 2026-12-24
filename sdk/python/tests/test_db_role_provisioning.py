@@ -193,8 +193,13 @@ class TestProvisioningContract(unittest.TestCase):
             sql for _label, sql, _params in plan
             if "ALTER DEFAULT PRIVILEGES" in sql
         ]
-        self.assertEqual(len(default_acl_changes), 4)
-        self.assertTrue(all("REVOKE ALL ON TABLES" in sql for sql in default_acl_changes))
+        self.assertEqual(len(default_acl_changes), 8)
+        table_acl_changes = [sql for sql in default_acl_changes if "ON TABLES" in sql]
+        function_acl_changes = [sql for sql in default_acl_changes if "ON FUNCTIONS" in sql]
+        self.assertEqual(len(table_acl_changes), 4)
+        self.assertEqual(len(function_acl_changes), 4)
+        self.assertTrue(all("REVOKE ALL ON TABLES" in sql for sql in table_acl_changes))
+        self.assertTrue(all("REVOKE EXECUTE ON FUNCTIONS" in sql for sql in function_acl_changes))
         self.assertTrue(all("GRANT" not in sql for sql in default_acl_changes))
         self.assertTrue(any("FROM \"" + RUNTIME + "\"" in sql for sql in default_acl_changes))
         self.assertTrue(any("FROM PUBLIC" in sql for sql in default_acl_changes))
@@ -354,6 +359,12 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("defaclnamespace = 0", sql)
         self.assertIn("n.nspname = 'public'", sql)
 
+        function_sql = self.mod.VERIFY_DEFAULT_FUNCTION_PRIVS_SQL
+        self.assertIn("pg_default_acl", function_sql)
+        self.assertIn("acldefault('f', owner.oid)", function_sql)
+        self.assertIn("d.defaclobjtype = 'f'", function_sql)
+        self.assertIn("acl.grantee = 0", function_sql)
+
     def test_passwords_never_appear_in_sql_text(self):
         for label, sql, params in self.plan:
             self.assertNotIn("runtime-pw", sql, label)
@@ -375,6 +386,7 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
         self.assertIn("pg_has_role", self.mod.VERIFY_MEMBERSHIP_SQL)
         self.assertIn("pg_default_acl", self.mod.VERIFY_DEFAULT_TABLE_PRIVS_SQL)
+        self.assertIn("pg_default_acl", self.mod.VERIFY_DEFAULT_FUNCTION_PRIVS_SQL)
         self.assertIn("pg_proc", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
         self.assertIn(
             "advance_erasure_receipt_head",
