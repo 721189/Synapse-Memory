@@ -1148,6 +1148,63 @@ class PGVectorMemoryStore:
             (tenant_id, signature),
         )
 
+    def _set_subject_erasure_delete_context(
+        self, cur: Any, tenant_id: str, subject_refs: Sequence[str]
+    ) -> None:
+        """Set a transaction-bound HMAC capability for attributed-row DELETE triggers.
+
+        The GUCs are caller-controlled and are not trusted by themselves. The
+        database trigger verifies this domain-separated signature against the
+        private key store, binding it to this login, backend and transaction.
+        """
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id is invalid for subject-erasure authorization")
+        if not subject_refs or any(
+            not isinstance(ref, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", ref) is None
+            for ref in subject_refs
+        ):
+            raise ValueError("subject references are invalid for erasure authorization")
+        canonical_refs = sorted(set(subject_refs))
+        if len(canonical_refs) != len(subject_refs):
+            raise ValueError("subject references must be unique for erasure authorization")
+
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, "
+            "session_user AS session_user, "
+            "current_database() AS database_name, "
+            "pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for subject-erasure authorization")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        refs_text = "\\n".join(canonical_refs)
+        message = "\\n".join((
+            "synapse-memory-subject-erasure-delete-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            tenant_id,
+            refs_text,
+        )).encode("utf-8")
+        signature = hmac.new(
+            self._tenant_context_hmac_key(), message, hashlib.sha256
+        ).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.subject_erasure_tenant', %s, true), "
+            "set_config('app.subject_erasure_subject_refs', %s, true), "
+            "set_config('app.subject_erasure_signature', %s, true)",
+            (tenant_id, refs_text, signature),
+        )
+
     @staticmethod
     def _fallback_tenant_matches(memory: Dict[str, Any], tenant_id: Optional[str]) -> bool:
         """Apply the same explicit tenant filter to offline cache operations."""
