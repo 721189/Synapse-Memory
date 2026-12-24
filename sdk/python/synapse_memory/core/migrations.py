@@ -1150,6 +1150,8 @@ def run_migrations(
                         expected_admin_role=admin_role,
                         runtime_role=runtime_role,
                     )
+                elif is_postgres and migration.version == 16:
+                    fn(cur, expected_admin_role=admin_role)
                 else:
                     fn(cur)
                 cur.execute(
