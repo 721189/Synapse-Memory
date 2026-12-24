@@ -458,17 +458,20 @@ class PGVectorMemoryStore:
                 # The runtime role must not start against a schema where raw SQL
                 # can remove subject-attributed memories or strip their attribution.
                 cur.execute(
-                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, "
+                    "pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
                     "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
-                    "JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+                    "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
                     "ORDER BY a.attname), "
                     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
                     "pg_catalog.acldefault('f', p.proowner))) acl "
-                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
-                    "FROM pg_trigger t "
-                    "JOIN pg_class c ON c.oid = t.tgrelid "
-                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "JOIN pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid) "
+                    "FROM pg_catalog.pg_trigger t "
+                    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
                     "WHERE n.nspname = 'public' AND c.relname = 'memories' "
                     "AND t.tgname = 'trg_synapse_subject_memory_attribution_guard' "
                     "AND NOT t.tgisinternal"
@@ -484,6 +487,9 @@ class PGVectorMemoryStore:
                     or "search_path=pg_catalog" not in str(guard_config)
                     or set(subject_guard[5] or ()) != {"subject_ref", "tombstone_ref"}
                     or bool(subject_guard[6])
+                    or subject_guard[7] != "synapse_guard_subject_memory_attribution"
+                    or not bool(subject_guard[8])
+                    or subject_guard[9] != ""
                 ):
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
