@@ -38,20 +38,24 @@ compatibility shims returning identical envelopes.
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
 | `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
-| `POST /api/auth/keys/create` | `admin` | Secret returned once |
-| `GET /api/auth/keys` | `admin` | Never exposes secrets |
-| `POST /api/auth/keys/revoke` | `admin` | Immediate effect |
-| `POST /api/auth/keys/rotate` | `admin` | Revoke old + issue new |
-| `GET /api/auth/audit` | `admin` | `limit` capped at 200 |
-| `GET /api/auth/audit/export` | `admin` | `limit` capped at 20000 |
-| `POST /api/auth/audit/prune` | `admin` | Body `{"older_than_days": 90}` |
+| `POST /api/auth/keys/create` | `auth:keys:create` | Secret returned once; omitted org/project/tenant bindings inherit the caller boundary |
+| `GET /api/auth/keys` | `auth:keys:list` | Never exposes secrets; workspace admins see their project+tenant, organization admins see their organization, platform admins see deployment-wide keys |
+| `POST /api/auth/keys/revoke` | `auth:keys:revoke` | One-time revocation; target must be within caller visibility and delegation ceiling |
+| `POST /api/auth/keys/rotate` | `auth:keys:rotate` | Revoke old + issue replacement; preserves target scope/role/binding and expiry semantics |
+| `GET /api/auth/audit` | `security:audit:read` | Tenant-scoped; `limit` capped at 200 |
+| `GET /api/auth/audit/export` | `security:audit:export` | Tenant-scoped; `limit` capped at 20000 |
+| `POST /api/auth/audit/prune` | `security:audit:prune` | Tenant-scoped retention; body `{"older_than_days": 90}` |
 
-Tenant resolution: non-admin principals are bound to their own `tenant_id` —
-a mismatch is HTTP 403 `"Tenant mismatch."`. Admin principals must pass an
-explicit `tenant_id` for cross-tenant ops (HTTP 400 otherwise). A dev-open
-bypass exists ONLY for a fully unconfigured local setup (not production, no
-`SYNAPSE_API_KEY`, no keys provisioned); once any auth is configured,
-anonymous requests are 403.
+Authorization compatibility: the legacy `admin` scope is a memory-domain
+capability only; it does not grant API-key management or audit access. The
+legacy `security:audit` grant is recognized only for the canonical
+`org_root` + `proj_root` platform-root binding and does not grant global
+audit visibility. Global audit read/export/prune requires a system principal.
+Tenant resolution remains bound to the caller's authorized tenant selection;
+cross-tenant selectors are rejected unless the principal is explicitly
+authorized for that operation. A dev-open bypass exists ONLY for a fully
+unconfigured local setup (not production, no `SYNAPSE_API_KEY`, no keys
+provisioned); once any auth is configured, anonymous requests are 403.
 
 ## Agent run traces and retrieval provenance
 
