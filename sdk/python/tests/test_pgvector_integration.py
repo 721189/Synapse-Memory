@@ -1652,6 +1652,9 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
                 conn.commit()
 
+                # Re-establish the transaction-local signed tenant context
+                # after commit before proving cross-tenant WITH CHECK denial.
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 with self.assertRaises(psycopg2.Error) as denied_insert:
                     cur.execute(
                         "INSERT INTO subject_ref_key_bindings "
