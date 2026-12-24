@@ -903,6 +903,8 @@ class PGVectorMemoryStore:
                 is_postgres=True,
                 fail_closed=self.fail_closed,
                 owns_connection=False,
+                admin_role=self.admin_role,
+                runtime_role=self.runtime_role,
             )
         except Exception as mig_err:
             if self.fail_closed:
