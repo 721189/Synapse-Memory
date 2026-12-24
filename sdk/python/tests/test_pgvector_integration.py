@@ -1744,7 +1744,8 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 RunTraceStore(runtime).list_events(tenant, run_id)
             self.assertNotIn("PRIVATE_TRACE_PAYLOAD_MUST_NOT_ESCAPE", str(caught.exception))
         finally:
-            runtime.close()
+            # PGVectorMemoryStore has no public close() API; all checked-out
+            # connections are returned by RunTraceStore before this point.
             admin_traces.delete_run(tenant, run_id)
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
