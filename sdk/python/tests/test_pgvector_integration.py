@@ -1,3 +1,1192 @@
+import hashlib
+import hmac
+import math
+import os
+import re
+import time
+import unittest
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List
+
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+    HAS_PSYCOPG2 = True
+except ImportError:
+    HAS_PSYCOPG2 = False
+
+from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.auth import SecurityManager
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.run_trace_store import RunTraceStore
+
+
+def _set_signed_tenant_context(cur, tenant_id):
+    """Test helper matching the production backend-bound tenant assertion."""
+    if not tenant_id:
+        cur.execute(
+            "SELECT set_config('app.current_tenant', '', true), "
+            "set_config('app.tenant_context_signature', '', true), "
+            "set_config('app.admin_bypass_rls', 'off', true)"
+        )
+        return
+    raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+        raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
+    cur.execute(
+        "SELECT pg_backend_pid(), session_user, current_database(), "
+        "pg_current_xact_id()::text"
+    )
+    backend_pid, session_user, database_name, transaction_id = cur.fetchone()
+    message = "\n".join((
+        "synapse-memory-tenant-v2",
+        str(database_name),
+        str(session_user),
+        str(backend_pid),
+        str(transaction_id),
+        tenant_id,
+    )).encode("utf-8")
+    signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+    cur.execute(
+        "SELECT set_config('app.current_tenant', %s, true), "
+        "set_config('app.tenant_context_signature', %s, true), "
+        "set_config('app.admin_bypass_rls', 'off', true)",
+        (tenant_id, signature),
+    )
+
+
+class TestPGVectorIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PSYCOPG2:
+            raise unittest.SkipTest("psycopg2 not installed; skipping PGVector integration tests.")
+        cls.db_url = os.environ.get("DATABASE_URL")
+        cls.app_url = os.environ.get("SYNAPSE_APP_DATABASE_URL") or cls.db_url
+        if not cls.db_url or not cls.db_url.startswith("postgres"):
+            raise unittest.SkipTest("DATABASE_URL environment variable is not configured for PostgreSQL; skipping integration tests.")
+
+        # Ensure the vector extension is active. A least-privilege migration role
+        # may lack CREATE EXTENSION (a DBA installs it); that is fine as long as it
+        # is actually present, so verify existence instead of blindly skipping.
+        conn = None
+        try:
+            conn = psycopg2.connect(cls.db_url)
+            with conn.cursor() as cur:
+                try:
+                    cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector';")
+                installed = cur.fetchone() is not None
+        except Exception as e:
+            raise unittest.SkipTest(f"Failed to connect to database: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if not installed:
+            raise unittest.SkipTest("pgvector extension is not installed in this database.")
+
+    def _app_connection(self):
+        return psycopg2.connect(self.app_url)
+
+    def setUp(self):
+        self.store = PGVectorMemoryStore(
+            connection_string=self.db_url,
+            dimension=384,
+            auto_init=True,
+            fail_closed=True
+        )
+        if self.store.is_connected:
+            self.store.clear_memories()
+
+    def tearDown(self):
+        if self.store.is_connected:
+            self.store.clear_memories()
+
+    def test_rls_isolation_and_cross_tenant_rejection(self):
+        # 1. Tenant A inserts a memory
+        mem_a = {
+            "id": "mem_tenant_a_1",
+            "content": "Tenant A highly sensitive cognitive profile details.",
+            "category": "personal",
+            "confidence": 0.99,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant_a"
+        }
+        self.store.insert_memory(mem_a)
+
+        # 2. Query as Tenant B -> Should return zero rows (isolation)
+        mems_b = self.store.get_all_memories(tenant_id="tenant_b")
+        self.assertEqual(len(mems_b), 0)
+
+        # 3. Cross-tenant write rejection:
+        # Tenant A tries to write as tenant_b while tenant_a context is enforced.
+        conn = self._app_connection()
+        try:
+            with conn.cursor() as cur:
+                # Set tenant context to tenant_a
+                _set_signed_tenant_context(cur, "tenant_a")
+                # Try inserting a record with tenant_id='tenant_b'
+                with self.assertRaises(psycopg2.Error) as ctx:
+                    cur.execute("""
+                        INSERT INTO memories (id, tenant_id, content, content_plain, category, confidence, created_at, last_accessed_at, embedding)
+                        VALUES ('mem_cross_tenant', 'tenant_b', 'Illegal write', 'Illegal write', 'fact', 0.9, %s, %s, %s);
+                    """, (time.time(), time.time(), [0.1] * 384))
+                    conn.commit()
+                self.assertEqual(ctx.exception.pgcode, "42501")
+        finally:
+            conn.rollback()
+            conn.close()
+
+    def test_missing_tenant_context_zero_access(self):
+        # Insert a memory under tenant_a
+        mem_a = {
+            "id": "mem_tenant_a_2",
+            "content": "Tenant A details.",
+            "category": "personal",
+            "confidence": 0.99,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant_a"
+        }
+        self.store.insert_memory(mem_a)
+
+        conn = self._app_connection()
+        try:
+            with conn.cursor() as cur:
+                # Set local app.current_tenant to empty
+                _set_signed_tenant_context(cur, "")
+                cur.execute("SELECT * FROM memories;")
+                rows = cur.fetchall()
+                self.assertEqual(len(rows), 0)
+        finally:
+            conn.close()
+
+    def test_rls_enforced_at_sql_level_bypassing_app(self):
+        """Proves RLS blocks cross-tenant reads even when the app layer is bypassed.
+
+        Inserts one row per tenant with a migration/admin connection, then runs
+        plain SELECTs under each tenant's GUC context using the runtime role and asserts hard isolation.
+        """
+        tenants = {"tenant_rls_a": "RLS secret for tenant A", "tenant_rls_b": "RLS secret for tenant B"}
+        for tid, text in tenants.items():
+            self.store.insert_memory({
+                "id": f"rls_{tid}",
+                "content": text,
+                "category": "personal",
+                "confidence": 0.99,
+                "created_at": time.time(),
+                "embedding": [0.2] * 384,
+                "tenant_id": tid,
+            })
+
+        conn = self._app_connection()
+        try:
+            with conn.cursor() as cur:
+                # Tenant A context sees only its own row.
+                _set_signed_tenant_context(cur, "tenant_rls_a")
+                cur.execute("SELECT id FROM memories;")
+                a_rows = [r[0] if isinstance(r, (tuple, list)) else r["id"] for r in cur.fetchall()]
+                self.assertEqual(a_rows, ["rls_tenant_rls_a"])
+
+                # Tenant B context sees only its own row.
+                _set_signed_tenant_context(cur, "tenant_rls_b")
+                cur.execute("SELECT id FROM memories;")
+                b_rows = [r[0] if isinstance(r, (tuple, list)) else r["id"] for r in cur.fetchall()]
+                self.assertEqual(b_rows, ["rls_tenant_rls_b"])
+
+                # Empty context sees nothing at all.
+                _set_signed_tenant_context(cur, "")
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_rls_blocks_cross_tenant_vector_and_hybrid_search(self):
+        """Vector + hybrid SQL search must never leak across tenants (HNSW path)."""
+        for tid, mark in (("tenant_hyb_a", 1.0), ("tenant_hyb_b", -1.0)):
+            self.store.insert_memory({
+                "id": f"hyb_{tid}",
+                "content": f"hybrid retrieval marker for {tid}",
+                "category": "fact",
+                "confidence": 0.95,
+                "created_at": time.time(),
+                "embedding": [mark] * 384,
+                "tenant_id": tid,
+            })
+
+        a_hits = self.store.vector_search(query_vec=[1.0] * 384, top_k=10, tenant_id="tenant_hyb_a")
+        self.assertEqual([m["id"] for m in a_hits], ["hyb_tenant_hyb_a"])
+
+        a_hyb = self.store.hybrid_search_sql(
+            query="hybrid retrieval marker",
+            query_vec=[1.0] * 384,
+            top_k=10,
+            tenant_id="tenant_hyb_a",
+        )
+        self.assertEqual([m["id"] for m in a_hyb], ["hyb_tenant_hyb_a"])
+
+        b_hits = self.store.vector_search(query_vec=[-1.0] * 384, top_k=10, tenant_id="tenant_hyb_b")
+        self.assertEqual([m["id"] for m in b_hits], ["hyb_tenant_hyb_b"])
+
+    def test_hnsw_large_dataset_and_nearest_neighbors(self):
+        # Insert 1000+ vectors
+        num_records = 1005
+        memories = []
+        for i in range(num_records):
+            val = 1.0 if i == 42 else 0.0
+            vec = [val] * 384
+            memories.append({
+                "id": f"hnsw_mem_{i}",
+                "content": f"Structured cluster item number {i}.",
+                "category": "fact",
+                "confidence": 0.95,
+                "created_at": time.time() - i,
+                "embedding": vec,
+                "tenant_id": "tenant_hnsw"
+            })
+
+        for m in memories:
+            self.store.insert_memory(m)
+
+        # Query using a vector close to the targeted nearest neighbor [1.0, 1.0, ...]
+        query_vec = [1.0] * 384
+        results = self.store.vector_search(query_vec=query_vec, top_k=5, tenant_id="tenant_hnsw")
+        
+        self.assertGreater(len(results), 0)
+        self.assertEqual(results[0]["id"], "hnsw_mem_42")
+
+    def test_dimension_constraints_accepted_and_rejected(self):
+        # Dimension is configured to 384
+        valid_mem = {
+            "id": "dim_valid",
+            "content": "Valid dimensions.",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "default"
+        }
+        self.store.insert_memory(valid_mem)
+        self.assertIsNotNone(self.store.get_memory_by_id("dim_valid", tenant_id="default"))
+
+
+        # 383 vector -> rejected due to dimension mismatch exception or DB error
+        invalid_mem = {
+            "id": "dim_invalid",
+            "content": "Invalid dimensions.",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 383,
+            "tenant_id": "default"
+        }
+        with self.assertRaises(Exception):
+            self.store.insert_memory(invalid_mem)
+
+    def test_failure_mode_postgres_unavailable(self):
+        # If Postgres is unavailable and fail_closed=True, production startup fails
+        with self.assertRaises(RuntimeError):
+            PGVectorMemoryStore(
+                connection_string="postgresql://nonexistent_user:wrong_pass@127.0.0.1:9999/nonexistent",
+                dimension=384,
+                fail_closed=True,
+                auto_init=True
+            )
+
+    def test_upsert_cannot_reassign_memory_id_across_tenants(self):
+        memory_id = "tenant_collision_" + uuid.uuid4().hex
+        original = {
+            "id": memory_id,
+            "content": "tenant A original",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant_collision_a",
+        }
+        self.store.insert_memory(original)
+
+        replacement = dict(original)
+        replacement["tenant_id"] = "tenant_collision_b"
+        replacement["content"] = "tenant B attempted overwrite"
+        with self.assertRaises(Exception):
+            self.store.insert_memory(replacement)
+
+        stored_a = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        stored_b = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_b")
+        self.assertIsNotNone(stored_a)
+        self.assertEqual(stored_a["content"], "tenant A original")
+        self.assertIsNone(stored_b)
+
+        same_tenant_update = dict(original)
+        same_tenant_update["content"] = "tenant A valid update"
+        self.store.insert_memory(same_tenant_update)
+        stored_updated = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        self.assertIsNotNone(stored_updated)
+        self.assertEqual(stored_updated["content"], "tenant A valid update")
+
+    def test_supersession_links_cannot_cross_tenant_boundaries(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_a_" + suffix
+        tenant_b = "lineage_b_" + suffix
+        old_id = "lineage_old_" + suffix
+        new_a_id = "lineage_new_a_" + suffix
+        new_b_id = "lineage_new_b_" + suffix
+
+        def create(memory_id, tenant_id):
+            self.store.insert_memory({
+                "id": memory_id,
+                "content": "synthetic lineage record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            })
+
+        create(old_id, tenant_a)
+        create(new_b_id, tenant_b)
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            self.store.mark_superseded(old_id, old_id, tenant_id=tenant_a)
+        self.store.mark_superseded(old_id, new_b_id, tenant_id=tenant_a)
+        old = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(old)
+        self.assertIsNone(old.get("superseded_by"))
+
+        create(new_a_id, tenant_a)
+        self.store.mark_superseded(old_id, new_a_id, tenant_id=tenant_a)
+        updated = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["superseded_by"], new_a_id)
+
+
+    def test_insert_lineage_references_must_be_same_tenant(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_insert_a_" + suffix
+        tenant_b = "lineage_insert_b_" + suffix
+        target_a = "lineage_insert_target_a_" + suffix
+        target_b = "lineage_insert_target_b_" + suffix
+
+        def create(memory_id, tenant_id, **metadata):
+            record = {
+                "id": memory_id,
+                "content": "synthetic lineage insert record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            }
+            record.update(metadata)
+            self.store.insert_memory(record)
+
+        create(target_a, tenant_a)
+        create(target_b, tenant_b)
+
+        for field in ("supersedes", "superseded_by"):
+            with self.assertRaisesRegex(RuntimeError, "memory_lineage_tenant_violation"):
+                create("foreign_" + field + "_" + suffix, tenant_a, **{field: target_b})
+
+            same_tenant_id = "same_" + field + "_" + suffix
+            create(same_tenant_id, tenant_a, **{field: target_a})
+            stored = self.store.get_memory_by_id(same_tenant_id, tenant_id=tenant_a)
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored[field], target_a)
+
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            create("self_reference_" + suffix, tenant_a, supersedes="self_reference_" + suffix)
+
+
+    def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
+        tenant_a = "empty_scope_a_" + uuid.uuid4().hex
+        tenant_b = "empty_scope_b_" + uuid.uuid4().hex
+        memory_a = {
+            "id": "empty_scope_mem_a_" + uuid.uuid4().hex,
+            "content": "tenant A record",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_a,
+        }
+        memory_b = dict(memory_a)
+        memory_b["id"] = "empty_scope_mem_b_" + uuid.uuid4().hex
+        memory_b["tenant_id"] = tenant_b
+        self.store.insert_memory(memory_a)
+        self.store.insert_memory(memory_b)
+
+        self.assertEqual(self.store.count_memories(tenant_id=""), 0)
+        self.store.delete_memory(memory_a["id"], tenant_id="")
+        self.assertIsNotNone(self.store.get_memory_by_id(memory_a["id"], tenant_id=tenant_a))
+        self.assertEqual(self.store.clear_memories(tenant_id=""), 0)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_a), 1)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_b), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestHybridSearchSQLPlaceholderOrder(unittest.TestCase):
+    """Regression test for hybrid_search_sql positional placeholder order.
+
+    The SQL text has different placeholder counts depending on whether a
+    category filter is present, and psycopg2 binds %s positionally. If the
+    params list drifts out of order, Postgres raises a type error (e.g. a
+    category string bound to a ::vector slot) — or worse, silently fuses the
+    wrong channels. This runs against a mock cursor so it executes in the
+    plain unit-test CI job without a live database.
+    """
+
+    def _make_store_with_mock(self, captured: Dict[str, Any]) -> Any:
+        store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+        # The SQL builder now selects the vector operator from configured width.
+        # The query vectors in this placeholder-order test are four-dimensional.
+        store.dimension = 4
+        store._connected = True
+        store._pool = None
+        store._fallback_cache = {}
+
+        def fake_set_tenant_context(cur: Any, tenant_id: Any) -> None:
+            captured["tenant_id"] = tenant_id
+
+        store._set_tenant_context = fake_set_tenant_context  # type: ignore[method-assign]
+
+        class FakeCursor:
+            def __init__(self) -> None:
+                self.sql = ""
+                self.params: Any = ()
+
+            def execute(self, sql: str, params: Any = ()) -> None:
+                self.sql = sql
+                self.params = params
+
+            def fetchall(self) -> List[Any]:
+                return []
+
+            def __enter__(self) -> "FakeCursor":
+                return self
+
+            def __exit__(self, *args: Any) -> bool:
+                return False
+
+        fake_cur = FakeCursor()
+        captured["cursor"] = fake_cur
+
+        class FakeConn:
+            def cursor(self, cursor_factory: Any = None) -> FakeCursor:
+                return fake_cur
+
+        fake_conn = FakeConn()
+        store._get_connection = lambda: fake_conn  # type: ignore[method-assign]
+        store._return_connection = lambda conn: None  # type: ignore[method-assign]
+        store._handle_db_error = lambda op, e: (_ for _ in ()).throw(  # type: ignore[method-assign]
+            AssertionError(f"hybrid_search_sql unexpectedly failed ({op}): {e}")
+        )
+        store._mock_cursor = fake_cur  # type: ignore[attr-defined]
+        return store
+
+    def _expected_param_types(self, with_category: bool) -> List[str]:
+        # Mirror of the CTE placeholder layout in hybrid_search_sql.
+        types = ["emb"]  # dense rank
+        types += ["as_of", "as_of", "as_of"]  # dense observation + validity filters
+        if with_category:
+            types.append("cat")  # dense filter
+        types += ["emb", "limit"]  # dense order + limit
+        types += ["query", "query"]  # lexical rank + where
+        types += ["as_of", "as_of", "as_of"]  # lexical observation + validity filters
+        if with_category:
+            types.append("cat")  # lexical filter
+        types += ["query", "limit", "limit"]  # lexical order + limits
+        return types
+
+    def _check_binding(self, captured: Dict[str, Any], with_category: bool) -> None:
+        cur = captured["cursor"]
+        sql, params = cur.sql, list(cur.params)
+        expected = self._expected_param_types(with_category)
+        actual_placeholders = sql.count("%s")
+        self.assertEqual(
+            actual_placeholders, len(params),
+            f"SQL has {actual_placeholders} placeholders but {len(params)} params",
+        )
+        self.assertEqual(
+            len(params), len(expected),
+            f"expected {len(expected)} params ({expected}), got {len(params)}",
+        )
+        for value, kind in zip(params, expected):
+            if kind == "emb":
+                self.assertIsInstance(value, str)
+                self.assertTrue(
+                    value.startswith("[") and value.endswith("]"),
+                    f"embedding slot got non-vector value: {value!r}",
+                )
+            elif kind == "as_of":
+                self.assertIsInstance(value, (int, float))
+                self.assertTrue(math.isfinite(value))
+                self.assertGreaterEqual(value, 0)
+            elif kind == "query":
+                self.assertEqual(value, "hybrid retrieval marker")
+            elif kind == "cat":
+                self.assertEqual(value, "fact")
+            elif kind == "limit":
+                self.assertIsInstance(value, int)
+
+    def test_placeholder_order_without_category(self) -> None:
+        captured: Dict[str, Any] = {}
+        store = self._make_store_with_mock(captured)
+        store.hybrid_search_sql(
+            query="hybrid retrieval marker",
+            query_vec=[1.0] * 4,
+            top_k=10,
+            tenant_id="tenant_hyb_a",
+        )
+        self._check_binding(captured, with_category=False)
+
+    def test_placeholder_order_with_category(self) -> None:
+        captured: Dict[str, Any] = {}
+        store = self._make_store_with_mock(captured)
+        store.hybrid_search_sql(
+            query="hybrid retrieval marker",
+            query_vec=[1.0] * 4,
+            top_k=10,
+            category="fact",
+            tenant_id="tenant_hyb_a",
+        )
+        self._check_binding(captured, with_category=True)
+
+
+class TestRuntimeRoleIsolation(unittest.TestCase):
+    """P0-5 acceptance proof using the ACTUAL least-privilege runtime role.
+
+    PostgreSQL superusers and roles with BYPASSRLS bypass row-level security, and
+    table owners bypass it unless FORCE ROW LEVEL SECURITY is set. Proving Row
+    Level Security "with a database administrator" therefore proves nothing about
+    production traffic. These tests connect as the real runtime role.
+
+    Environment:
+      DATABASE_URL               migration/admin DSN (runs DDL, seeds rows)
+      SYNAPSE_APP_DATABASE_URL   runtime-role DSN (the subject under test)
+      SYNAPSE_DB_RUNTIME_ROLE    default "synapse_app"
+      SYNAPSE_DB_ADMIN_ROLE      default "synapse_admin"
+
+    Provision both roles with ``scripts/provision_db_roles.py`` (the CI
+    python-pgvector-integration-tests job does this). Skipped when the runtime
+    DSN is absent so local runs without Postgres still pass.
+    """
+
+    KEY = "3pQ8Zm1vT4yW7cR2nB5kL9xJ6hG0dS8aF1uE4iO7pM2="
+    TENANT_A = "runtime_role_tenant_a"
+    TENANT_B = "runtime_role_tenant_b"
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PSYCOPG2:
+            raise unittest.SkipTest("psycopg2 not installed; skipping runtime-role tests.")
+        cls.admin_url = os.environ.get("DATABASE_URL")
+        cls.app_url = os.environ.get("SYNAPSE_APP_DATABASE_URL")
+        if not cls.admin_url or not cls.admin_url.startswith("postgres"):
+            raise unittest.SkipTest("DATABASE_URL is not configured; skipping runtime-role tests.")
+        if not cls.app_url or not cls.app_url.startswith("postgres"):
+            raise unittest.SkipTest(
+                "SYNAPSE_APP_DATABASE_URL is not configured; run "
+                "scripts/provision_db_roles.py and point it at the runtime-role DSN."
+            )
+        cls.runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+        cls.admin_role = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+
+        # One explicit key shared by both stores: proves the runtime role reads
+        # rows it is allowed to see, not that we got lucky with the default key.
+        try:
+            key = os.environ.get("SYNAPSE_ENCRYPTION_KEY") or cls.KEY
+            cls.provider = FernetEncryptionProvider(key)
+        except Exception as exc:  # pragma: no cover - only on a malformed key
+            raise unittest.SkipTest(f"encryption key unusable: {exc}")
+
+        cls.admin = PGVectorMemoryStore(
+            connection_string=cls.admin_url, dimension=384, auto_init=True,
+            fail_closed=True, encryption_provider=cls.provider)
+        if not cls.admin.is_connected:
+            raise unittest.SkipTest("admin connection unavailable; skipping runtime-role tests.")
+
+    @classmethod
+    def tearDownClass(cls):
+        store = getattr(cls, "admin", None)
+        if store is not None:
+            try:
+                store.clear_memories()
+            except Exception:
+                pass
+
+    def setUp(self):
+        self.admin.clear_memories()
+        for mem in (
+            self._mem("rt_a1", self.TENANT_A, "tenant A private runtime record one"),
+            self._mem("rt_a2", self.TENANT_A, "tenant A private runtime record two"),
+            self._mem("rt_b1", self.TENANT_B, "tenant B private runtime record"),
+        ):
+            self.admin.insert_memory(mem)
+
+    def _mem(self, mem_id, tenant, content):
+        return {
+            "id": mem_id,
+            "content": content,
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "token_cost": 6,
+            "embedding": [0.5] * 384,
+            "tenant_id": tenant,
+        }
+
+    def _runtime_store(self):
+        """Real engine code path, connected as the DML-only runtime role.
+
+        apply_schema=False is required (and is the documented production mode):
+        a non-owner runtime role cannot execute DDL.
+        """
+        store = PGVectorMemoryStore(
+            connection_string=self.app_url, dimension=384, fail_closed=True,
+            apply_schema=False, encryption_provider=self.provider)
+        self.assertTrue(store.is_connected,
+                        "runtime role could not connect/verify schema; did "
+                        "scripts/provision_db_roles.py run?")
+        return store
+
+    def _raw_rows(self, tenant_context=None):
+        """Read `memories` over a raw runtime-role connection (app layer bypassed)."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                if tenant_context is not None:
+                    _set_signed_tenant_context(cur, tenant_context)
+                cur.execute("SELECT id FROM memories;")
+                return sorted(r[0] for r in cur.fetchall())
+        finally:
+            conn.close()
+    def test_runtime_role_is_a_non_owner_without_bypassrls(self):
+        """The role the engine connects as must be structurally incapable of
+        bypassing row-level security."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT session_user, current_user;")
+                session_user, current_user = cur.fetchone()
+                self.assertEqual(
+                    session_user, self.runtime_role,
+                    "runtime DSN must authenticate directly as the least-privilege runtime role",
+                )
+                self.assertEqual(current_user, self.runtime_role)
+                cur.execute(
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "rolcanlogin, rolinherit, rolreplication "
+                    "FROM pg_roles WHERE rolname = %s;", (self.runtime_role,))
+                row = cur.fetchone()
+                self.assertIsNotNone(row, "runtime role does not exist")
+                self.assertFalse(row[0], "runtime role must not be a SUPERUSER")
+                self.assertFalse(row[1], "runtime role must not have BYPASSRLS")
+                self.assertFalse(row[2], "runtime role must not have CREATEROLE")
+                self.assertFalse(row[3], "runtime role must not have CREATEDB")
+                self.assertTrue(row[4], "runtime role must have LOGIN")
+                self.assertFalse(row[5], "runtime role must have NOINHERIT")
+                self.assertFalse(row[6], "runtime role must have NOREPLICATION")
+                cur.execute(
+                    "SELECT granted.rolname FROM pg_roles AS granted "
+                    "WHERE granted.rolname <> %s "
+                    "AND pg_catalog.pg_has_role(%s, granted.oid, 'MEMBER') "
+                    "ORDER BY granted.rolname",
+                    (self.runtime_role, self.runtime_role),
+                )
+                self.assertEqual(
+                    cur.fetchall(), [],
+                    "runtime role must have no direct or indirect memberships because NOINHERIT does not prevent SET ROLE",
+                )
+                cur.execute(
+                    "SELECT tableowner FROM pg_tables "
+                    "WHERE schemaname='public' AND tablename='memories';")
+                owner = cur.fetchone()[0]
+                self.assertNotEqual(owner, self.runtime_role,
+                                    "runtime role must NOT own memories")
+                cur.execute("SELECT has_schema_privilege(%s, 'public', 'CREATE');",
+                            (self.runtime_role,))
+                self.assertFalse(cur.fetchone()[0],
+                                 "runtime role must not hold schema CREATE (DDL)")
+        finally:
+            conn.close()
+
+    def test_runtime_role_denied_on_destructive_and_ddl_operations(self):
+        """Privilege separation: runtime is DML-only, never destructive/DDL."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                for priv in ("TRUNCATE", "REFERENCES", "TRIGGER"):
+                    cur.execute(
+                        "SELECT has_table_privilege(%s, 'public.memories', %s);",
+                        (self.runtime_role, priv))
+                    self.assertFalse(cur.fetchone()[0],
+                                     "runtime role must not hold " + priv)
+                for ddl in ("ALTER TABLE memories ADD COLUMN rt_probe INTEGER;",
+                            "DROP TABLE memories;",
+                            "TRUNCATE TABLE memories;"):
+                    with self.assertRaises(psycopg2.Error, msg=ddl):
+                        cur.execute(ddl)
+                    conn.rollback()
+        finally:
+            conn.close()
+
+
+    def test_runtime_role_raw_sql_cannot_read_another_tenant(self):
+        """Isolation holds even with the application layer completely bypassed."""
+        # No tenant context at all -> fail closed, zero rows.
+        self.assertEqual(self._raw_rows(), [])
+        # Explicitly scoped to B -> only B.
+        self.assertEqual(self._raw_rows(self.TENANT_B), ["rt_b1"])
+        # Explicitly scoped to A -> only A.
+        self.assertEqual(self._raw_rows(self.TENANT_A), ["rt_a1", "rt_a2"])
+        # Empty-string context -> zero rows (never "everything").
+        self.assertEqual(self._raw_rows(""), [])
+
+    def test_signed_tenant_context_rejects_delimiter_tenant_ids(self):
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = conn.cursor()
+        try:
+            for invalid_tenant in ("tenant\\nother", "tenant\\rother", "tenant\\x00other"):
+                with self.subTest(tenant=invalid_tenant):
+                    with self.assertRaisesRegex(ValueError, "tenant_id must match"):
+                        store._set_tenant_context(cur, invalid_tenant)
+        finally:
+            cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
+    def test_runtime_store_signed_context_round_trip_with_real_dict_cursor(self):
+        """Production CRUD paths use RealDictCursor; signing must read row values, not keys."""
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        try:
+            store._set_tenant_context(cur, self.TENANT_A)
+            cur.execute(
+                "SELECT current_setting('app.current_tenant') AS tenant, "
+                "current_setting('app.tenant_context_signature') AS signature, "
+                "pg_current_xact_id_if_assigned()::text AS transaction_id, "
+                "public.synapse_tenant_context_valid(%s) AS accepted",
+                (self.TENANT_A,),
+            )
+            row = cur.fetchone()
+            self.assertEqual(row["tenant"], self.TENANT_A)
+            self.assertTrue(row["transaction_id"])
+            self.assertRegex(row["signature"], r"^[0-9a-f]{64}$")
+            self.assertTrue(row["accepted"])
+            cur.execute(
+                "SELECT id FROM memories WHERE tenant_id = %s ORDER BY id",
+                (self.TENANT_A,),
+            )
+            visible_ids = [item["id"] for item in cur.fetchall()]
+            self.assertEqual(visible_ids, ["rt_a1", "rt_a2"])
+        finally:
+            cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
+    def test_runtime_store_signed_context_round_trip(self):
+        """The production setter must create an assertion accepted by the DB verifier."""
+        store = self._runtime_store()
+        conn = store._get_connection()
+        cur = None
+        try:
+            cur = conn.cursor()
+            store._set_tenant_context(cur, self.TENANT_A)
+            cur.execute(
+                "SELECT current_setting('app.current_tenant'), "
+                "current_setting('app.tenant_context_signature'), "
+                "pg_current_xact_id_if_assigned()::text, "
+                "public.synapse_tenant_context_valid(%s)",
+                (self.TENANT_A,),
+            )
+            tenant, signature, transaction_id, accepted = cur.fetchone()
+            self.assertEqual(tenant, self.TENANT_A)
+            self.assertTrue(transaction_id)
+            self.assertRegex(signature, r"^[0-9a-f]{64}$")
+            raw_key = os.environ["SYNAPSE_TENANT_CONTEXT_HMAC_KEY"]
+            cur.execute(
+                "SELECT pg_backend_pid(), session_user, current_database()"
+            )
+            backend_pid, session_user, database_name = cur.fetchone()
+            message = "\n".join((
+                "synapse-memory-tenant-v2",
+                str(database_name),
+                str(session_user),
+                str(backend_pid),
+                str(transaction_id),
+                tenant,
+            )).encode("utf-8")
+            expected = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+            self.assertEqual(signature, expected)
+            self.assertTrue(accepted, "database rejected the production setter's signed context")
+        finally:
+            if cur is not None:
+                cur.close()
+            conn.rollback()
+            store._return_connection(conn)
+
+    def test_runtime_store_reads_only_its_own_tenant(self):
+        store = self._runtime_store()
+        self.assertEqual(len(store.get_all_memories(tenant_id=self.TENANT_A)), 2)
+        self.assertEqual(len(store.get_all_memories(tenant_id=self.TENANT_B)), 1)
+        self.assertEqual(store.get_all_memories(tenant_id="tenant_with_nothing"), [])
+        self.assertIsNone(store.get_memory_by_id("rt_b1", tenant_id=self.TENANT_A))
+        self.assertIsNotNone(store.get_memory_by_id("rt_a1", tenant_id=self.TENANT_A))
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_A), 2)
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_B), 1)
+        # Category-scoped reads and searches must stay inside the tenant too.
+        self.assertEqual(
+            len(store.get_memories_by_category("fact", tenant_id=self.TENANT_A)), 2)
+        self.assertEqual(
+            len(store.vector_search([0.5] * 384, top_k=10,
+                                    tenant_id=self.TENANT_A)), 2)
+        self.assertEqual(
+            len(store.lexical_search("runtime", top_k=10,
+                                     tenant_id=self.TENANT_B)), 1)
+        self.assertEqual(
+            len(store.query_candidates(tenant_id=self.TENANT_A, limit=50)), 2)
+
+    def test_runtime_role_cannot_forge_a_tenant_context(self):
+        """Raw custom GUC writes do not authenticate a tenant."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (self.TENANT_A, "0" * 64),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+                for table in (
+                    "agent_runs", "agent_run_events", "erasure_receipt_heads",
+                    "erasure_receipts", "subject_erasure_tombstones",
+                ):
+                    cur.execute(f"SELECT tenant_id FROM public.{table};")
+                    self.assertEqual(cur.fetchall(), [])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO subject_erasure_tombstones "
+                        "(tenant_id, tombstone_ref, erased_at, receipt_hash) "
+                        "VALUES (%s, %s, CURRENT_TIMESTAMP, %s)",
+                        (self.TENANT_A, "forged_" + uuid.uuid4().hex, "0" * 64),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+
+            # Each expected database error aborts its transaction. Roll back,
+            # assign a fresh transaction ID, and retry a forged memories write.
+            conn.rollback()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_current_xact_id()")
+                    cur.execute(
+                        "SELECT set_config('app.current_tenant', %s, true), "
+                        "set_config('app.tenant_context_signature', %s, true), "
+                        "set_config('app.admin_bypass_rls', 'off', true)",
+                        (self.TENANT_A, "0" * 64),
+                    )
+                    with self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(
+                            "INSERT INTO memories (id, tenant_id, content, content_plain, "
+                            "category, confidence, created_at, last_accessed_at, "
+                            "access_count, token_cost, feedback_multiplier) "
+                            "VALUES ('rt_forged', %s, 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
+                            (self.TENANT_A, time.time(), time.time()),
+                        )
+                    self.assertEqual(caught.exception.pgcode, "42501")
+            finally:
+                conn.rollback()
+        finally:
+            conn.close()
+
+    def test_signed_tenant_context_cannot_be_retargeted(self):
+        """Changing tenant GUC after signing invalidates the assertion."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true)",
+                    (self.TENANT_B,),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_signed_tenant_context_cannot_be_replayed_on_another_backend(self):
+        """A captured assertion is bound to its originating PostgreSQL backend."""
+        original = psycopg2.connect(self.app_url)
+        replay = psycopg2.connect(self.app_url)
+        try:
+            with original.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT current_setting('app.current_tenant'), "
+                    "current_setting('app.tenant_context_signature')"
+                )
+                tenant, signature = cur.fetchone()
+            with replay.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (tenant, signature),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            replay.rollback()
+        finally:
+            original.rollback()
+            original.close()
+            replay.close()
+
+    def test_signed_tenant_context_cannot_be_replayed_in_a_later_transaction(self):
+        """A transaction-local assertion expires at commit, even on the same backend."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute(
+                    "SELECT current_setting('app.current_tenant'), "
+                    "current_setting('app.tenant_context_signature')"
+                )
+                tenant, signature = cur.fetchone()
+            conn.commit()
+
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (tenant, signature),
+                )
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_runtime_role_cannot_read_private_tenant_context_key(self):
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "SELECT hmac_key FROM synapse_private.tenant_context_keys"
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_runtime_store_cross_tenant_write_rejected(self):
+        """A write whose row tenant does not match the session context is refused
+        by the RLS WITH CHECK clause, not merely by application logic."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as ctx:
+                    cur.execute(
+                        "INSERT INTO memories (id, tenant_id, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, "
+                        "access_count, token_cost, feedback_multiplier) "
+                        "VALUES ('rt_evil', %s, 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
+                        (self.TENANT_B, time.time(), time.time()))
+                    conn.commit()
+                self.assertEqual(ctx.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+        # The rejected row must not exist for anyone.
+        self.assertEqual(self._raw_rows(self.TENANT_B), ["rt_b1"])
+
+
+    def test_runtime_store_writes_and_deletes_stay_tenant_scoped(self):
+        store = self._runtime_store()
+        store.insert_memory(self._mem("rt_a3", self.TENANT_A, "new tenant A record"))
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_A), 3)
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_B), 1)
+        store.update_access_count("rt_a3", 1, tenant_id=self.TENANT_A)
+        store.update_confidence("rt_a3", 0.5, tenant_id=self.TENANT_A)
+        # A scoped clear must not touch another tenant's rows.
+        deleted = store.clear_memories(tenant_id=self.TENANT_A)
+        self.assertEqual(deleted, 3)
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_A), 0)
+        self.assertEqual(store.count_memories(tenant_id=self.TENANT_B), 1)
+
+    def test_admin_access_requires_admin_role_membership(self):
+        """Unscoped access must be role-gated, not GUC-gatable.
+
+        An ordinary unauthorized SELECT under RLS filters out rows (asserts zero rows).
+        Cross-tenant INSERT or UPDATE violates the WITH CHECK policy and raises SQLSTATE 42501.
+        """
+        # Raw connection as runtime role (no tenant context set)
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                # 1. Unauthorized SELECT with empty tenant context returns zero rows
+                cur.execute("SET LOCAL app.current_tenant = '';")
+                cur.execute(
+                    "SELECT 1 FROM memories WHERE tenant_id IS NULL "
+                    "OR tenant_id = 'spoofed' LIMIT 1;"
+                )
+                self.assertEqual(cur.fetchall(), [])
+
+                # 2. Attempting to set admin bypass flag as runtime role does not bypass RLS
+                cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
+                cur.execute("SELECT id FROM memories;")
+                self.assertEqual(cur.fetchall(), [])
+
+                # 3. Cross-tenant write violates WITH CHECK and raises SQLSTATE 42501 (InsufficientPrivilege)
+                with self.assertRaises(psycopg2.Error) as ctx:
+                    cur.execute(
+                        "INSERT INTO memories (id, tenant_id, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, "
+                        "access_count, token_cost, feedback_multiplier) "
+                        "VALUES ('rt_unauth', 'spoofed', 'x', 'x', 'fact', 0.9, %s, %s, 0, 1, 1.0);",
+                        (time.time(), time.time())
+                    )
+                self.assertEqual(ctx.exception.pgcode, "42501")
+        finally:
+            conn.close()
+
+    def test_unscoped_store_access_is_gated_by_authenticated_database_role(self):
+        """The runtime store's internal admin-bypass GUC must not grant all-tenant access."""
+        runtime = self._runtime_store()
+
+        # The migration/admin connection may intentionally enumerate the corpus.
+        self.assertEqual(self.admin.count_memories(), 3)
+
+        # The runtime setter sets app.admin_bypass_rls='on' for an unscoped
+        # call, but the verifier must still reject it because session_user is
+        # synapse_app rather than the configured migration/admin login.
+        self.assertEqual(runtime.count_memories(), 0)
+        self.assertEqual(runtime.get_all_memories(), [])
+        self.assertIsNone(runtime.get_memory_by_id("rt_a1"))
+        self.assertEqual(runtime.clear_memories(), 0)
+
+        # A subsequent tenant-scoped request remains functional and the
+        # attempted unscoped clear must not have modified either tenant.
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_A), 2)
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
+        self.assertEqual(self.admin.count_memories(), 3)
+
+    def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
+        """Raw SQL cannot enumerate API keys, rewrite auth state, or erase audit rows."""
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                for sql in (
+                    "SELECT * FROM public.api_keys",
+                    "SELECT key_hash FROM public.api_keys",
+                    "INSERT INTO public.api_keys "
+                    "(key_id, key_hash, name, organization_id, project_id, tenant_id, scopes, role, created_at) "
+                    "VALUES ('raw_key', repeat('0', 64), 'raw', 'org_raw', 'proj_raw', 'tenant_raw', '[]', 'developer', 1)",
+                    "UPDATE public.api_keys SET is_active = 0",
+                    "DELETE FROM public.api_keys",
+                    "TRUNCATE public.api_keys",
+                    "UPDATE public.auth_audit_logs SET outcome = 'rewritten'",
+                    "DELETE FROM public.auth_audit_logs",
+                    "TRUNCATE public.auth_audit_logs",
+                ):
+                    with self.subTest(sql=sql), self.assertRaises(psycopg2.Error) as caught:
+                        cur.execute(sql)
+                    self.assertEqual(caught.exception.pgcode, "42501")
+                    conn.rollback()
+
+                # The audit table is SELECTable only through its signed tenant
+                # policy. Without a signed context, direct SQL sees no rows.
+                cur.execute("SELECT id FROM public.auth_audit_logs")
+                self.assertEqual(cur.fetchall(), [])
+
+                # Caller-controlled GUCs and a forged signature cannot turn a
+                # raw SQL session into an authorized tenant or system reader.
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', '*', true), "
+                    "set_config('app.auth_scope_signature', %s, true)",
+                    ("0" * 64,),
+                )
+                cur.execute("SELECT id FROM public.auth_audit_logs")
+                self.assertEqual(cur.fetchall(), [])
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed(%s, %s, %s, %s, %s, %s)",
+                    (
+                        "raw_failed_" + uuid.uuid4().hex,
+                        time.time(),
+                        "/raw",
+                        "AUTH",
+                        "DENIED_INVALID_KEY",
+                        "127.0.0.1",
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO public.auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome) "
+                        "VALUES (%s, %s, NULL, %s, '/raw', 'READ', 'FORGED')",
+                        ("raw_audit_" + uuid.uuid4().hex, time.time(), self.TENANT_B),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+                conn.rollback()
+        finally:
+            conn.close()
+
+    def test_runtime_auth_manager_uses_exact_hash_lookup_and_signed_org_scope(self):
+        """The real runtime role can auth one known token without table enumeration."""
+        with self.assertRaisesRegex(RuntimeError, "auth schema creation/root-key bootstrap is admin-only"):
+            SecurityManager(connection_string=self.app_url, fail_closed=True)
+
+        suffix = uuid.uuid4().hex[:12]
+        org_a = "auth_org_a_" + suffix
+        org_b = "auth_org_b_" + suffix
+        route = "/test/auth-isolation/" + suffix
+        admin_auth = SecurityManager(
+            connection_string=self.admin_url, fail_closed=True
+        )
+        runtime_auth = SecurityManager(
+            connection_string=self.app_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        key_ids = []
+        try:
+            # No filter must never imply a global operation; wildcard input is
+            # not a tenant identifier. The trusted system path is explicit.
+            with self.assertRaises(PermissionError):
+                runtime_auth.list_api_keys()
+            with self.assertRaises(ValueError):
+                runtime_auth.list_api_keys(organization_id="*")
+            with self.assertRaises(PermissionError):
+                runtime_auth.get_audit_logs()
+            with self.assertRaises(PermissionError):
+                runtime_auth.export_audit_logs()
+            with self.assertRaises(PermissionError):
+                runtime_auth.prune_audit_logs(older_than_seconds=0)
+            self.assertIsInstance(admin_auth.list_api_keys(system_scope=True), list)
+
+            token_a, record_a = admin_auth.generate_api_key(
+                name="runtime-auth-a",
                 organization_id=org_a,
                 project_id="auth_project_a",
                 tenant_id=self.TENANT_A,
@@ -127,3 +1316,541 @@
                 {row["key_id"] for row in listed_a},
                 {record_a.key_id, granular_record.key_id},
             )
+            self.assertFalse(any("key_hash" in row for row in listed_a))
+
+            # A signed scope for org A cannot revoke org B's key, even when its
+            # key identifier is known. The correct org can revoke it.
+            self.assertFalse(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_a)
+            )
+            self.assertTrue(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            )
+            # Revocation is a one-time state transition, which makes rotation
+            # compare-and-set safe across concurrent requests.
+            self.assertFalse(
+                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            )
+            allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
+                token_b, requested_tenant_id=self.TENANT_B, route=route
+            )
+            self.assertFalse(allowed_after_revoke, reason_after_revoke)
+
+            # Audit append/read/export is tenant-scoped; retention through the
+            # SECURITY DEFINER function cannot delete a different tenant's rows.
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=record_a.key_id,
+                tenant_id=self.TENANT_A,
+                action="AUTH_ISOLATION_TEST_A",
+                resource="tests",
+                route=route,
+                force_flush=True,
+            ))
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=record_b.key_id,
+                tenant_id=self.TENANT_B,
+                action="AUTH_ISOLATION_TEST_B",
+                resource="tests",
+                route=route,
+                force_flush=True,
+            ))
+            self.assertTrue(runtime_auth.log_audit_action(
+                actor_key_id=None,
+                tenant_id="*",
+                action="AUTH_ISOLATION_TEST_SYSTEM",
+                resource="tests",
+                route=route + "/system",
+                force_flush=True,
+            ))
+            system_logs = runtime_auth.get_audit_logs(
+                limit=1000, system_scope=True
+            )
+            self.assertTrue(any(
+                row["route"] == route + "/system"
+                and row["tenant_id"] == "*"
+                for row in system_logs
+            ))
+            logs_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
+            logs_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
+            self.assertTrue(any(row["route"] == route for row in logs_a))
+            self.assertTrue(any(row["route"] == route for row in logs_b))
+            exported = runtime_auth.export_audit_logs(tenant_id=self.TENANT_A, limit=1000)
+            self.assertTrue(exported)
+            self.assertTrue(all(row["tenant_id"] == self.TENANT_A for row in exported))
+
+            deleted_a = runtime_auth.prune_audit_logs(
+                older_than_seconds=0, tenant_id=self.TENANT_A
+            )
+            self.assertGreaterEqual(deleted_a, 1)
+            remaining_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
+            remaining_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
+            self.assertFalse(any(row["route"] == route for row in remaining_a))
+            self.assertTrue(any(row["route"] == route for row in remaining_b))
+        finally:
+            try:
+                runtime_auth.close()
+            except Exception:
+                pass
+            cleanup = psycopg2.connect(self.admin_url)
+            try:
+                with cleanup.cursor() as cur:
+                    cur.execute(
+                        "DELETE FROM public.auth_audit_logs WHERE route = %s",
+                        (route,),
+                    )
+                    if key_ids:
+                        cur.execute(
+                            "DELETE FROM public.api_keys WHERE key_id = ANY(%s)",
+                            (key_ids,),
+                        )
+                cleanup.commit()
+            finally:
+                cleanup.close()
+            admin_auth.close()
+
+    def test_runtime_start_refuses_to_run_without_provisioned_schema(self):
+        """apply_schema=False with a missing schema must fail closed rather than
+        silently degrading to the in-memory cache (which would fake write
+        success and lose data on restart)."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            admin_conn.autocommit = True
+            with admin_conn.cursor() as cur:
+                cur.execute("ALTER TABLE memories RENAME TO memories_hidden;")
+            try:
+                with self.assertRaises(RuntimeError) as caught:
+                    PGVectorMemoryStore(
+                        connection_string=self.app_url, dimension=384,
+                        fail_closed=True, apply_schema=False,
+                        encryption_provider=self.provider)
+                self.assertIn("memories", str(caught.exception))
+            finally:
+                with admin_conn.cursor() as cur:
+                    cur.execute("ALTER TABLE memories_hidden RENAME TO memories;")
+        finally:
+            admin_conn.close()
+        # The renamed table is back and readable again.
+        self.assertEqual(self._raw_rows(self.TENANT_A), ["rt_a1", "rt_a2"])
+
+
+    def test_all_tenant_tables_use_the_signed_context_policy(self):
+        expected = {
+            "memories": "tenant_isolation_policy",
+            "agent_runs": "agent_runs_tenant_policy",
+            "agent_run_events": "agent_run_events_tenant_policy",
+            "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
+            "erasure_receipts": "erasure_receipts_tenant_policy",
+            "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+        }
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT tablename, policyname, qual, with_check "
+                    "FROM pg_policies WHERE schemaname = 'public' "
+                    "AND tablename = ANY(%s)",
+                    (list(expected),),
+                )
+                rows = cur.fetchall()
+            policies = {row[0]: row[1:] for row in rows}
+            self.assertEqual(set(policies), set(expected))
+            for table, policy_name in expected.items():
+                actual_name, using, with_check = policies[table]
+                self.assertEqual(actual_name, policy_name)
+                for predicate in (using, with_check):
+                    self.assertIn("synapse_tenant_context_valid", predicate or "")
+                    self.assertNotIn("current_setting", predicate or "")
+        finally:
+            conn.close()
+
+    def test_runtime_role_trace_tables_enforce_tenant_rls(self):
+        """Run/event rows remain tenant-isolated under the actual runtime DB role."""
+        traces = RunTraceStore(self.admin)
+        run_id = "trace_rls_" + uuid.uuid4().hex
+        event_id = "event_" + uuid.uuid4().hex
+        timestamp = datetime.now(timezone.utc).isoformat()
+
+        # Seed two tenants with the same run ID. Only tenant A receives an event.
+        traces.create_run(self.TENANT_A, run_id)
+        traces.create_run(self.TENANT_B, run_id)
+        traces.append_event(
+            self.TENANT_A,
+            run_id,
+            {
+                "schema_version": 1,
+                "event_id": event_id,
+                "run_id": run_id,
+                "event_type": "run.started",
+                "timestamp": timestamp,
+                "run_status": "running",
+            },
+        )
+
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                # No tenant context must fail closed for both summaries and events.
+                cur.execute("SELECT tenant_id FROM agent_runs WHERE run_id = %s;", (run_id,))
+                self.assertEqual(cur.fetchall(), [])
+                cur.execute("SELECT tenant_id FROM agent_run_events WHERE run_id = %s;", (run_id,))
+                self.assertEqual(cur.fetchall(), [])
+
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                cur.execute("SELECT tenant_id FROM agent_runs WHERE run_id = %s;", (run_id,))
+                self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
+                cur.execute("SELECT tenant_id FROM agent_run_events WHERE run_id = %s;", (run_id,))
+                self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
+            conn.rollback()
+
+            # RLS WITH CHECK must reject a run row for B while context is A.
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as run_error:
+                    cur.execute(
+                        "INSERT INTO agent_runs "
+                        "(tenant_id, run_id, schema_version, status, started_at, created_at, updated_at, event_count) "
+                        "VALUES (%s, %s, 1, 'created', %s, %s, %s, 0);",
+                        (self.TENANT_B, "trace_write_" + uuid.uuid4().hex,
+                         time.time(), time.time(), time.time()),
+                    )
+                self.assertEqual(run_error.exception.pgcode, "42501")
+            conn.rollback()
+
+            # Event-table WITH CHECK is independently enforced (B's parent run exists).
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, self.TENANT_A)
+                with self.assertRaises(psycopg2.Error) as event_error:
+                    cur.execute(
+                        "INSERT INTO agent_run_events "
+                        "(tenant_id, run_id, sequence_number, event_id, schema_version, event_type, "
+                        "timestamp, run_status, metadata_json, recorded_at) "
+                        "VALUES (%s, %s, 1, %s, 1, 'run.started', %s, 'running', '{}', %s);",
+                        (self.TENANT_B, run_id, "event_write_" + uuid.uuid4().hex,
+                         time.time(), time.time()),
+                    )
+                self.assertEqual(event_error.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
+
+
+class TestSubjectErasurePostgresIntegration(unittest.TestCase):
+    """Exercise erasure guarantees through the least-privilege runtime role."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PSYCOPG2:
+            raise unittest.SkipTest("psycopg2 not installed; skipping subject-erasure PostgreSQL tests.")
+        cls.app_url = os.environ.get("SYNAPSE_APP_DATABASE_URL")
+        if not cls.app_url or not cls.app_url.startswith("postgres"):
+            raise unittest.SkipTest(
+                "SYNAPSE_APP_DATABASE_URL is required for runtime-role erasure integration tests."
+            )
+
+    def setUp(self):
+        from cryptography.fernet import Fernet
+        from synapse_memory.core.encryption import FernetEncryptionProvider
+
+        self.store = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+        from synapse_memory.compliance.erasure_service import SubjectErasureService
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        self.keyring = SubjectReferenceKeyring(
+            {"v1": b"postgres-subject-reference-key-32"},
+            "v1",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        self.signer = ErasureReceiptSigner("pg-test-key", Ed25519PrivateKey.generate())
+        self.service = SubjectErasureService(self.store, self.keyring, self.signer)
+        self.tenant_id = "erasure_ci_" + uuid.uuid4().hex
+        self.subject_id = "synthetic_subject_" + uuid.uuid4().hex
+
+    def tearDown(self):
+        pool = getattr(self.store, "_pool", None)
+        if pool is not None:
+            pool.closeall()
+
+    def _memory(self, memory_id, tenant_id, subject_ref, tombstone_ref):
+        return {
+            "id": memory_id,
+            "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+            "content": "synthetic PostgreSQL erasure integration fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "last_accessed_at": time.time(),
+            "access_count": 0,
+            "token_cost": 10,
+            "embedding": [0.1] * 384,
+            "feedback_multiplier": 1.0,
+        }
+
+    def test_runtime_role_erasure_blocks_reingestion_and_is_tenant_scoped(self):
+        from synapse_memory.compliance.erasure_receipt import verify_signed_receipt
+
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        other_tenant = self.tenant_id + "_other"
+        other_ref = self.keyring.derive(other_tenant, self.subject_id)
+        other_tombstone = self.keyring.derive_tombstone_ref(other_tenant, self.subject_id)
+
+        erased_memory_id = "erase_" + uuid.uuid4().hex
+        other_memory_id = "keep_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(erased_memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        self.store.insert_memory(
+            self._memory(other_memory_id, other_tenant, other_ref, other_tombstone)
+        )
+
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(result["status"], "COMPLETED")
+        verify_signed_receipt(result["receipt"], self.signer._private_key.public_key())
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
+
+        # The signed receipt insert must advance the tenant chain head through
+        # the owner-controlled trigger; the runtime role may read but must not
+        # directly rewrite that state.
+        head_conn = self.store._get_connection()
+        try:
+            with head_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT last_receipt_hash FROM erasure_receipt_heads WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                head = cur.fetchone()
+                self.assertIsNotNone(head)
+                self.assertEqual(head[0], result["receipt_hash"])
+            head_conn.rollback()
+            with head_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "UPDATE erasure_receipt_heads SET last_receipt_hash = %s WHERE tenant_id = %s",
+                        ("f" * 64, self.tenant_id),
+                    )
+            head_conn.rollback()
+        finally:
+            self.store._return_connection(head_conn)
+
+        with self.assertRaisesRegex(RuntimeError, "subject_erased"):
+            self.store.insert_memory(
+                self._memory("replay_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+            )
+
+        # The same external subject identifier in a different tenant has a
+        # different tombstone namespace and remains writable.
+        self.store.insert_memory(
+            self._memory("other_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
+        )
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 2)
+        self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
+
+    def test_runtime_role_key_inventory_check_shares_subject_tombstone_lock(self):
+        import threading
+        from synapse_memory.compliance.erasure_service import SubjectErasureService
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        # The erasure worker only retains v2. An older process still knows v1
+        # and races a v1 write immediately after inventory validation begins.
+        rotated_keyring = SubjectReferenceKeyring(
+            {"v2": b"postgres-subject-reference-key-32-v2"},
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        current_ref = rotated_keyring.derive(self.tenant_id, self.subject_id)
+        legacy_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        initial_id = "key_race_initial_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(initial_id, self.tenant_id, current_ref, tombstone_ref)
+        )
+
+        writer = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=self.store.encryption_provider,
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        service = SubjectErasureService(self.store, rotated_keyring, self.signer)
+        writer_started = threading.Event()
+        writer_finished = threading.Event()
+        outcomes = {}
+        original_validate = service._validate_subject_key_inventory
+
+        def validate_then_race(cur, tenant_id):
+            result = original_validate(cur, tenant_id)
+
+            def old_worker_insert():
+                writer_started.set()
+                try:
+                    writer.insert_memory(
+                        self._memory(
+                            "key_race_legacy_" + uuid.uuid4().hex,
+                            self.tenant_id,
+                            legacy_ref,
+                            tombstone_ref,
+                        )
+                    )
+                    outcomes["insert"] = "accepted"
+                except Exception as exc:
+                    outcomes["insert_error"] = exc
+                finally:
+                    writer_finished.set()
+
+            thread = threading.Thread(target=old_worker_insert)
+            outcomes["thread"] = thread
+            thread.start()
+            if not writer_started.wait(timeout=5):
+                raise AssertionError("legacy writer did not start")
+            # If the inventory scan is not protected by the subject lock, this
+            # old-key write can commit between the scan and the later lock.
+            if writer_finished.wait(timeout=1):
+                raise AssertionError("legacy writer crossed the inventory/lock boundary")
+            return result
+
+        service._validate_subject_key_inventory = validate_then_race
+        try:
+            result = service.erase_subject(self.tenant_id, self.subject_id)
+            thread = outcomes["thread"]
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive(), "legacy writer remained blocked after erasure commit")
+            self.assertEqual(result["status"], "COMPLETED")
+            self.assertIsInstance(outcomes.get("insert_error"), RuntimeError)
+            self.assertEqual(str(outcomes["insert_error"]), "subject_erased")
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        finally:
+            pool = getattr(writer, "_pool", None)
+            if pool is not None:
+                pool.closeall()
+
+    def test_runtime_role_retrieval_includes_retained_subject_key_versions(self):
+        rotated_keyring = self.keyring.__class__(
+            {
+                "v1": b"postgres-subject-reference-key-32",
+                "v2": b"postgres-subject-reference-key-32-v2",
+            },
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        refs = rotated_keyring.derive_candidates(self.tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        old_id = "old_key_" + uuid.uuid4().hex
+        current_id = "current_key_" + uuid.uuid4().hex
+        other_id = "other_subject_" + uuid.uuid4().hex
+        other_ref = rotated_keyring.derive(self.tenant_id, self.subject_id + "_other")
+        other_tombstone = rotated_keyring.derive_tombstone_ref(
+            self.tenant_id, self.subject_id + "_other"
+        )
+        self.store.insert_memory(self._memory(old_id, self.tenant_id, refs[1], tombstone_ref))
+        self.store.insert_memory(self._memory(current_id, self.tenant_id, refs[0], tombstone_ref))
+        self.store.insert_memory(self._memory(other_id, self.tenant_id, other_ref, other_tombstone))
+
+        expected = {old_id, current_id}
+        dense = self.store.vector_search(
+            [0.1] * 384, top_k=10, tenant_id=self.tenant_id,
+            subject_ref=refs, subject_scoped=True,
+        )
+        lexical = self.store.lexical_search(
+            "synthetic PostgreSQL erasure integration fixture", top_k=10,
+            tenant_id=self.tenant_id, subject_ref=refs, subject_scoped=True,
+        )
+        hybrid = self.store.hybrid_search_sql(
+            query="synthetic PostgreSQL erasure integration fixture",
+            query_vec=[0.1] * 384, top_k=10, tenant_id=self.tenant_id,
+            subject_ref=refs, subject_scoped=True,
+        )
+        self.assertEqual({row["id"] for row in dense}, expected)
+        self.assertEqual({row["id"] for row in lexical}, expected)
+        self.assertEqual({row["id"] for row in hybrid}, expected)
+
+    def test_runtime_role_concurrent_insert_cannot_race_past_erasure(self):
+        import threading
+
+        from unittest.mock import patch
+
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.store.insert_memory(
+            self._memory("race_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        writer = PGVectorMemoryStore(
+            connection_string=self.app_url,
+            dimension=384,
+            encryption_provider=self.store.encryption_provider,
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+
+        transaction_paused = threading.Event()
+        release_transaction = threading.Event()
+        outcomes = {}
+        original_scrub = self.service._scrub_trace_evidence
+
+        def pause_inside_erasure(cur, tenant_id, memory_ids, subject_refs):
+            transaction_paused.set()
+            if not release_transaction.wait(timeout=15):
+                raise RuntimeError("test_transaction_release_timeout")
+            return original_scrub(cur, tenant_id, memory_ids, subject_refs)
+
+        def erase():
+            try:
+                with patch.object(self.service, "_scrub_trace_evidence", pause_inside_erasure):
+                    outcomes["erase"] = self.service.erase_subject(self.tenant_id, self.subject_id)
+            except Exception as exc:
+                outcomes["erase_error"] = exc
+
+        def insert():
+            try:
+                writer.insert_memory(
+                    self._memory("race_replay_" + uuid.uuid4().hex, self.tenant_id, subject_ref, tombstone_ref)
+                )
+                outcomes["insert"] = "accepted"
+            except Exception as exc:
+                outcomes["insert_error"] = exc
+
+        erasure_thread = threading.Thread(target=erase)
+        insert_thread = None
+        try:
+            erasure_thread.start()
+            self.assertTrue(transaction_paused.wait(timeout=10), "erasure did not acquire its transaction locks")
+            insert_thread = threading.Thread(target=insert)
+            insert_thread.start()
+            time.sleep(0.2)
+            release_transaction.set()
+            erasure_thread.join(timeout=20)
+            insert_thread.join(timeout=20)
+
+            self.assertFalse(erasure_thread.is_alive())
+            self.assertFalse(insert_thread.is_alive())
+            self.assertNotIn("erase_error", outcomes)
+            self.assertEqual(outcomes["erase"]["status"], "COMPLETED")
+            self.assertIsInstance(outcomes.get("insert_error"), RuntimeError)
+            self.assertEqual(str(outcomes["insert_error"]), "subject_erased")
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+        finally:
+            release_transaction.set()
+            erasure_thread.join(timeout=2)
+            if insert_thread is not None:
+                insert_thread.join(timeout=2)
+            pool = getattr(writer, "_pool", None)
+            if pool is not None:
+                pool.closeall()
