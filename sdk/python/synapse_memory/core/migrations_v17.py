@@ -262,7 +262,9 @@ def m17_subject_attribution_delete_guard_postgres(
         "ORDER BY a.attname), "
         "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
         "pg_catalog.acldefault('f', p.proowner))) acl "
-        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+        "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+        "pg_catalog.pg_get_function_identity_arguments(p.oid) "
         "FROM pg_catalog.pg_trigger t "
         "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
         "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -278,5 +280,8 @@ def m17_subject_attribution_delete_guard_postgres(
         or "search_path=pg_catalog" not in str(result[4])
         or set(result[5] or ()) != {"subject_ref", "tombstone_ref"}
         or bool(result[6])
+        or result[7] != "synapse_guard_subject_memory_attribution"
+        or not bool(result[8])
+        or result[9] != ""
     ):
         raise RuntimeError("v17 subject-attribution trigger security invariant failed")
