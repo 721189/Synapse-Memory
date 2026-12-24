@@ -208,7 +208,9 @@ def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional
     if is_platform_admin(principal):
         return True
     bound = (principal.tenant_id or "").strip()
-    return bound == "*" or requested_tenant == bound
+    # A wildcard binding is a legacy broad grant, not an authorization role.
+    # Only the canonical platform_admin branch above may select across tenants.
+    return bound not in ("", "*") and requested_tenant == bound
 
 
 def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> bool:
