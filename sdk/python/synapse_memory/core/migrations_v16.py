@@ -1,7 +1,6 @@
 """Schema v16: immutable tenant-scoped subject-reference key fingerprints."""
 
 import os
-import re
 from typing import Any
 
 
