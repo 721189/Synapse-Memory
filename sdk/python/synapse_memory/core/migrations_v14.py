@@ -363,6 +363,10 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         DECLARE
             v_deleted bigint;
         BEGIN
+            IF p_before IS NULL OR p_before::text IN ('NaN', 'Infinity', '-Infinity') THEN
+                RAISE EXCEPTION 'audit retention cutoff must be finite'
+                    USING ERRCODE = '22023';
+            END IF;
             DELETE FROM public.auth_audit_logs AS a
              WHERE a.timestamp < p_before
                AND (
