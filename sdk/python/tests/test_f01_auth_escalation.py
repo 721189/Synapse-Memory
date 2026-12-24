@@ -162,7 +162,7 @@ class TestLegacyRawAdminRoleIsNotPrivileged(unittest.TestCase):
 
 
 class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
-    """A "*" binding is the ONLY way to span tenants without platform_admin."""
+    """Only canonical platform_admin principals may select across tenants."""
 
     def _record(self, tenant, role="developer"):
         return APIKeyRecord(
@@ -180,10 +180,10 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
             last_used_at=None,
         )
 
-    def test_wildcard_binding_may_select_any_tenant(self):
+    def test_wildcard_binding_cannot_select_other_tenants(self):
         wildcard = self._record("*")
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_b"))
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_c"))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_b"))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_c"))
 
     def test_ordinary_binding_stays_inside_its_tenant(self):
         scoped = self._record("tenant_a")
@@ -195,10 +195,11 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         self.assertFalse(scope_satisfied(wildcard, "auth:keys:create"))
         self.assertFalse(scope_satisfied(wildcard, "security:audit"))
 
-    def test_wildcard_request_resolves_to_the_selected_tenant(self):
+    def test_wildcard_request_is_forbidden_for_non_platform_principal(self):
         wildcard = self._record("*")
-        self.assertEqual(resolve_tenant(wildcard, "tenant_b"), "tenant_b")
-        self.assertEqual(resolve_tenant(wildcard, "tenant_c"), "tenant_c")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, "tenant_b")
+        self.assertEqual(caught.exception.status_code, 403)
 
     def test_platform_admin_must_select_a_concrete_tenant(self):
         platform = APIKeyRecord(
