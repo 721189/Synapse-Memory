@@ -118,8 +118,8 @@ def m17_subject_attribution_delete_guard_postgres(cur: Any) -> None:
             v_refs := pg_catalog.string_to_array(v_refs_text, E'\\n');
             IF v_refs IS NULL OR pg_catalog.cardinality(v_refs) = 0
                OR EXISTS (
-                    SELECT 1 FROM pg_catalog.unnest(v_refs) AS item
-                    WHERE item IS NULL OR item !~ '^[A-Za-z0-9_-]{{1,32}}:[a-f0-9]{{64}}$'
+                    SELECT 1 FROM pg_catalog.unnest(v_refs) AS refs(ref)
+                    WHERE ref IS NULL OR ref !~ '^[A-Za-z0-9_-]{{1,32}}:[a-f0-9]{{64}}$'
                ) THEN
                 RAISE EXCEPTION USING
                     ERRCODE = '42501',
