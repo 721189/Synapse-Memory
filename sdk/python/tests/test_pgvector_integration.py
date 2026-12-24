@@ -1643,7 +1643,15 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     (key_version,),
                 )
                 self.assertEqual(cur.fetchall(), [(self.TENANT_A,)])
+                cur.execute(
+                    "INSERT INTO subject_ref_key_bindings "
+                    "(tenant_id, key_version, key_fingerprint) VALUES (%s, %s, %s)",
+                    (self.TENANT_A, key_version + "_allowed", fingerprint),
+                )
+                conn.commit()
 
+                # Re-establish transaction-local signed context after commit.
+                _set_signed_tenant_context(cur, self.TENANT_A)
                 with self.assertRaises(psycopg2.Error) as denied_insert:
                     cur.execute(
                         "INSERT INTO subject_ref_key_bindings "
