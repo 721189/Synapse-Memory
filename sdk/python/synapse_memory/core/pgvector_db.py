@@ -455,6 +455,32 @@ class PGVectorMemoryStore:
                         "signed tenant-context RLS policy."
                     )
 
+                # The runtime role must not start against a schema where raw SQL
+                # can remove subject-attributed memories or strip their attribution.
+                cur.execute(
+                    "SELECT t.tgenabled, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig "
+                    "FROM pg_trigger t "
+                    "JOIN pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+                    "AND t.tgname = 'trg_synapse_subject_memory_attribution_guard' "
+                    "AND NOT t.tgisinternal"
+                )
+                subject_guard = cur.fetchone()
+                guard_config = subject_guard[3] if subject_guard else None
+                if (
+                    not subject_guard
+                    or subject_guard[0] != "A"
+                    or not bool(subject_guard[1])
+                    or subject_guard[2] != self.admin_role
+                    or "search_path=pg_catalog" not in str(guard_config)
+                ):
+                    raise RuntimeError(
+                        "Security violation: public.memories requires the migration-owned, "
+                        "fixed-search-path, ALWAYS-enabled subject-attribution guard."
+                    )
+
                 # Agent traces and erasure receipt tables are required schema surfaces.
                 # A runtime-role deployment must prove each exists and enforces tenant RLS.
                 for trace_table, trace_policy in (
