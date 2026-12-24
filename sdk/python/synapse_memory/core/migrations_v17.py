@@ -127,7 +127,7 @@ def m17_subject_attribution_delete_guard_postgres(
                     MESSAGE = 'subject-attributed deletion requires a valid erasure capability';
             END IF;
 
-            SELECT pg_catalog.array_agg(ref ORDER BY ref)
+            SELECT pg_catalog.array_agg(ref ORDER BY ref COLLATE "C")
             INTO v_sorted_refs
             FROM (SELECT DISTINCT pg_catalog.unnest(v_refs) AS ref) AS refs;
             IF pg_catalog.cardinality(v_sorted_refs) <> pg_catalog.cardinality(v_refs)
