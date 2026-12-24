@@ -117,6 +117,74 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertNotIn(other_tenant.key_id, developer_ids)
         self.assertNotIn(other_project.key_id, developer_ids)
 
+    def test_workspace_admin_cannot_revoke_or_rotate_keys_outside_project_tenant_boundary(self):
+        targets = [
+            self.mint(
+                tenant="tenant_issue118_a",
+                project="proj_issue118_other",
+                role="developer",
+                scopes=["memories:read"],
+            ),
+            self.mint(
+                tenant="tenant_issue118_other",
+                project="proj_issue118",
+                role="developer",
+                scopes=["memories:read"],
+            ),
+        ]
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            project="proj_issue118",
+            role="workspace_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+
+        missing_revoke = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": "definitely-missing-key"},
+            headers=headers,
+        )
+        missing_rotate = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": "definitely-missing-key"},
+            headers=headers,
+        )
+        self.assertEqual(missing_revoke.status_code, 200, missing_revoke.text)
+        self.assertEqual(missing_revoke.json()["data"]["status"], "NOT_FOUND")
+        self.assertEqual(missing_rotate.status_code, 404, missing_rotate.text)
+
+        for target_token, target in targets:
+            with self.subTest(project=target.project_id, tenant=target.tenant_id):
+                revoke = self.client.post(
+                    "/api/auth/keys/revoke",
+                    json={"key_id": target.key_id},
+                    headers=headers,
+                )
+                rotate = self.client.post(
+                    "/api/auth/keys/rotate",
+                    json={"key_id": target.key_id},
+                    headers=headers,
+                )
+
+                self.assertEqual(revoke.status_code, missing_revoke.status_code, revoke.text)
+                self.assertEqual(
+                    revoke.json()["data"]["status"],
+                    missing_revoke.json()["data"]["status"],
+                )
+                self.assertEqual(rotate.status_code, missing_rotate.status_code, rotate.text)
+                self.assertEqual(rotate.json()["detail"], missing_rotate.json()["detail"])
+
+                valid, record, reason = security_manager.validate_api_key(
+                    token=target_token,
+                    required_scope="memories:read",
+                    requested_tenant_id=target.tenant_id,
+                    route="/test/out-of-boundary-key-still-active",
+                    action="GET",
+                )
+                self.assertTrue(valid, reason)
+                self.assertEqual(record.key_id, target.key_id)
+
     def test_organization_admin_can_list_only_its_organization(self):
         _, same_org = self.mint(tenant="tenant_issue118_b")
         _, other_org = self.mint(org="org_issue118_other", tenant="tenant_issue118_c")
