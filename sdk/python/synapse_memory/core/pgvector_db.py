@@ -973,7 +973,18 @@ class PGVectorMemoryStore:
                 # and failed statements never leak into the next checkout.
                 conn.rollback()
             except Exception:
-                pass
+                # A failed rollback means transaction/session state is unknown.
+                # Never put this connection back into circulation: explicitly
+                # discard it through the pool so a later tenant cannot inherit
+                # a stale or aborted session.
+                try:
+                    self._pool.putconn(conn, close=True)
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                return
             try:
                 self._pool.putconn(conn)
             except Exception:
