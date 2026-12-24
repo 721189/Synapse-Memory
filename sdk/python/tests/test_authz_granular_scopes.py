@@ -3,6 +3,8 @@ import uuid
 import unittest
 import os
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -661,6 +663,64 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertTrue(valid, reason)
         self.assertEqual(record.key_id, target.key_id)
+
+    def test_concurrent_rotation_allows_exactly_one_replacement(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+        original_revoke = security_manager.revoke_api_key
+        both_ready_to_revoke = threading.Barrier(2)
+
+        def synchronized_revoke(key_id, organization_id=None):
+            if key_id == target.key_id:
+                # Both requests must finish creating their replacement before
+                # either can win the old-key compare-and-set transition.
+                both_ready_to_revoke.wait(timeout=10)
+            return original_revoke(key_id, organization_id=organization_id)
+
+        with patch.object(
+            security_manager, "revoke_api_key", side_effect=synchronized_revoke
+        ):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = [
+                    executor.submit(
+                        self.client.post,
+                        "/api/auth/keys/rotate",
+                        json={"key_id": target.key_id},
+                        headers=headers,
+                    )
+                    for _ in range(2)
+                ]
+                responses = [future.result(timeout=20) for future in futures]
+
+        self.assertEqual(
+            sorted(response.status_code for response in responses),
+            [200, 409],
+            [response.status_code for response in responses],
+        )
+        listed = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        active_replacements = [
+            key for key in listed
+            if key.get("owner_id") == caller_token and key.get("key_id") != target.key_id
+            and bool(key.get("is_active", True))
+        ]
+        # The caller key is the owner of delegated keys; the target's owner is
+        # not assumed. Exactly one newly issued replacement may remain active.
+        self.assertEqual(len(active_replacements), 1)
+        target_after = next(
+            key for key in listed if key["key_id"] == target.key_id
+        )
+        self.assertFalse(bool(target_after.get("is_active", True)))
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
         _, target = self.mint(
