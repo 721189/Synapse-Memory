@@ -172,7 +172,9 @@ Response `data`: `{id, status: "RETRACTED"|"ALREADY_RETRACTED", retracted_at, re
 ### POST /api/memories/clear
 Scope: `memories:delete`. Optional body `{"tenant_id": ...}`.
 Response `data`: `{status: "CLEARED", tenant_id, deleted_count}` — the real
-affected-row count. Audited as `MEMORIES_CLEAR`.
+affected-row count. Audited as `MEMORIES_CLEAR`. Returns HTTP 409 without
+deleting anything if the selected scope contains subject-attributed rows;
+complete subject erasure for those subjects first.
 
 ## Retrieval
 
