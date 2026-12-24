@@ -2073,11 +2073,20 @@ def rotate_api_key(
     old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
     if not old:
         # 404 both for missing keys and keys outside the caller's boundary.
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "NOT_FOUND", "not_found"
+        )
         raise HTTPException(status_code=404, detail="Key not found.")
     allowed, reason = _authorize_api_key_target(principal, old)
     if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "DENIED", str(old.get("key_id") or "unknown")
+        )
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
     if not bool(old.get("is_active", True)):
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "ALREADY_REVOKED", payload.key_id
+        )
         raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
     rotation_ttl_days = 365.0
     original_expiry = old.get("expires_at")
@@ -2088,11 +2097,17 @@ def rotate_api_key(
                 raise ValueError("expiry must be finite")
             remaining_seconds = expiry_timestamp - time.time() - 1.0
         except (TypeError, ValueError, OverflowError):
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY", payload.key_id
+            )
             raise HTTPException(
                 status_code=409,
                 detail="The target key has an invalid expiry and cannot be rotated.",
             )
         if remaining_seconds <= 0:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "EXPIRED", payload.key_id
+            )
             raise HTTPException(
                 status_code=409,
                 detail="An expired API key cannot be rotated.",
@@ -2110,6 +2125,9 @@ def rotate_api_key(
             requested_tenant=old.get("tenant_id") or None,
         )
         if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
+            )
             raise HTTPException(status_code=403, detail=reason)
     token, record = security_manager.generate_api_key(
         name=old.get("name", "rotated"),
@@ -2137,6 +2155,9 @@ def rotate_api_key(
                 record.key_id,
                 exc_info=True,
             )
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "FAILED", payload.key_id
+        )
         raise HTTPException(
             status_code=503,
             detail="Key rotation could not complete; replacement credential was not returned.",
@@ -2153,10 +2174,20 @@ def rotate_api_key(
                 "Failed to clean up replacement API key after concurrent revocation: %s",
                 record.key_id,
             )
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "CONFLICT", payload.key_id
+        )
         raise HTTPException(
             status_code=409,
             detail="Target key was revoked concurrently; rotation was aborted.",
         )
+    _record_api_key_lifecycle_event(
+        principal,
+        request,
+        "API_KEY_ROTATE",
+        "SUCCESS",
+        f"{payload.key_id}->{record.key_id}",
+    )
     return envelope(
         {
             "status": "ROTATED",
