@@ -1944,6 +1944,57 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
 
+    def test_runtime_role_can_still_delete_unattributed_memory(self):
+        memory_id = "pg_unattributed_delete_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, None, None)
+        )
+
+        self.store.delete_memory(memory_id, tenant_id=self.tenant_id)
+
+        self.assertIsNone(
+            self.store.get_memory_by_id(memory_id, tenant_id=self.tenant_id)
+        )
+
+    def test_capability_for_one_subject_cannot_delete_another_subject(self):
+        memory_a = "pg_capability_subject_a_" + uuid.uuid4().hex
+        memory_b = "pg_capability_subject_b_" + uuid.uuid4().hex
+        subject_a = self.keyring.derive(self.tenant_id, "subject_a_" + uuid.uuid4().hex)
+        subject_b = self.keyring.derive(self.tenant_id, "subject_b_" + uuid.uuid4().hex)
+        tombstone_a = self.keyring.derive_tombstone_ref(self.tenant_id, "subject_a_" + uuid.uuid4().hex)
+        tombstone_b = self.keyring.derive_tombstone_ref(self.tenant_id, "subject_b_" + uuid.uuid4().hex)
+        # Use explicit subject IDs so each reference and tombstone pair is stable.
+        subject_id_a = "subject_a_" + uuid.uuid4().hex
+        subject_id_b = "subject_b_" + uuid.uuid4().hex
+        subject_a = self.keyring.derive(self.tenant_id, subject_id_a)
+        subject_b = self.keyring.derive(self.tenant_id, subject_id_b)
+        tombstone_a = self.keyring.derive_tombstone_ref(self.tenant_id, subject_id_a)
+        tombstone_b = self.keyring.derive_tombstone_ref(self.tenant_id, subject_id_b)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(self._memory(memory_a, self.tenant_id, subject_a, tombstone_a))
+        self.store.insert_memory(self._memory(memory_b, self.tenant_id, subject_b, tombstone_b))
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_erasure_delete_context(
+                    cur, self.tenant_id, (subject_a,)
+                )
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "DELETE FROM public.memories WHERE id = %s AND tenant_id = %s",
+                        (memory_b, self.tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 2)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.service.erase_subject(self.tenant_id, subject_id_a)
+            self.service.erase_subject(self.tenant_id, subject_id_b)
+
     def test_runtime_role_direct_delete_refuses_subject_attributed_memory(self):
         from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
