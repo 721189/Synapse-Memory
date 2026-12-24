@@ -404,6 +404,51 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertFalse(scope_satisfied(legacy, "security:audit:read"))
         self.assertFalse(tenant_selection_allowed(legacy, "tenant_issue118_b"))
 
+    def test_platform_admin_does_not_receive_unknown_key_management_scopes(self):
+        principal = APIKeyRecord(
+            key_id="platform-admin-unknown-scope",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        for known_scope in (
+            "auth:keys:list",
+            "auth:keys:create",
+            "auth:keys:revoke",
+            "auth:keys:rotate",
+        ):
+            self.assertTrue(scope_satisfied(principal, known_scope))
+        self.assertFalse(scope_satisfied(principal, "auth:keys:delete"))
+        self.assertFalse(scope_satisfied(principal, "auth:keys:admin"))
+
+    def test_legacy_audit_compatibility_is_root_binding_only(self):
+        non_root_system = APIKeyRecord(
+            key_id="non-root-system-legacy-audit",
+            key_hash="",
+            name="non-root system",
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["security:audit"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(scope_satisfied(non_root_system, "security:audit"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:read"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:export"))
+        self.assertFalse(scope_satisfied(non_root_system, "security:audit:prune"))
+
 
 if __name__ == "__main__":
     unittest.main()
