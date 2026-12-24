@@ -24,11 +24,11 @@ Do not introduce a second secret or assume `pgcrypto` lives in `public`. The mig
 
 ## Selected implementation shape
 
-Use a database trigger that verifies a domain-separated, transaction-bound HMAC capability before allowing DELETE of any row with non-NULL `subject_ref`. This preserves the existing supported store behavior while closing the raw-SQL bypass.
+Use a database trigger that validates subject-attribution pairs on INSERT, makes attribution immutable on UPDATE, and verifies a domain-separated, transaction-bound HMAC capability before DELETE of any attributed row. Treat either non-NULL `subject_ref` or `tombstone_ref` as attributed; malformed half-attributed rows must fail closed rather than become deletable ordinary rows.
 
 1. Add a forward-only schema migration (next schema version; never edit released migrations).
 2. Create a migration-owned, fixed-search-path `SECURITY DEFINER` trigger function. It reads the key only from `synapse_private.tenant_context_keys`, and calls the discovered/qualified `pgcrypto.hmac` function.
-3. For a DELETE where `OLD.subject_ref IS NOT NULL`, the trigger reads transaction-local capability fields:
+3. On INSERT, require `subject_ref` and `tombstone_ref` to be either both NULL or both present with their strict versioned formats. On UPDATE, reject any change to either attribution field. On DELETE, allow an ordinary row only when both fields are NULL; reject malformed partial attribution, and for a fully attributed row read transaction-local capability fields:
    - `app.subject_erasure_tenant`;
    - `app.subject_erasure_subject_refs` (canonical newline-delimited set);
    - `app.subject_erasure_signature`.
@@ -41,7 +41,7 @@ Use a database trigger that verifies a domain-separated, transaction-bound HMAC 
    - tenant ID;
    - the complete, sorted, duplicate-free subject-reference set.
 5. The trigger validates the signature, validates every reference's strict format, and requires both `OLD.tenant_id` to equal the signed tenant and `OLD.subject_ref` to be a member of the signed set. Invalid, absent, malformed, cross-tenant, stale, or forged capability fails closed with a generic database exception.
-6. Add a companion BEFORE UPDATE guard that makes `subject_ref` and `tombstone_ref` immutable. Otherwise a runtime caller could set `subject_ref = NULL` and then delete the row, bypassing a DELETE-only guard. The trigger must be enabled ALWAYS and owned by the migration role.
+6. Implement the guard as a BEFORE INSERT OR UPDATE OF `subject_ref`, `tombstone_ref` OR DELETE trigger. INSERT validation prevents raw SQL from creating half-attributed rows; UPDATE immutability prevents clearing or changing attribution before deletion. Enable the trigger ALWAYS and keep it owned by the migration role.
 7. The Python erasure service obtains backend PID and transaction ID inside its already-open transaction, constructs the exact canonical message, signs it using the existing configured key, and sets the three GUCs transaction-locally immediately before its existing subject-scoped DELETE. The trigger verifies the capability for each deleted row. No durable capability table or caller-writable receipt row is involved.
 8. Keep the existing RLS boundary and privilege model. Direct runtime DELETE may remain granted for unattributed rows, but it must not be sufficient to delete an attributed row. Runtime must not gain access to the private schema/key, trigger-management privileges, or the migration role.
 9. Update role provisioning and runtime startup verification to assert the trigger/function owner, SECURITY DEFINER, fixed search path, ALWAYS-enabled trigger, absence of PUBLIC execute where applicable, private-key unreadability, and expected effective privileges.
@@ -51,7 +51,7 @@ The capability is short-lived and transaction-bound, not a persistent erasure re
 
 ## Required regression and adversarial tests
 
-- Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
+- Raw INSERT as runtime role cannot create a half-attributed row (only one of `subject_ref` / `tombstone_ref` present) or malformed references.\n- Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
 - Raw SQL cannot bypass the guard by setting arbitrary/forged `app.*` GUC values.
 - Raw SQL cannot bypass the guard by updating `subject_ref` or `tombstone_ref` to NULL or another value before deleting.
 - A valid capability works only for the exact tenant, subject-reference set, database, authenticated login, backend PID, and transaction ID for which it was issued.
