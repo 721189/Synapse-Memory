@@ -148,6 +148,32 @@ class TestGranularAuthzScopes(unittest.TestCase):
         audit_response = self.client.get("/api/auth/audit", headers=headers)
         self.assertEqual(audit_response.status_code, 403, audit_response.text)
 
+    def test_platform_admin_with_audit_scope_still_cannot_access_global_audit(self):
+        token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=[
+                "security:audit:read",
+                "security:audit:export",
+                "security:audit:prune",
+            ],
+        )
+        headers = self.headers(token, "*")
+
+        read = self.client.get("/api/auth/audit", headers=headers)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        prune = self.client.post(
+            "/api/auth/audit/prune",
+            json={"older_than_days": 30},
+            headers=headers,
+        )
+
+        self.assertEqual(read.status_code, 403, read.text)
+        self.assertEqual(export.status_code, 403, export.text)
+        self.assertEqual(prune.status_code, 403, prune.text)
+
     def test_system_principal_needs_explicit_audit_scope(self):
         token, _ = self.mint(
             org="org_system",
