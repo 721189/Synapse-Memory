@@ -857,6 +857,25 @@ def _authorize_api_key_target(
     )
 
 
+def _record_api_key_lifecycle_event(
+    principal: APIKeyRecord,
+    request: Request,
+    action: str,
+    outcome: str,
+    resource: str,
+) -> bool:
+    """Queue a key-management audit event without recording credential material."""
+    return security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=principal.tenant_id or "default",
+        action=action,
+        resource=resource[:48],
+        status=outcome,
+        route=request.url.path,
+        client_ip=request.client.host if request.client else None,
+    )
+
+
 # --- Telemetry (no auth) ---
 
 @app.get("/liveness", tags=["Telemetry"])
@@ -1824,6 +1843,9 @@ def create_api_key(
         requested_scopes=payload.scopes,
     )
     if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_CREATE", "DENIED", "request"
+        )
         raise HTTPException(status_code=403, detail=reason)
 
     # Organization admins may create keys across projects/workspaces inside
@@ -1838,6 +1860,9 @@ def create_api_key(
             requested_tenant=target_workspace,
         )
         if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_CREATE", "DENIED", "request"
+            )
             raise HTTPException(status_code=403, detail=reason)
 
     token, record = security_manager.generate_api_key(
@@ -1851,6 +1876,9 @@ def create_api_key(
         owner_id=principal.key_id,
     )
 
+    _record_api_key_lifecycle_event(
+        principal, request, "API_KEY_CREATE", "SUCCESS", record.key_id
+    )
     return envelope(
         {
             "status": "CREATED",
@@ -1892,9 +1920,15 @@ def revoke_api_key(
     )
     if target is None:
         # Never leak whether a key exists outside the caller's boundary.
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "NOT_FOUND", "not_found"
+        )
         return envelope({"status": "NOT_FOUND", "key_id": payload.key_id}, request)
     allowed, reason = _authorize_api_key_target(principal, target)
     if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "DENIED", str(target.get("key_id") or "unknown")
+        )
         raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
     # Organization admins are bounded by _authorize_api_key_target to their
     # own organization and may manage keys across its projects/workspaces.
@@ -1908,9 +1942,19 @@ def revoke_api_key(
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
     if not bool(target.get("is_active", True)):
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id
+        )
         return envelope({"status": "ALREADY_REVOKED", "key_id": payload.key_id}, request)
     success = security_manager.revoke_api_key(
         payload.key_id, organization_id=target.get("organization_id")
+    )
+    _record_api_key_lifecycle_event(
+        principal,
+        request,
+        "API_KEY_REVOKE",
+        "REVOKED" if success else "ALREADY_REVOKED",
+        payload.key_id,
     )
     return envelope(
         {"status": "REVOKED" if success else "ALREADY_REVOKED", "key_id": payload.key_id},
