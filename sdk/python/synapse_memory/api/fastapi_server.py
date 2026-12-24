@@ -601,7 +601,9 @@ def envelope(data: Any, request: Optional[Request] = None) -> Dict[str, Any]:
     """
     rid = ""
     if request is not None:
-        rid = request.headers.get("X-Request-ID", "")
+        # Use the middleware-validated ID for both success and error envelopes.
+        # Never reflect the raw caller header from a successful endpoint.
+        rid = getattr(request.state, "request_id", None) or _safe_request_id(request)
     return {"success": True, "data": data, "request_id": rid}
 
 
