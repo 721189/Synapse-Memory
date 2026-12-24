@@ -229,40 +229,57 @@ Response: `{id, feedback_status: "PROCESSED", old_confidence,
 new_confidence, tenant_id}`.
 
 
-## Enterprise security — scope `admin` on all
+## Enterprise security — operation-specific scopes
 
 ### POST /api/auth/keys/create
-Issues an API key; the secret `api_key` is returned **once** at creation.
-`name` (1–128 chars, required). Optional: `organization_id` / `project_id`
-(id pattern, ≤128 chars, default `org_default` / `proj_default`),
-`tenant_id` (id pattern or `"*"`, default `"default"`),
-`scopes` (default `["memories:read","memories:write"]`, 1–16 items),
-`role` (`admin|developer|service|viewer`, default `developer`),
-`ttl_days` (1–3650, default 365).
+Required scope: `auth:keys:create`. Issues an API key; the secret `api_key`
+is returned **once** at creation. `name` (1–128 chars, required).
+Optional: `organization_id`, `project_id`, and `tenant_id` (omitted values
+inherit the caller's bindings); `scopes` (default
+`["memories:read","memories:write"]`, 1–16 items); `role` (canonical roles:
+`platform_admin`, `organization_admin`, `workspace_admin`, `developer`,
+`service`, `viewer`; default `developer`); `ttl_days` (1–3650, default
+365). The legacy `admin` role remains schema-compatible for a clear denial,
+but cannot be assigned. Wildcard tenant bindings (`tenant_id="*"`) may only
+be issued by platform administrators.
 Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
 expires_at}`.
 
 ### GET /api/auth/keys
-Key metadata only — never secrets. Organization-scoped unless `org_root`.
+Required scope: `auth:keys:list`. Key metadata only — never secrets.
+Workspace administrators see only keys in their project+tenant; organization
+administrators see keys within their organization; platform administrators
+may list deployment-wide keys.
 
 ### POST /api/auth/keys/revoke
-Body `{key_id}` (1–128 chars). Immediate effect.
-Response: `{status: "REVOKED"|"NOT_FOUND", key_id}`.
+Required scope: `auth:keys:revoke`. Body `{key_id}` (1–128 chars).
+Only visible targets whose role/scopes are within the caller's delegation
+ceiling may be revoked. Revocation is a one-time state transition.
+Response: `{status: "REVOKED"|"NOT_FOUND"|"ALREADY_REVOKED", key_id}`.
 
 ### POST /api/auth/keys/rotate
-Body `{key_id}`. Revokes the old key, issues a new one with the same metadata
-(zero-downtime rotation; non-idempotent — each call issues a fresh secret).
+Required scope: `auth:keys:rotate`. Body `{key_id}`. The target must be
+visible and within the caller's delegation ceiling. Rotation revokes the old
+key and issues a replacement with the same role, scopes and bindings while
+preserving its original expiry semantics. It is non-idempotent — each
+successful call issues a fresh secret.
 Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
 
 ### GET /api/auth/audit
-Tenant-scoped audit trail, `limit` capped at 200. Response: `{audit_logs}`.
+Required scope: `security:audit:read`. Tenant-scoped audit trail;
+`limit` capped at 200. Global audit reads require a system principal.
+Response: `{audit_logs}`.
 
 ### GET /api/auth/audit/export
-SIEM-ready export. Params: `since` (float timestamp), `limit` (capped 20000).
+Required scope: `security:audit:export`. SIEM-ready tenant-scoped export.
+Params: `since` (float timestamp), `limit` (capped 20000). Global audit
+exports require a system principal.
 Response: `{audit_logs, exported}`.
 
 ### POST /api/auth/audit/prune
-Body `{"older_than_days": 90}` (must be a number). Audited itself as
+Required scope: `security:audit:prune`. Tenant-scoped retention.
+Body `{"older_than_days": 90}` (must be finite and in range). Global audit
+retention requires a system principal. The operation is itself audited as
 `AUDIT_RETENTION_PRUNE`. Response: `{deleted, older_than_days}`.
 
 ## Security utilities
