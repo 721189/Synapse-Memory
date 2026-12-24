@@ -1029,6 +1029,77 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertTrue(valid, reason)
         self.assertEqual(record.key_id, target.key_id)
 
+    def test_concurrent_revoke_cannot_be_undone_by_inflight_auth_cache_fill(self):
+        token, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        security_manager._evict_cached_key(target.key_id)
+
+        cache_attempted = threading.Event()
+        release_cache = threading.Event()
+        original_cache_key = security_manager._cache_key
+
+        def pause_before_cache_insert(
+            token_hash, now, record, *, expected_epoch=None
+        ):
+            cache_attempted.set()
+            if not release_cache.wait(timeout=10):
+                raise TimeoutError("test did not release the cache insertion")
+            return original_cache_key(
+                token_hash, now, record, expected_epoch=expected_epoch
+            )
+
+        with patch.object(
+            security_manager, "_cache_key", side_effect=pause_before_cache_insert
+        ):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                in_flight = executor.submit(
+                    security_manager.validate_api_key,
+                    token,
+                    required_scope="memories:read",
+                    requested_tenant_id="tenant_issue118_a",
+                    route="/test/concurrent-revoke-cache-race",
+                    action="GET",
+                )
+                try:
+                    self.assertTrue(
+                        cache_attempted.wait(timeout=10),
+                        "authentication did not reach its cache insertion point",
+                    )
+                    self.assertTrue(
+                        security_manager.revoke_api_key(
+                            target.key_id,
+                            organization_id=target.organization_id,
+                        )
+                    )
+                finally:
+                    release_cache.set()
+                # This request completed its database authorization before the
+                # revocation committed. It may finish, but must not repopulate
+                # the cache with the now-revoked credential.
+                valid, returned, reason = in_flight.result(timeout=10)
+
+        self.assertTrue(valid, reason)
+        self.assertEqual(returned.key_id, target.key_id)
+        self.assertIsNone(
+            security_manager._get_cached_key(
+                security_manager.hash_secret(token), time.time()
+            )
+        )
+
+        # A subsequent request must consult the database and observe revocation.
+        valid_after_revoke, _, reason_after_revoke = security_manager.validate_api_key(
+            token,
+            required_scope="memories:read",
+            requested_tenant_id="tenant_issue118_a",
+            route="/test/after-concurrent-revoke",
+            action="GET",
+        )
+        self.assertFalse(valid_after_revoke)
+        self.assertIn("revoked", reason_after_revoke.lower())
+
     def test_concurrent_rotation_allows_exactly_one_replacement(self):
         _, target = self.mint(
             tenant="tenant_issue118_a",
