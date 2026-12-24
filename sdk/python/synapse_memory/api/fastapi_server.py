@@ -865,11 +865,14 @@ def _record_api_key_lifecycle_event(
     resource: str,
 ) -> bool:
     """Queue a key-management audit event without recording credential material."""
+    # auth_audit_logs.outcome is VARCHAR(64); account for the action/status
+    # prefix so legacy long key IDs cannot make audit insertion fail.
+    resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
     return security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=principal.tenant_id or "default",
         action=action,
-        resource=resource[:48],
+        resource=resource[:resource_limit],
         status=outcome,
         route=request.url.path,
         client_ip=request.client.host if request.client else None,
