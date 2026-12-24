@@ -169,7 +169,7 @@ class SubjectReferenceKeyring:
         version_bytes = self._encode_component(version, "key version", 32)
         key = self._keys[version]
         message = (
-            b"synapse-memory:subject-ref-key-binding:v1\\x00"
+            b"synapse-memory:subject-ref-key-binding:v1\x00"
             + struct.pack("!I", len(tenant)) + tenant
             + struct.pack("!I", len(version_bytes)) + version_bytes
             + struct.pack("!I", len(key)) + key
