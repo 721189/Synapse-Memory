@@ -12,6 +12,7 @@ from typing import List, Dict, Any, Optional, Tuple, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import uvicorn
 from fastapi import FastAPI, HTTPException, status, Header, Request, Depends, Path
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 # Adjust path to enable absolute imports when running as standalone script
@@ -369,11 +370,23 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def add_request_id_and_rate_limit(request: Request, call_next):  # type: ignore
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def _safe_request_id(request: Request) -> str:
+    """Accept only bounded opaque request IDs; never reflect arbitrary headers."""
     import uuid as _uuid
 
-    request_id = request.headers.get("X-Request-ID") or f"req_{_uuid.uuid4().hex[:12]}"
+    candidate = request.headers.get("X-Request-ID", "")
+    if _REQUEST_ID_PATTERN.fullmatch(candidate):
+        return candidate
+    return f"req_{_uuid.uuid4().hex[:12]}"
+
+
+@app.middleware("http")
+async def add_request_id_and_rate_limit(request: Request, call_next):  # type: ignore
+    request_id = _safe_request_id(request)
+    request.state.request_id = request_id
     start = time.time()
     # Rate-limit only mutating + heavy retrieval endpoints
     if request.url.path.startswith(("/ingest", "/api/memories", "/query", "/api/retrieval", "/api/agent-runs")):
@@ -403,13 +416,47 @@ async def add_request_id_and_rate_limit(request: Request, call_next):  # type: i
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):  # type: ignore
     """Shape HTTPException into the canonical error envelope with request_id."""
-    import uuid as _uuid
     from fastapi.responses import JSONResponse
 
-    request_id = request.headers.get("X-Request-ID") or f"req_{_uuid.uuid4().hex[:12]}"
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
     return JSONResponse(
         status_code=exc.status_code,
         content={"success": False, "error": exc.detail, "request_id": request_id},
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(
+    request: Request, exc: RequestValidationError
+):  # type: ignore
+    """Return validation locations/types without echoing rejected input values."""
+    from fastapi.responses import JSONResponse
+
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    safe_errors = []
+    for error in exc.errors():
+        safe_location = []
+        for part in error.get("loc", ())[:8]:
+            if isinstance(part, int) and not isinstance(part, bool):
+                safe_location.append(part)
+            elif isinstance(part, str) and _REQUEST_ID_PATTERN.fullmatch(part):
+                safe_location.append(part)
+            else:
+                safe_location.append("?")
+        error_type = error.get("type", "validation_error")
+        if not isinstance(error_type, str) or not _REQUEST_ID_PATTERN.fullmatch(error_type):
+            error_type = "validation_error"
+        safe_errors.append({"loc": safe_location, "type": error_type})
+
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "success": False,
+            "error": "Request validation failed.",
+            "details": safe_errors,
+            "request_id": request_id,
+        },
         headers={"X-Request-ID": request_id},
     )
 
