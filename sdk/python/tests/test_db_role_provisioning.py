@@ -182,21 +182,24 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
 
-    def test_future_tables_default_to_read_and_append_only(self):
+    def test_future_tables_are_default_denied_for_runtime_and_public(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
             has_memories_table=False, current_owner=None,
             auth_tables=(), trace_tables=(), append_only_tables=(),
         )
-        default_grants = [
-            sql for label, sql, _params in plan
+        default_acl_changes = [
+            sql for _label, sql, _params in plan
             if "ALTER DEFAULT PRIVILEGES" in sql
         ]
-        self.assertEqual(len(default_grants), 1)
-        self.assertIn("GRANT SELECT, INSERT ON TABLES", default_grants[0])
-        self.assertNotIn("UPDATE", default_grants[0])
-        self.assertNotIn("DELETE", default_grants[0])
+        self.assertEqual(len(default_acl_changes), 4)
+        self.assertTrue(all("REVOKE ALL ON TABLES" in sql for sql in default_acl_changes))
+        self.assertTrue(all("GRANT" not in sql for sql in default_acl_changes))
+        self.assertTrue(any("FROM \"" + RUNTIME + "\"" in sql for sql in default_acl_changes))
+        self.assertTrue(any("FROM PUBLIC" in sql for sql in default_acl_changes))
+        self.assertTrue(any("IN SCHEMA public" not in sql for sql in default_acl_changes))
+        self.assertTrue(any("IN SCHEMA public" in sql for sql in default_acl_changes))
 
     def test_receipt_tables_get_append_only_and_chain_head_grants(self):
         plan = self.mod.build_plan(
@@ -343,6 +346,14 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
         self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
 
+    def test_default_acl_verification_checks_runtime_and_public(self):
+        sql = self.mod.VERIFY_DEFAULT_TABLE_PRIVS_SQL
+        self.assertIn("pg_default_acl", sql)
+        self.assertIn("aclexplode", sql)
+        self.assertIn("acl.grantee = 0", sql)
+        self.assertIn("defaclnamespace = 0", sql)
+        self.assertIn("n.nspname = 'public'", sql)
+
     def test_passwords_never_appear_in_sql_text(self):
         for label, sql, params in self.plan:
             self.assertNotIn("runtime-pw", sql, label)
@@ -363,6 +374,7 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("has_table_privilege", self.mod.VERIFY_TABLE_PRIVS_SQL)
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
         self.assertIn("pg_has_role", self.mod.VERIFY_MEMBERSHIP_SQL)
+        self.assertIn("pg_default_acl", self.mod.VERIFY_DEFAULT_TABLE_PRIVS_SQL)
         self.assertIn("pg_proc", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
         self.assertIn(
             "advance_erasure_receipt_head",
