@@ -1952,7 +1952,10 @@ class SecurityManager:
         tenant-bound admins must not be able to destroy other tenants'
         audit evidence. None (system principals only) prunes globally.
         """
-        cutoff = time.time() - max(0.0, float(older_than_seconds))
+        retention_seconds = float(older_than_seconds)
+        if not math.isfinite(retention_seconds) or retention_seconds < 0:
+            raise ValueError("older_than_seconds must be finite and non-negative")
+        cutoff = time.time() - retention_seconds
         conn = self._get_connection()
         try:
             cur = conn.cursor()
