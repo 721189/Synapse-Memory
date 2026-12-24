@@ -458,7 +458,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     )
                 self.assertEqual(response.status_code, 403, response.text)
                 audit.assert_called_once()
-                self.assertIsNone(audit.call_args.args[1])
+                self.assertEqual(audit.call_args.args[1], "org_issue118")
                 self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
 
     def test_platform_admin_can_mint_wildcard_tenant_key(self):
