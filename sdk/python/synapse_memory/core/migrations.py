@@ -42,8 +42,8 @@ class Migration:
     version: int
     name: str
     # Callables receive a cursor + a `p` placeholder ('?' for sqlite, '%s' for pg)
-    sqlite: Optional[Callable[[Any], None]] = None
-    postgres: Optional[Callable[[Any], None]] = None
+    sqlite: Optional[Callable[..., None]] = None
+    postgres: Optional[Callable[..., None]] = None
 
 
 def _column_exists(cur: Any, table: str, column: str) -> bool:
