@@ -322,6 +322,89 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertTrue(valid, reason)
         self.assertEqual(record.key_id, target.key_id)
 
+    def test_rotation_cannot_resurrect_a_revoked_key(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        self.assertTrue(
+            security_manager.revoke_api_key(
+                target.key_id, organization_id=target.organization_id
+            )
+        )
+        before_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        after_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        self.assertEqual(after_ids, before_ids)
+
+    def test_rotation_aborts_if_another_actor_revokes_target_first(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        before_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        original_revoke = security_manager.revoke_api_key
+
+        def revoke_as_concurrent_winner(key_id, organization_id=None):
+            if key_id == target.key_id:
+                self.assertTrue(
+                    original_revoke(key_id, organization_id=organization_id)
+                )
+                return False
+            return original_revoke(key_id, organization_id=organization_id)
+
+        with patch.object(
+            security_manager,
+            "revoke_api_key",
+            side_effect=revoke_as_concurrent_winner,
+        ):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
+
+        self.assertEqual(response.status_code, 409, response.text)
+        after = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        new_rows = [row for row in after if row["key_id"] not in before_ids]
+        self.assertEqual(len(new_rows), 1)
+        self.assertFalse(new_rows[0]["is_active"])
+
     def test_tenant_audit_scope_cannot_read_another_tenant(self):
         token, _ = self.mint(
             tenant="tenant_issue118_a",
