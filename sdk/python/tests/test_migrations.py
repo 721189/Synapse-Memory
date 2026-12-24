@@ -113,7 +113,18 @@ class TestMigrations(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS public.subject_ref_key_bindings", generated_sql)
         self.assertIn("ALTER TABLE public.subject_ref_key_bindings FORCE ROW LEVEL SECURITY", generated_sql)
         self.assertIn("public.synapse_tenant_context_valid(tenant_id)", generated_sql)
-        self.assertIn("key_fingerprint ~ '^kf1:[0-9a-f]{64}        cursor = _RecordingMigrationCursor()
+        self.assertIn("key_fingerprint ~ '^kf1:[0-9a-f]{64}$'", generated_sql)
+
+        wrong_role = _RecordingMigrationCursor()
+        wrong_role.rows = [("synapse_app", "synapse_admin")]
+        with self.assertRaisesRegex(RuntimeError, "require the direct migration role"):
+            m16_subject_ref_key_bindings_postgres(
+                wrong_role,
+                expected_admin_role="synapse_admin",
+            )
+
+    def test_v15_preserves_wildcard_and_finite_key_issuance_guards(self):
+        cursor = _RecordingMigrationCursor()
         function_metadata = (
             True,
             "synapse_admin",
