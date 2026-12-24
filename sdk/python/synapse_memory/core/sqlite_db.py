@@ -7,6 +7,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
+from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
     KeyManagementProvider,
@@ -577,21 +578,55 @@ class SQLiteMemoryStore:
             }
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
+        """Hard-delete an ordinary memory, refusing subject-attributed records."""
         with self._get_connection() as conn:
+            # Serialize the attribution check with concurrent writes. A generic
+            # delete must never race a subject-attributed insert into the gap
+            # between checking the row and deleting it.
+            conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
             if tenant_id is not None:
                 cursor.execute(
+                    "SELECT subject_ref FROM memories WHERE id = ? AND tenant_id = ?",
+                    (memory_id, tenant_id),
+                )
+            else:
+                cursor.execute(
+                    "SELECT subject_ref FROM memories WHERE id = ?",
+                    (memory_id,),
+                )
+            row = cursor.fetchone()
+            if row is not None and row[0] is not None:
+                raise SubjectErasureRequiredError(
+                    "Subject-attributed memories require the verified subject-erasure workflow."
+                )
+            if tenant_id is not None:
+                cursor.execute(
                     "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
-                    (memory_id, tenant_id)
+                    (memory_id, tenant_id),
                 )
             else:
                 cursor.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             conn.commit()
 
     def clear_memories(self, tenant_id: Optional[str] = None) -> int:
-        """Clears memories for a given tenant or the entire store and returns count of deleted rows."""
+        """Clear ordinary memories, refusing to bypass subject-erasure controls."""
         with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
+            if tenant_id is not None:
+                cursor.execute(
+                    "SELECT 1 FROM memories WHERE tenant_id = ? AND subject_ref IS NOT NULL LIMIT 1",
+                    (tenant_id,),
+                )
+            else:
+                cursor.execute(
+                    "SELECT 1 FROM memories WHERE subject_ref IS NOT NULL LIMIT 1"
+                )
+            if cursor.fetchone() is not None:
+                raise SubjectErasureRequiredError(
+                    "Subject-attributed memories require the verified subject-erasure workflow."
+                )
             if tenant_id is not None:
                 cursor.execute("DELETE FROM memories WHERE tenant_id = ?", (tenant_id,))
             else:
