@@ -2047,10 +2047,15 @@ def prune_audit_trail(
             days = float(payload["older_than_days"])
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="older_than_days must be a finite number.")
-    if not math.isfinite(days) or days < 0:
+    retention_seconds = days * 86400.0
+    if (
+        not math.isfinite(days)
+        or days < 0
+        or not math.isfinite(retention_seconds)
+    ):
         raise HTTPException(
             status_code=400,
-            detail="older_than_days must be finite and non-negative.",
+            detail="older_than_days must be finite, non-negative, and within range.",
         )
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
@@ -2062,7 +2067,7 @@ def prune_audit_trail(
         )
     scoped_tenant = None if system_scope else principal.tenant_id
     deleted = security_manager.prune_audit_logs(
-        older_than_seconds=max(0.0, days) * 86400,
+        older_than_seconds=retention_seconds,
         tenant_id=scoped_tenant,
         system_scope=system_scope,
     )
