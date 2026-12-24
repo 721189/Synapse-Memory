@@ -1959,10 +1959,6 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
     def test_capability_for_one_subject_cannot_delete_another_subject(self):
         memory_a = "pg_capability_subject_a_" + uuid.uuid4().hex
         memory_b = "pg_capability_subject_b_" + uuid.uuid4().hex
-        subject_a = self.keyring.derive(self.tenant_id, "subject_a_" + uuid.uuid4().hex)
-        subject_b = self.keyring.derive(self.tenant_id, "subject_b_" + uuid.uuid4().hex)
-        tombstone_a = self.keyring.derive_tombstone_ref(self.tenant_id, "subject_a_" + uuid.uuid4().hex)
-        tombstone_b = self.keyring.derive_tombstone_ref(self.tenant_id, "subject_b_" + uuid.uuid4().hex)
         # Use explicit subject IDs so each reference and tombstone pair is stable.
         subject_id_a = "subject_a_" + uuid.uuid4().hex
         subject_id_b = "subject_b_" + uuid.uuid4().hex
