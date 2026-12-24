@@ -387,7 +387,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             scopes=["auth:keys:create"],
         )
         with patch.object(
-            security_manager, "log_audit_action", return_value=True
+            security_manager, "_log_audit", return_value="audit_test"
         ) as audit:
             response = self.client.post(
                 "/api/auth/keys/create",
@@ -403,10 +403,8 @@ class TestGranularAuthzScopes(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 403, response.text)
         audit.assert_called_once()
-        self.assertEqual(
-            audit.call_args.kwargs["tenant_id"],
-            "tenant_issue118_b",
-        )
+        self.assertEqual(audit.call_args.args[1], "tenant_issue118_b")
+        self.assertEqual(audit.call_args.args[4], "DENIED_TENANT_MISMATCH")
 
     def test_wildcard_org_admin_without_tenant_cannot_write_global_audit_partition(self):
         caller_token, _ = self.mint(
