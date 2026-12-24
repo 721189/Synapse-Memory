@@ -80,7 +80,8 @@ TRACE_TABLES = ("agent_runs", "agent_run_events")
 # insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
 MUTABLE_STATE_TABLES = ()
 APPEND_ONLY_TABLES = (
-    "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"
+    "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones",
+    "subject_ref_key_bindings",
 )
 
 VERIFY_ROLE_ATTRS_SQL = (
