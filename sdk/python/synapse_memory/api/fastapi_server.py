@@ -2039,7 +2039,10 @@ def rotate_api_key(
     original_expiry = old.get("expires_at")
     if original_expiry is not None:
         try:
-            remaining_seconds = float(original_expiry) - time.time() - 1.0
+            expiry_timestamp = float(original_expiry)
+            if not math.isfinite(expiry_timestamp):
+                raise ValueError("expiry must be finite")
+            remaining_seconds = expiry_timestamp - time.time() - 1.0
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=409,
