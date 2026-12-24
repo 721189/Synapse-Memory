@@ -1944,6 +1944,79 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
 
+    def test_runtime_role_cannot_insert_complete_attribution_with_forged_gucs(self):
+        source_id = "pg_attribution_forgery_source_" + uuid.uuid4().hex
+        rejected_id = "pg_attribution_forgery_rejected_" + uuid.uuid4().hex
+        subject_id = "attribution_forgery_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, subject_id)
+        self.store.insert_memory(self._memory(source_id, self.tenant_id, None, None))
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT set_config('app.subject_attribution_tenant', %s, true), "
+                    "set_config('app.subject_attribution_subject_ref', %s, true), "
+                    "set_config('app.subject_attribution_tombstone_ref', %s, true), "
+                    "set_config('app.subject_attribution_signature', %s, true)",
+                    (self.tenant_id, subject_ref, tombstone_ref, "0" * 64),
+                )
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "INSERT INTO public.memories "
+                        "(id, tenant_id, subject_ref, tombstone_ref, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, access_count, "
+                        "token_cost, embedding, feedback_multiplier) "
+                        "SELECT %s, tenant_id, %s, %s, content, content_plain, category, "
+                        "confidence, created_at, last_accessed_at, access_count, token_cost, "
+                        "embedding, feedback_multiplier FROM public.memories WHERE id = %s",
+                        (rejected_id, subject_ref, tombstone_ref, source_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.store.delete_memory(source_id, tenant_id=self.tenant_id)
+
+    def test_database_trigger_blocks_attributed_reingestion_after_tombstone(self):
+        source_id = "pg_tombstone_reingestion_source_" + uuid.uuid4().hex
+        rejected_id = "pg_tombstone_reingestion_rejected_" + uuid.uuid4().hex
+        subject_id = "tombstone_reingestion_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(self._memory(source_id, self.tenant_id, None, None))
+        self.service.erase_subject(self.tenant_id, subject_id)
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_attribution_insert_context(
+                    cur, self.tenant_id, subject_ref, tombstone_ref
+                )
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "INSERT INTO public.memories "
+                        "(id, tenant_id, subject_ref, tombstone_ref, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, access_count, "
+                        "token_cost, embedding, feedback_multiplier) "
+                        "SELECT %s, tenant_id, %s, %s, content, content_plain, category, "
+                        "confidence, created_at, last_accessed_at, access_count, token_cost, "
+                        "embedding, feedback_multiplier FROM public.memories WHERE id = %s",
+                        (rejected_id, subject_ref, tombstone_ref, source_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.store.delete_memory(source_id, tenant_id=self.tenant_id)
+
     def test_runtime_role_cannot_insert_half_attributed_memory_with_raw_sql(self):
         source_id = "pg_partial_attribution_source_" + uuid.uuid4().hex
         rejected_id = "pg_partial_attribution_rejected_" + uuid.uuid4().hex
