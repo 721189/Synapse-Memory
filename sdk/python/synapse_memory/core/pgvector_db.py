@@ -972,8 +972,23 @@ class PGVectorMemoryStore:
                 # Roll back any open transaction so SET LOCAL tenant context
                 # and failed statements never leak into the next checkout.
                 conn.rollback()
-            except Exception:
-                pass
+            except Exception as exc:
+                # A connection whose transaction state cannot be reset must
+                # never re-enter the pool: it may retain an aborted transaction
+                # or transaction-local security context. Ask psycopg2 to discard
+                # it explicitly, falling back to close() if pool disposal fails.
+                logger.warning(
+                    "Discarding PostgreSQL connection after rollback failure (%s)",
+                    type(exc).__name__,
+                )
+                try:
+                    self._pool.putconn(conn, close=True)
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                return
             try:
                 self._pool.putconn(conn)
             except Exception:
