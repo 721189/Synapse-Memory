@@ -675,6 +675,50 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertTrue(call.kwargs["force_flush"])
             self.assertNotIn("metadata", call.kwargs)
 
+    def test_audit_read_and_export_events_are_persisted_before_response(self):
+        tenant = f"tenant_audit_durability_{uuid.uuid4().hex}"
+        token, principal = self.mint(
+            tenant=tenant,
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        # The endpoints and audit writer use the configured database; do not
+        # mock either side of the durability boundary in this regression.
+        headers = self.headers(token, tenant)
+        read = self.client.get("/api/auth/audit", headers=headers)
+        self.assertEqual(read.status_code, 200, read.text)
+        export = self.client.get("/api/auth/audit/export", headers=headers)
+        self.assertEqual(export.status_code, 200, export.text)
+
+        persisted = security_manager.get_audit_logs(
+            limit=100,
+            tenant_id=tenant,
+            system_scope=False,
+        )
+        events = {
+            row["action"]: row
+            for row in persisted
+            if row.get("key_id") == principal.key_id
+            and row.get("action") in {"AUDIT_READ", "AUDIT_EXPORT"}
+        }
+        self.assertEqual(set(events), {"AUDIT_READ", "AUDIT_EXPORT"})
+        self.assertEqual(events["AUDIT_READ"]["route"], "/api/auth/audit")
+        self.assertEqual(
+            events["AUDIT_EXPORT"]["route"], "/api/auth/audit/export"
+        )
+        self.assertEqual(events["AUDIT_READ"]["tenant_id"], tenant)
+        self.assertEqual(events["AUDIT_EXPORT"]["tenant_id"], tenant)
+        self.assertTrue(
+            all(row.get("outcome") == "AUDIT_READ:SUCCESS:auth_audit_logs"
+                for row in [events["AUDIT_READ"]])
+        )
+        self.assertEqual(
+            events["AUDIT_EXPORT"]["outcome"],
+            "AUDIT_EXPORT:SUCCESS:auth_audit_logs",
+        )
+        self.assertIsNone(events["AUDIT_READ"].get("metadata_json"))
+        self.assertIsNone(events["AUDIT_EXPORT"].get("metadata_json"))
+
     def test_audit_reads_and_exports_fail_closed_when_access_event_cannot_commit(self):
         token, _ = self.mint(
             tenant="tenant_issue118_a",
