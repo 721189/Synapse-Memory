@@ -1074,6 +1074,8 @@ def run_migrations(
     fail_closed: bool = False,
     close_on_exit: bool = True,
     owns_connection: bool = True,
+    admin_role: Optional[str] = None,
+    runtime_role: Optional[str] = None,
 ) -> int:
     """Apply all pending forward migrations. Returns count applied. Idempotent.
 
@@ -1114,7 +1116,14 @@ def run_migrations(
             if fn is None:
                 continue
             try:
-                fn(cur)
+                if is_postgres and migration.version == 15:
+                    fn(
+                        cur,
+                        expected_admin_role=admin_role,
+                        runtime_role=runtime_role,
+                    )
+                else:
+                    fn(cur)
                 cur.execute(
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
                     if is_postgres
