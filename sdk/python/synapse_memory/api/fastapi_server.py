@@ -837,7 +837,15 @@ def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
     # capability remains confined to its own tenant.
     if effective_role(principal) not in {"organization_admin", "platform_admin"}:
         tenant_id = (principal.tenant_id or "").strip()
-        return [key for key in keys if (key.get("tenant_id") or "").strip() == tenant_id]
+        project_id = (principal.project_id or "").strip()
+        # A workspace binding is the full project + tenant pair. Filtering only
+        # by tenant_id can disclose key metadata when tenant identifiers are
+        # reused across projects in the same organization.
+        return [
+            key for key in keys
+            if (key.get("tenant_id") or "").strip() == tenant_id
+            and (key.get("project_id") or "").strip() == project_id
+        ]
     return keys
 
 
