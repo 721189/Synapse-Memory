@@ -175,9 +175,15 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def embed(self, text: str) -> List[float]:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-embedding-001:embedContent?key={self.api_key}"
+            "gemini-embedding-001:embedContent"
         )
-        headers = {"Content-Type": "application/json"}
+        # API keys in query strings can leak through proxy/access logs, URL
+        # telemetry, exception text, and diagnostic tooling. Google supports
+        # the dedicated header form; keep credential material out of the URL.
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
         payload = {
             "content": {"parts": [{"text": text}]},
             # Prefer EmbedContentConfig over the deprecated top-level field.
