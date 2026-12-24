@@ -795,9 +795,11 @@ class FeedbackRequest(SynapseAPIModel):
 
 class CreateKeyRequest(SynapseAPIModel):
     name: str = Field(..., min_length=1, max_length=128)
-    organization_id: str = Field("org_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    project_id: str = Field("proj_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    tenant_id: str = Field("default", min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
+    # Omitted bindings inherit the caller's own boundary in the endpoint.
+    # Hard-coded global defaults silently misroute non-default organizations.
+    organization_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    project_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    tenant_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
     scopes: List[str] = Field(["memories:read", "memories:write"], min_length=1, max_length=16)
     # Accepts the canonical roles plus the legacy "admin" string. The legacy
     # string stays schema-valid so can_create_api_key() can reject it with a
@@ -1861,6 +1863,7 @@ def create_api_key(
     # binding so a caller cannot mint a key for an org/workspace they do not own.
     target_org = (payload.organization_id or caller_org).strip() or caller_org
     target_workspace = payload.tenant_id or caller_tenant
+    target_project = payload.project_id or principal.project_id or "proj_default"
     requested_role = payload.role or "developer"
 
     allowed, reason = can_create_api_key(
@@ -1887,7 +1890,7 @@ def create_api_key(
         ok, reason = security_manager.check_hierarchy(
             principal,
             requested_org=target_org,
-            requested_project=payload.project_id,
+            requested_project=target_project,
             requested_tenant=target_workspace,
         )
         if not ok:
@@ -1899,7 +1902,7 @@ def create_api_key(
     token, record = security_manager.generate_api_key(
         name=payload.name,
         organization_id=target_org,
-        project_id=payload.project_id,
+        project_id=target_project,
         tenant_id=target_workspace,
         scopes=payload.scopes,
         role=requested_role,
