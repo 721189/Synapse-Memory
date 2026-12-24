@@ -367,8 +367,8 @@ def can_create_api_key(
     # A wildcard tenant binding is deployment-wide, not merely
     # organization-wide: tenant IDs are not joined back to organizations by
     # the memory store. Only platform administrators may issue that binding.
-    # Existing explicitly provisioned wildcard keys retain their documented
-    # request-time selection behavior.
+    # Legacy wildcard-bound non-platform keys are denied at request time too;
+    # operators must rotate or revoke them rather than preserving global reach.
     if target_workspace == "*" and caller_role != "platform_admin":
         return False, "Wildcard tenant bindings require platform_admin."
 
