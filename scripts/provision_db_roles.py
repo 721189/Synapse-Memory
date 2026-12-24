@@ -132,6 +132,26 @@ VERIFY_DEFAULT_TABLE_PRIVS_SQL = (
     "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
     "ORDER BY 3, 1, 2"
 )
+VERIFY_DEFAULT_FUNCTION_PRIVS_SQL = (
+    "WITH defaults AS ("
+    "SELECT COALESCE((SELECT d.defaclacl FROM pg_default_acl d "
+    "WHERE d.defaclrole = owner.oid AND d.defaclobjtype = 'f' "
+    "AND d.defaclnamespace = 0), acldefault('f', owner.oid)) AS acl, "
+    "NULL::text AS schema_name FROM pg_roles owner WHERE owner.rolname = %s "
+    "UNION ALL "
+    "SELECT d.defaclacl, n.nspname::text FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'f' AND n.nspname = 'public'"
+    ") "
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(defaults.schema_name, '<all schemas>') "
+    "FROM defaults CROSS JOIN LATERAL aclexplode(defaults.acl) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s) "
+    "ORDER BY 3, 1, 2"
+)
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname "
     "FROM pg_proc p "
@@ -323,6 +343,18 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
         ("future tables: revoke public-schema default privileges from PUBLIC",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
          "REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future functions: revoke global default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke public-schema default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke global default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
+        ("future functions: revoke public-schema default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
     ))
     return stmts
 
@@ -787,6 +819,15 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         for grantee, privilege, schema_name in cur.fetchall():
             failures.append(
                 "future table default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
+        cur.execute(
+            VERIFY_DEFAULT_FUNCTION_PRIVS_SQL,
+            (admin_role, admin_role, runtime_role),
+        )
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future function default ACL grants " + str(privilege) + " to "
                 + str(grantee) + " in " + str(schema_name)
             )
 
