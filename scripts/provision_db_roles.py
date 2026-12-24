@@ -748,6 +748,11 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 failures.append(
                     "subject-attribution DELETE guard is missing; apply schema migration v17 before verification"
                 )
+            elif has_table:
+                advisories.append(
+                    "subject-attribution DELETE guard is not installed yet; apply schema migration v17 "
+                    "before starting runtime traffic"
+                )
         else:
             update_columns = set(subject_guard[5] or ())
             if (
