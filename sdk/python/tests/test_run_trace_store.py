@@ -100,6 +100,7 @@ class TestRunTraceStore(unittest.TestCase):
         corrupt_payloads = (
             "{",
             "[]",
+            ' { "retrieval_id": "retrieval-01", "memory_evidence": [] } ',
             '{"retrieval_id":"retrieval-01","memory_evidence":[],"prompt":"PRIVATE_TRACE_FIELD"}',
             '{"retrieval_id":"retrieval-01","memory_evidence":[{"memory_id":"memory-01","rank":1,"content":"PRIVATE_TRACE_FIELD"}]}',
             '{"retrieval_id":"retrieval-01","retrieval_id":"attacker","memory_evidence":[]}',
