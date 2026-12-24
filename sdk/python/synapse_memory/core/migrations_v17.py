@@ -116,7 +116,7 @@ def m17_subject_attribution_delete_guard_postgres(
                     MESSAGE = 'subject-attributed deletion requires a valid erasure capability';
             END IF;
 
-            v_refs := pg_catalog.string_to_array(v_refs_text, E'\\n');
+            v_refs := pg_catalog.string_to_array(v_refs_text, pg_catalog.chr(10));
             IF v_refs IS NULL OR pg_catalog.cardinality(v_refs) = 0
                OR EXISTS (
                     SELECT 1 FROM pg_catalog.unnest(v_refs) AS refs(ref)
@@ -131,7 +131,7 @@ def m17_subject_attribution_delete_guard_postgres(
             INTO v_sorted_refs
             FROM (SELECT DISTINCT pg_catalog.unnest(v_refs) AS ref) AS refs;
             IF pg_catalog.cardinality(v_sorted_refs) <> pg_catalog.cardinality(v_refs)
-               OR pg_catalog.array_to_string(v_sorted_refs, E'\\n') <> v_refs_text THEN
+               OR pg_catalog.array_to_string(v_sorted_refs, pg_catalog.chr(10)) <> v_refs_text THEN
                 RAISE EXCEPTION USING
                     ERRCODE = '42501',
                     MESSAGE = 'subject-attributed deletion requires a canonical erasure capability';
