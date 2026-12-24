@@ -1930,6 +1930,20 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         }
 
 
+    def test_subject_erasure_service_completes_through_database_capability(self):
+        memory_id = "pg_authorized_erasure_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+
     def test_runtime_role_direct_delete_refuses_subject_attributed_memory(self):
         from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
