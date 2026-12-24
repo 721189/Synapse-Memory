@@ -459,7 +459,7 @@ class PGVectorMemoryStore:
                 # can remove subject-attributed memories or strip their attribution.
                 cur.execute(
                     "SELECT t.tgenabled, t.tgtype, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                    "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr) AS attrs(attnum) "
+                    "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
                     "JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
                     "ORDER BY a.attname), "
                     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
