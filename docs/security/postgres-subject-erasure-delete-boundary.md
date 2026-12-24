@@ -32,7 +32,7 @@ Use a database trigger that validates subject-attribution pairs on INSERT, makes
    - `app.subject_erasure_tenant`;
    - `app.subject_erasure_subject_refs` (canonical newline-delimited set);
    - `app.subject_erasure_signature`.
-4. The signed message must use an unambiguous canonical encoding and bind:
+4. The signed message must encode each UTF-8 field as `<byte-length>:<field>` with no ambiguous separators. The subject-reference set itself is sorted bytewise and newline-delimited; references cannot contain newlines. Bind:
    - a dedicated versioned purpose string (not the tenant-RLS message);
    - `current_database()`;
    - `session_user`;
