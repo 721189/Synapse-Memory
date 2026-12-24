@@ -426,6 +426,28 @@ async def http_exception_handler(request: Request, exc: HTTPException):  # type:
     )
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):  # type: ignore
+    """Return a generic 500 envelope without reflecting internal exception data."""
+    from fastapi.responses import JSONResponse
+
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    logger.error(
+        "Unhandled API exception request_id=%s error_type=%s",
+        request_id,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "success": False,
+            "error": "Internal server error.",
+            "request_id": request_id,
+        },
+        headers={"X-Request-ID": request_id},
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def request_validation_exception_handler(
     request: Request, exc: RequestValidationError
