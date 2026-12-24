@@ -72,16 +72,20 @@ Envelope: successes `{success: true, data, request_id}`; failures
    The bootstrap connection installs extensions and creates roles, schema DDL
    runs as the non-superuser migration role, and only `synapse_app` serves API
    traffic. The forward-only schema migration v17 installs the subject-attribution
-   DELETE/UPDATE trigger. It verifies a transaction-bound HMAC using the existing
-   private `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex
-   characters) identical across the application and migration environment. After
-   migration, rerun `python scripts/provision_db_roles.py --verify-only` and
-   restart the runtime. Startup fails closed if the migration-owned,
-   fixed-search-path, ALWAYS-enabled trigger is absent or misconfigured.
-   Raw SQL DELETE of a subject-attributed row without the verified capability
-   must fail with SQLSTATE `42501`; setting arbitrary `app.subject_erasure_*`
-   GUC values is not authorization. Set `SYNAPSE_APPLY_DB_SCHEMA=false` for
-   runtime traffic.
+   INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
+   for attributed inserts and erasure deletes using the existing private
+   `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex characters)
+   identical across the application and migration environment. The trigger also
+   acquires the tenant-inventory and tombstone advisory locks in the same order
+   as the application and erasure service, then checks the append-only tombstone
+   ledger before accepting an attributed insert. After migration, rerun
+   `python scripts/provision_db_roles.py --verify-only` and restart the runtime.
+   Startup fails closed if the migration-owned, fixed-search-path,
+   ALWAYS-enabled trigger or its exact function identity is absent/misconfigured.
+   Raw SQL attributed INSERT/DELETE without the matching transaction-bound
+   capability must fail with SQLSTATE `42501`; arbitrary GUC values are not
+   authorization. Runtime `TRUNCATE` remains revoked. Set
+   `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
 4. **Env parity.** Production must set: `NODE_ENV=production`,
    `SYNAPSE_STORAGE_BACKEND=pgvector`, `SYNAPSE_ALLOW_DB_FALLBACK=false`,
    `ENABLE_DEMO_ROUTES=false`, `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (64 hex
