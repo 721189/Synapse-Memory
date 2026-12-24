@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -1072,8 +1073,16 @@ class SecurityManager:
         full_token = f"syn_live_{key_id}_{secret_part}"
         key_hash = self.hash_secret(full_token)
 
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, (int, float)):
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+            ttl_value = float(ttl_days)
+            if not math.isfinite(ttl_value) or ttl_value < 0:
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+        else:
+            ttl_value = 0.0
         now = time.time()
-        expires_at = (now + (ttl_days * 86400)) if ttl_days else None
+        expires_at = (now + (ttl_value * 86400)) if ttl_value > 0 else None
         # NEVER auto-promote 'admin': the role/scopes above are authoritative and
         # come from the authenticated caller, so submitting role='admin' yields an
         # admin-scoped key only if that caller is actually allowed to delegate it.
