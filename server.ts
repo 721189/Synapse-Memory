@@ -8,6 +8,10 @@ import { spawn } from "child_process";
 
 const app = express();
 const PORT = 3000;
+
+function errorTypeLabel(error: unknown): string {
+  return error instanceof Error ? error.name : "UnknownError";
+}
 const proxy = httpProxy.createProxyServer();
 
 app.use(express.json());
@@ -99,9 +103,11 @@ app.use(async (req, res, next) => {
         }
         return res.status(503).json({ success: false, error: "Cognitive engine unavailable." });
       } catch (err: any) {
-        return res.status(err?.message?.includes("authentication") ? 401 : 502).json({
+        const status = err?.status === 401 ? 401 : 502;
+        return res.status(status).json({
           success: false,
-          error: err?.message || "Engine forwarding failed.",
+          error: status === 401 ? "authentication_failed" : "engine_forwarding_failed",
+          detail: status === 401 ? "Authentication required." : "Engine forwarding failed.",
         });
       }
     }
@@ -218,7 +224,7 @@ async function getEmbedding(ai: any, text: string): Promise<number[] | null> {
       return embeddings[0].values;
     }
   } catch (err) {
-    console.warn("Failed to generate embedding from Gemini API:", err);
+    console.warn("Failed to generate embedding from Gemini API (error_type):", errorTypeLabel(err));
   }
   return null;
 }
@@ -708,7 +714,7 @@ async function generateContentWithRetry(ai: any, params: any, retries = 3, delay
       errorStr.includes("busy");
     
     if (retries > 0 && isTransient) {
-      console.warn(`Gemini API returned transient error. Retrying in ${delayMs}ms... (Retries left: ${retries})`, error?.message || error);
+      console.warn(`Gemini API returned transient error. Retrying in ${delayMs}ms... (Retries left: ${retries}) error_type=${errorTypeLabel(error)}`);
       await new Promise(resolve => setTimeout(resolve, delayMs));
       return generateContentWithRetry(ai, params, retries - 1, delayMs * 2);
     }
@@ -796,7 +802,7 @@ User Query: ${prompt}`;
     });
     responseText = chatResult.text || "No response generated.";
   } catch (err: any) {
-    console.error("Gemini API call failed:", err);
+    console.error("Gemini API call failed (error_type):", errorTypeLabel(err));
     responseText = `[Synapse Memory Substrate Response] Query processed against cognitive graph. Context retrieved: ${retrievedMemories.length} nodes.`;
   }
 
@@ -890,7 +896,7 @@ app.post("/api/retrieval/hybrid-search", async (req, res) => {
     const ai = getGenAI();
     queryVector = await getEmbedding(ai, query);
   } catch (err) {
-    console.warn("Could not generate embeddings in hybrid search route:", err);
+    console.warn("Could not generate embeddings in hybrid search route (error_type):", errorTypeLabel(err));
   }
 
   const results = activeMemories.map((node, index) => {
@@ -1092,7 +1098,7 @@ app.post("/api/retrieval/knapsack-pack", async (req, res) => {
       const ai = getGenAI();
       queryVector = await getEmbedding(ai, query);
     } catch (err) {
-      console.warn("Could not generate embeddings in knapsack route:", err);
+      console.warn("Could not generate embeddings in knapsack route (error_type):", errorTypeLabel(err));
     }
   }
 
@@ -1575,7 +1581,7 @@ function startPythonBackend() {
   });
 
   pyProcess.on("error", (err) => {
-    console.warn("Failed to start Python backend with python3, trying python...", err);
+    console.warn("Failed to start Python backend with python3; trying python (error_type):", errorTypeLabel(err));
     const fallbackProcess = spawn("python", [
       "-m", "uvicorn",
       "synapse_memory.api.fastapi_server:app",
@@ -1587,7 +1593,7 @@ function startPythonBackend() {
     });
 
     fallbackProcess.on("error", (err2) => {
-      console.error("Failed to start Python backend with python as well:", err2);
+      console.error("Failed to start Python backend with python (error_type):", errorTypeLabel(err2));
     });
 
     process.on("exit", () => {
