@@ -102,7 +102,7 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("REVOKE CREATE ON SCHEMA public", joined)
         self.assertIn("GRANT USAGE ON SCHEMA public", joined)
 
-    def test_auth_audit_logs_cannot_be_rewritten_but_can_be_retention_pruned(self):
+    def test_auth_tables_use_function_only_key_access_and_append_only_audit(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
@@ -111,20 +111,52 @@ class TestProvisioningContract(unittest.TestCase):
         )
         statements = [sql for _label, sql, _params in plan]
         self.assertIn(
+            'REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
             'GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO "synapse_app"',
             statements,
         )
         self.assertIn(
-            'GRANT SELECT, INSERT, DELETE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            'GRANT SELECT, INSERT ON TABLE public.auth_audit_logs TO "synapse_app"',
             statements,
         )
         self.assertIn(
-            'REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
             statements,
         )
-        self.assertNotIn(
-            'GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_audit_logs TO "synapse_app"',
+        self.assertIn(
+            'REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.api_keys FROM "synapse_app"',
             statements,
+        )
+
+    def test_auth_table_privilege_evaluator_requires_no_direct_key_access(self):
+        auth_privs = {
+            "api_keys": {
+                "SELECT": False, "INSERT": False, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            },
+            "auth_audit_logs": {
+                "SELECT": True, "INSERT": True, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            },
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, auth_table_privs=auth_privs,
+        )
+        self.assertEqual(failures, [])
+
+        auth_privs["api_keys"]["SELECT"] = True
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, auth_table_privs=auth_privs,
+        )
+        self.assertIn(
+            "must NOT hold SELECT on public.api_keys", " | ".join(failures)
         )
 
     def test_trace_tables_get_explicit_dml_grants_when_present(self):
@@ -150,21 +182,52 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
 
-    def test_future_tables_default_to_read_and_append_only(self):
+    def test_future_tables_are_default_denied_for_runtime_and_public(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
             has_memories_table=False, current_owner=None,
             auth_tables=(), trace_tables=(), append_only_tables=(),
         )
-        default_grants = [
-            sql for label, sql, _params in plan
+        default_acl_changes = [
+            sql for _label, sql, _params in plan
             if "ALTER DEFAULT PRIVILEGES" in sql
         ]
-        self.assertEqual(len(default_grants), 1)
-        self.assertIn("GRANT SELECT, INSERT ON TABLES", default_grants[0])
-        self.assertNotIn("UPDATE", default_grants[0])
-        self.assertNotIn("DELETE", default_grants[0])
+        self.assertEqual(len(default_acl_changes), 8)
+        table_acl_changes = [sql for sql in default_acl_changes if "ON TABLES" in sql]
+        function_acl_changes = [sql for sql in default_acl_changes if "ON FUNCTIONS" in sql]
+        self.assertEqual(len(table_acl_changes), 4)
+        self.assertEqual(len(function_acl_changes), 4)
+        self.assertTrue(all("REVOKE ALL ON TABLES" in sql for sql in table_acl_changes))
+        self.assertTrue(all("REVOKE EXECUTE ON FUNCTIONS" in sql for sql in function_acl_changes))
+        self.assertTrue(all("GRANT" not in sql for sql in default_acl_changes))
+        self.assertTrue(any("FROM \"" + RUNTIME + "\"" in sql for sql in default_acl_changes))
+        self.assertTrue(any("FROM PUBLIC" in sql for sql in default_acl_changes))
+        self.assertTrue(any("IN SCHEMA public" not in sql for sql in default_acl_changes))
+        self.assertTrue(any("IN SCHEMA public" in sql for sql in default_acl_changes))
+
+    def test_schema_migrations_is_explicitly_read_only_for_runtime(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=False, current_owner=None,
+            auth_tables=(), trace_tables=(), append_only_tables=(),
+            read_only_tables=("schema_migrations",),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'REVOKE ALL PRIVILEGES ON TABLE public.schema_migrations FROM "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT ON TABLE public.schema_migrations TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER '
+            'ON TABLE public.schema_migrations FROM "synapse_app"',
+            statements,
+        )
 
     def test_receipt_tables_get_append_only_and_chain_head_grants(self):
         plan = self.mod.build_plan(
@@ -311,6 +374,20 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
         self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
 
+    def test_default_acl_verification_checks_runtime_and_public(self):
+        sql = self.mod.VERIFY_DEFAULT_TABLE_PRIVS_SQL
+        self.assertIn("pg_default_acl", sql)
+        self.assertIn("aclexplode", sql)
+        self.assertIn("acl.grantee = 0", sql)
+        self.assertIn("defaclnamespace = 0", sql)
+        self.assertIn("n.nspname = 'public'", sql)
+
+        function_sql = self.mod.VERIFY_DEFAULT_FUNCTION_PRIVS_SQL
+        self.assertIn("pg_default_acl", function_sql)
+        self.assertIn("acldefault('f', owner.oid)", function_sql)
+        self.assertIn("d.defaclobjtype = 'f'", function_sql)
+        self.assertIn("acl.grantee = 0", function_sql)
+
     def test_passwords_never_appear_in_sql_text(self):
         for label, sql, params in self.plan:
             self.assertNotIn("runtime-pw", sql, label)
@@ -331,6 +408,8 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("has_table_privilege", self.mod.VERIFY_TABLE_PRIVS_SQL)
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
         self.assertIn("pg_has_role", self.mod.VERIFY_MEMBERSHIP_SQL)
+        self.assertIn("pg_default_acl", self.mod.VERIFY_DEFAULT_TABLE_PRIVS_SQL)
+        self.assertIn("pg_default_acl", self.mod.VERIFY_DEFAULT_FUNCTION_PRIVS_SQL)
         self.assertIn("pg_proc", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
         self.assertIn(
             "advance_erasure_receipt_head",
@@ -408,6 +487,24 @@ class TestVerificationLogic(unittest.TestCase):
         joined = " | ".join(failures)
         self.assertIn("missing required INSERT on public.agent_runs", joined)
         self.assertIn("must NOT hold TRUNCATE on public.agent_run_events", joined)
+
+    def test_evaluate_privileges_rejects_writes_to_read_only_schema_ledger(self):
+        read_only_privs = {
+            "schema_migrations": {
+                "SELECT": True, "INSERT": True, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            }
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN,
+            read_only_table_privs=read_only_privs,
+        )
+        self.assertIn(
+            "must NOT hold INSERT on public.schema_migrations",
+            " | ".join(failures),
+        )
 
     def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
         receipt_privs = {

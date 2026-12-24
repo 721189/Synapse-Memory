@@ -73,8 +73,15 @@ To help us triage and resolve the issue quickly, please include:
      ```
      The script installs pgvector/pg_trgm/pgcrypto using the bootstrap connection, creates
      the roles, applies schema through SYNAPSE_MIGRATION_DATABASE_URL, creates
-     the auth schema/root key, then reapplies runtime DML grants. It rejects a
-     configuration where bootstrap and migration roles are the same.
+     the auth schema/root key, then reapplies explicit runtime grants. Future
+     tables are default-denied: runtime and PUBLIC receive no inherited table
+     privileges merely because the migration role creates a new relation. If
+     migrations are run externally instead of with `--apply-migrations`, rerun
+     the provisioner after migrations so it can grant and verify only the
+     enumerated memories, trace, auth, and append-only tables. The provisioner
+     checks global and public-schema default ACLs for runtime/PUBLIC table grants
+     and function EXECUTE grants.
+     It rejects a configuration where bootstrap and migration roles are the same.
    
    - The runtime role must authenticate directly as the configured runtime login:
      startup requires both PostgreSQL `session_user` and `current_user` to equal
@@ -83,7 +90,9 @@ To help us triage and resolve the issue quickly, please include:
      non-ownership of tenant tables, no schema `CREATE`, no forbidden table
      privileges, and **no direct or indirect role memberships** (which could
      enable `SET ROLE` even with `NOINHERIT`). The provisioner and engine both
-     verify the least-privilege contract.
+     verify the least-privilege contract. The runtime role receives explicit
+     `SELECT` only on `schema_migrations` so startup can read the applied schema
+     version; it cannot insert, update, delete, or truncate the migration ledger.
    - Production API processes using PostgreSQL (`pgvector` or `auto` with a
      configured database URL) default to and require
      `SYNAPSE_APPLY_DB_SCHEMA=false`: schema DDL/migrations run separately under
@@ -103,6 +112,18 @@ To help us triage and resolve the issue quickly, please include:
      - **Required secret:** Set `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` to exactly 64 hexadecimal characters (32 random bytes), generated for example with `openssl rand -hex 32`. The same value must be injected into every engine replica and the schema-migration process. Never commit it. The database stores a protected copy; startup fails if the configured value does not match. Do not rotate it without a coordinated maintenance migration and simultaneous application rollout.
      - **Migration-role database privilege:** The bootstrap provisioner grants `CREATE` on the current database to the configured migration/admin role so it can own the private `synapse_private` schema. The runtime role does not receive database-level `CREATE`; provisioning verifies that boundary.
      - **Required extension:** Install PostgreSQL `pgcrypto` as part of bootstrap provisioning alongside `vector` and `pg_trgm`.
+
+    - **API-key and auth-audit isolation (schema migration v14):**
+      - The runtime role receives no table-level or column-level privileges on `public.api_keys`. It cannot enumerate, insert, update, revoke, or delete key rows through raw SQL.
+      - Authentication uses a narrowly scoped `SECURITY DEFINER` exact-SHA-256-hash lookup. The function returns matching key metadata but never returns the stored hash; API tokens are generated from 256 bits of randomness.
+      - Key creation, last-used updates, revocation, and listing run through migration-role-owned functions with fixed `search_path = pg_catalog`. Listing is bound to a signed organization scope; global listing requires an explicit signed wildcard scope from an authorized platform administrator.
+      - `public.auth_audit_logs` uses signed tenant RLS. The runtime role receives only `SELECT` and `INSERT`; direct `UPDATE` and `DELETE` are revoked. Retention deletion runs through a narrow function that rechecks signed tenant scope for each row.
+      - Unauthenticated invalid/missing-token events use a bounded function that requires a signed wildcard context and accepts only those two outcomes. It cannot accept a caller-selected tenant, key ID, or metadata; such rows have a NULL tenant.
+      - Platform-wide API-key administration and infrastructure/system audit access are distinct: the `org_root/proj_root` platform-admin binding can administer keys globally, but it does not thereby receive global audit access. Global audit reads/retention remain restricted to system principals.
+      - Startup verifies migration-role ownership, RLS enablement with the expected owner-bypass mode, exactly one expected policy per table, fixed-search-path SECURITY DEFINER function ownership/grants, no PUBLIC function execution, and no table/column privileges (including TRUNCATE, REFERENCES, or TRIGGER) that widen runtime access.
+      - PostgreSQL schema creation and root-key bootstrap are admin-only: a non-validation startup must connect directly as the configured migration role. The runtime role must use validate_schema_only mode after migration.
+      - The v14 migration verifies that `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` matches the key already held in `synapse_private.tenant_context_keys`; changing that value requires coordinated rotation.
+      - This database-role/RLS boundary is PostgreSQL-specific. SQLite retains application-level authorization and relies on strict OS file permissions, encrypted backups, and protection of the database file; SQLite does not provide equivalent per-role SQL isolation.
      - **Structural controls:** The runtime role must still have `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, no table ownership, and no privileged role memberships. The engine and provisioning script verify these properties.
    - Isolation is regression-tested with the **actual runtime role** (not an admin/DBA), over raw
      SQL and through the engine store: cross-tenant reads/writes, missing/forged/replayed

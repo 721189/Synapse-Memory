@@ -7,7 +7,7 @@ that guarantee only holds for real traffic when the connecting role is:
   * NOT a superuser            (superusers bypass row-level security)
   * NOT granted BYPASSRLS      (such roles bypass row-level security)
   * NOT the table owner        (owners bypass RLS unless FORCE RLS is set)
-  * DML-only                   (no DDL, no TRUNCATE, no ownership)
+  * explicit table grants     (no DDL, no TRUNCATE, no ownership; schema ledger SELECT only)
 
 This script creates and repairs the two roles the production threat model
 requires, then VERIFIES the result and exits non-zero if the invariant is broken.
@@ -15,9 +15,14 @@ requires, then VERIFIES the result and exits non-zero if the invariant is broken
   <admin role>    default ``synapse_admin``  owns the schema; runs DDL/migrations.
   <runtime role>  default ``synapse_app``    what the engine connects as. DML only.
 
-Deployment topology: run this once, then run the schema migration step as the
-admin role, then start the engine with ``SYNAPSE_APPLY_DB_SCHEMA=false`` and a
-``DATABASE_URL`` built from the runtime role. The engine refuses to start if
+Deployment topology: prefer ``--apply-migrations``, which provisions
+roles, applies schema with the distinct migration DSN, and reapplies explicit
+runtime grants after migration. If migrations are run externally, provision
+roles first, run migrations as the admin role, then rerun this script to grant
+and verify access to the enumerated tables before starting the engine with
+``SYNAPSE_APPLY_DB_SCHEMA=false`` and the runtime-role ``DATABASE_URL``.
+Future tables and functions are default-denied; they do not inherit runtime
+access or PUBLIC EXECUTE merely because the migration role created them. The engine refuses to start if
 ``memories`` is missing instead of silently degrading to in-memory storage.
 
 Idempotent: safe to re-run; existing roles are ALTERed back to the required
@@ -57,20 +62,18 @@ RUNTIME_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE")
 # Privileges the runtime role must NOT hold (they escape tenant row policies).
 FORBIDDEN_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
-# Auth tables owned by the migration role. API-key state is readable,
-# insertable and updateable; audit rows are readable/appendable and can be
-# deleted only through the explicitly authorized retention operation.
+# Auth tables are migration-owned. The runtime role never receives
+# direct API-key table access; narrowly scoped SECURITY DEFINER functions expose
+# exact-hash lookup and signed organization-bound lifecycle operations. Audit
+# reads/appends are tenant-RLS protected; retention runs through a function.
 AUTH_TABLE_PRIVILEGES = {
-    # API-key rows need UPDATE for last_used_at and INSERT for key creation.
     "api_keys": {
-        "required": ("SELECT", "INSERT", "UPDATE"),
-        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+        "required": (),
+        "forbidden": ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
-    # Audit rows need DELETE only for the explicit, admin-scoped retention API;
-    # ordinary runtime code must never be able to rewrite historical events.
     "auth_audit_logs": {
-        "required": ("SELECT", "INSERT", "DELETE"),
-        "forbidden": ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+        "required": ("SELECT", "INSERT"),
+        "forbidden": ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
 }
 RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
@@ -78,6 +81,13 @@ FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES"
 
 AUTH_TABLES = ("api_keys", "auth_audit_logs")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
+# The runtime process reads the schema version at startup but must never mutate
+# the migration ledger.
+READ_ONLY_TABLES = ("schema_migrations",)
+READ_ONLY_TABLE_PRIVILEGES = ("SELECT",)
+FORBIDDEN_READ_ONLY_TABLE_PRIVILEGES = (
+    "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"
+)
 # Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
 # insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
 MUTABLE_STATE_TABLES = ()
@@ -111,6 +121,43 @@ VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
     "JOIN pg_roles member ON member.oid = membership.member "
     "JOIN pg_roles granted ON granted.oid = membership.roleid "
     "WHERE member.rolname = %s ORDER BY granted.rolname"
+)
+# Default ACLs are security-sensitive too: table-level REVOKE does not affect
+# privileges inherited by future objects. Check both global and public-schema
+# defaults for direct runtime grants and PUBLIC grants.
+VERIFY_DEFAULT_TABLE_PRIVS_SQL = (
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(n.nspname, '<all schemas>') "
+    "FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, acldefault('r', d.defaclrole))) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'r' "
+    "AND (d.defaclnamespace = 0 OR n.nspname = 'public') "
+    "AND (acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
+    "ORDER BY 3, 1, 2"
+)
+VERIFY_DEFAULT_FUNCTION_PRIVS_SQL = (
+    "WITH defaults AS ("
+    "SELECT COALESCE((SELECT d.defaclacl FROM pg_default_acl d "
+    "WHERE d.defaclrole = owner.oid AND d.defaclobjtype = 'f' "
+    "AND d.defaclnamespace = 0), acldefault('f', owner.oid)) AS acl, "
+    "NULL::text AS schema_name FROM pg_roles owner WHERE owner.rolname = %s "
+    "UNION ALL "
+    "SELECT d.defaclacl, n.nspname::text FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'f' AND n.nspname = 'public'"
+    ") "
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(defaults.schema_name, '<all schemas>') "
+    "FROM defaults CROSS JOIN LATERAL aclexplode(defaults.acl) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s) "
+    "ORDER BY 3, 1, 2"
 )
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname "
@@ -181,12 +228,14 @@ def membership_revocation_statements(runtime_role, memberships):
 
 def privilege_statements(runtime_role, admin_role, has_memories_table,
                          auth_tables=None, trace_tables=(), append_only_tables=(),
-                         database_name=None):
+                         read_only_tables=(), database_name=None):
     """Least-privilege grants for the runtime role.
 
-    Runtime gets schema USAGE, DML on ``memories``, and nothing else: no schema
-    CREATE, no table ownership, no membership in the admin role, and no
-    destructive statement privileges.
+    Runtime gets only explicit per-table grants: DML on ``memories``, SELECT
+    on the schema migration ledger, tenant-scoped audit/trace access, and
+    read/append on enumerated receipt tables. Future tables/functions remain
+    default-denied. No schema CREATE, ownership, admin membership, or
+    destructive statement privileges are granted.
 
     ``auth_tables`` limits the per-table auth grants to relations that already
     exist: GRANT/REVOKE on a missing relation is an error, and the
@@ -236,26 +285,44 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
             ("runtime: revoke TRUNCATE",
              "REVOKE TRUNCATE ON TABLE public.memories FROM " + rt, ()),
         ]
-    # Auth tables: per-table policies below grant only the operations used
-    # by key management, audit insertion, and explicit audit-retention pruning.
-    # Only tables
-    # that exist are touched (see ``auth_tables`` in the docstring).
+    # Schema metadata is read-only for runtime startup checks. Never grant
+    # runtime write access to the migration ledger.
+    for table in read_only_tables:
+        stmts += [
+            (f"runtime: strip existing privileges on read-only {table}",
+             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
+            (f"runtime: grant SELECT only on {table}",
+             f"GRANT SELECT ON TABLE public.{table} TO " + rt, ()),
+            (f"runtime: revoke write/structural privileges on {table}",
+             "REVOKE " + ", ".join(FORBIDDEN_READ_ONLY_TABLE_PRIVILEGES)
+             + f" ON TABLE public.{table} FROM " + rt, ()),
+        ]
+    # Auth tables: direct API-key access is removed; audit reads/appends are
+    # tenant-RLS protected. Retention and key lifecycle mutations use the
+    # migration-owned SECURITY DEFINER functions. Only existing tables are
+    # touched (see ``auth_tables`` in the docstring).
     for table in auth_tables:
         table_policy = AUTH_TABLE_PRIVILEGES.get(table)
         if table_policy is None:
             raise ValueError("no explicit runtime privilege policy for auth/state table " + table)
         required = table_policy["required"]
         forbidden = table_policy["forbidden"]
-        stmts += [
-            (f"runtime: strip every existing privilege on {table}",
-             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant scoped privileges on {table}",
-             "GRANT " + ", ".join(required)
-             + f" ON TABLE public.{table} TO " + rt, ()),
-            (f"runtime: revoke forbidden privileges on {table}",
-             "REVOKE " + ", ".join(forbidden)
-             + f" ON TABLE public.{table} FROM " + rt, ()),
-        ]
+        stmts.append((
+            f"runtime: strip every existing privilege on {table}",
+            f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, (),
+        ))
+        if required:
+            stmts.append((
+                f"runtime: grant scoped privileges on {table}",
+                "GRANT " + ", ".join(required)
+                + f" ON TABLE public.{table} TO " + rt, (),
+            ))
+        if forbidden:
+            stmts.append((
+                f"runtime: revoke forbidden privileges on {table}",
+                "REVOKE " + ", ".join(forbidden)
+                + f" ON TABLE public.{table} FROM " + rt, (),
+            ))
     # Trace tables are created by schema migration v6, after first provisioning.
     # Grant existing tables explicitly when this script is re-run post-migration;
     # default privileges alone do not change permissions on tables already created.
@@ -281,12 +348,35 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_APPEND_ONLY_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
-    stmts.append(
-        ("future tables created by the migration role: read/append only by default",
+    # Default-deny future tables. Runtime grants are added explicitly for
+    # the enumerated memories, trace, auth and append-only tables above. Apply
+    # this globally and in public so stale default ACLs cannot widen access.
+    stmts.extend((
+        ("future tables: revoke global default privileges from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke public-schema default privileges from runtime",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES) + " ON TABLES TO " + rt,
-         ())
-    )
+         "REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke global default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future tables: revoke public-schema default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future functions: revoke global default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke public-schema default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke global default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
+        ("future functions: revoke public-schema default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
+    ))
     return stmts
 
 
@@ -359,7 +449,7 @@ def evaluate_role_row(role, row):
 def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                         runtime_in_admin, owner, admin_role,
                         auth_table_privs=None, trace_table_privs=None,
-                        append_only_table_privs=None):
+                        append_only_table_privs=None, read_only_table_privs=None):
     """Return ``(failures, advisories)`` for the runtime role's privileges.
 
     ``table_privs`` is the 7-tuple from VERIFY_TABLE_PRIVS_SQL, or None when the
@@ -430,13 +520,24 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
+    if read_only_table_privs is not None:
+        for table, perms in read_only_table_privs.items():
+            for priv in READ_ONLY_TABLE_PRIVILEGES:
+                if not perms.get(priv):
+                    failures.append(runtime_role + ": missing required " + priv
+                                    + " on public." + table)
+            for priv in FORBIDDEN_READ_ONLY_TABLE_PRIVILEGES:
+                if perms.get(priv):
+                    failures.append(runtime_role + ": must NOT hold " + priv
+                                    + " on public." + table)
     return failures, advisories
 
 
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
                auth_tables=None, trace_tables=(), append_only_tables=(),
-               table_owners=None, function_owners=None, database_name=None):
+               read_only_tables=(), table_owners=None, function_owners=None,
+               database_name=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -447,6 +548,7 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
     plan += privilege_statements(runtime_role, admin_role, has_memories_table,
                                  auth_tables=auth_tables, trace_tables=trace_tables,
                                  append_only_tables=append_only_tables,
+                                 read_only_tables=read_only_tables,
                                  database_name=database_name)
     plan += ownership_statements(
         runtime_role, admin_role, current_owner, table_owners=table_owners,
@@ -573,11 +675,18 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 cur,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
                 (table,)))
+        existing_read_only_tables = tuple(
+            table for table in READ_ONLY_TABLES
+            if _fetchone(
+                cur,
+                "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                (table,)))
 
         security_tables = (
             set(existing_auth_tables)
             | set(existing_trace_tables)
             | set(existing_append_only_tables)
+            | set(existing_read_only_tables)
         )
         security_table_owners = {}
         for table in sorted(security_tables):
@@ -609,6 +718,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
                           append_only_tables=existing_append_only_tables,
+                          read_only_tables=existing_read_only_tables,
                           table_owners=security_table_owners,
                           function_owners=receipt_function_owners,
                           database_name=database_name)
@@ -743,6 +853,25 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         if skip_verify:
             return failures, advisories
 
+        # Verify global and public-schema default ACLs as well as current
+        # object grants. A new table must not become readable/insertable merely
+        # because it was created by the migration role.
+        cur.execute(VERIFY_DEFAULT_TABLE_PRIVS_SQL, (admin_role, runtime_role))
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future table default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
+        cur.execute(
+            VERIFY_DEFAULT_FUNCTION_PRIVS_SQL,
+            (admin_role, admin_role, runtime_role),
+        )
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future function default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
+
         for role in (runtime_role, admin_role):
             failures += evaluate_role_row(
                 role, _fetchone(cur, VERIFY_ROLE_ATTRS_SQL, (role,)))
@@ -790,6 +919,80 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "public." + table + " owner is " + str(auth_owner)
                         + ", expected migration role " + admin_role
                     )
+
+                # A table-level REVOKE does not prove that historical
+                # column-level grants were removed. Inspect effective rights,
+                # including privileges inherited from PUBLIC.
+                if table == "api_keys":
+                    column_privileges = (
+                        "SELECT", "INSERT", "UPDATE", "REFERENCES"
+                    )
+                else:
+                    column_privileges = ("UPDATE", "REFERENCES")
+                privilege_select = ", ".join(
+                    "has_column_privilege(%s, %s, a.attname, '" + privilege + "')"
+                    for privilege in column_privileges
+                )
+                cur.execute(
+                    "SELECT a.attname, " + privilege_select +
+                    " FROM pg_attribute a "
+                    "WHERE a.attrelid = %s::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped",
+                    tuple(
+                        value
+                        for _ in column_privileges
+                        for value in (runtime_role, f"public.{table}")
+                    ) + (f"public.{table}",),
+                )
+                for column_row in cur.fetchall():
+                    if any(bool(value) for value in column_row[1:]):
+                        failures.append(
+                            "runtime role has forbidden column-level privilege(s) on "
+                            + "public." + table + "." + str(column_row[0])
+                        )
+
+            # v14 function boundary: all auth SECURITY DEFINER entry points
+            # must be migration-owned, fixed-search-path, and runtime-executable.
+            if set(AUTH_TABLES).issubset(set(existing_auth_tables)):
+                auth_functions = (
+                    "public.synapse_auth_context_valid(text)",
+                    "public.synapse_auth_has_any_keys()",
+                    "public.synapse_auth_lookup_key(text)",
+                    "public.synapse_auth_list_keys(text)",
+                    "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+                    "public.synapse_auth_touch_key(text,double precision)",
+                    "public.synapse_auth_revoke_key(text)",
+                    "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
+                    "public.synapse_auth_prune_audit_logs(text,double precision)",
+                )
+                for signature in auth_functions:
+                    function_row = _fetchone(
+                        cur,
+                        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                        "has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                        "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+                        "acldefault('f', p.proowner))) acl "
+                        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                        "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+                        (runtime_role, signature),
+                    )
+                    function_config = function_row[2] if function_row else None
+                    if (
+                        not function_row or not bool(function_row[0])
+                        or function_row[1] != admin_role
+                        or "search_path=pg_catalog" not in str(function_config)
+                        or not bool(function_row[3])
+                        or bool(function_row[4])
+                    ):
+                        failures.append(
+                            signature + " must be SECURITY DEFINER, owned by migration role "
+                            + admin_role
+                            + ", fixed-search-path, executable by runtime role, and not executable by PUBLIC"
+                        )
+            elif verify_only:
+                failures.append(
+                    "auth tables are missing; apply schema migration v14 before runtime-role verification"
+                )
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
@@ -810,6 +1013,28 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 if trace_owner != admin_role:
                     failures.append(
                         "public." + table + " owner is " + str(trace_owner)
+                        + ", expected migration role " + admin_role
+                    )
+            read_only_table_privs = {}
+            for table in existing_read_only_tables:
+                read_privs = {}
+                for priv in READ_ONLY_TABLE_PRIVILEGES + FORBIDDEN_READ_ONLY_TABLE_PRIVILEGES:
+                    row = _fetchone(
+                        cur,
+                        "SELECT has_table_privilege(%s, %s, %s)",
+                        (runtime_role, f"public.{table}", priv),
+                    )
+                    read_privs[priv] = bool(row[0]) if row else False
+                read_only_table_privs[table] = read_privs
+                owner_row = _fetchone(
+                    cur,
+                    "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                    (table,),
+                )
+                read_owner = owner_row[0] if owner_row else None
+                if read_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(read_owner)
                         + ", expected migration role " + admin_role
                     )
             append_only_table_privs = {}
@@ -838,7 +1063,8 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 runtime_role, privs, can_create, in_admin, current_owner, admin_role,
                 auth_table_privs=auth_table_privs,
                 trace_table_privs=trace_table_privs,
-                append_only_table_privs=append_only_table_privs)
+                append_only_table_privs=append_only_table_privs,
+                read_only_table_privs=read_only_table_privs)
             failures += priv_failures
             advisories += priv_advisories
     finally:
