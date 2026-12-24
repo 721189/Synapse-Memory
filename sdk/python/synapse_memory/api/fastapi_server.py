@@ -1690,7 +1690,7 @@ def submit_feedback(
 @app.delete("/api/memories/{memory_id}", tags=["Memory Operations"])
 def delete_memory(
     request: Request,
-    memory_id: str,
+    memory_id: str = Path(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"),
     tenant_id: Optional[str] = None,
     principal: APIKeyRecord = Depends(require_scope("memories:delete"))
 ):
