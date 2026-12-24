@@ -90,7 +90,9 @@ To help us triage and resolve the issue quickly, please include:
      non-ownership of tenant tables, no schema `CREATE`, no forbidden table
      privileges, and **no direct or indirect role memberships** (which could
      enable `SET ROLE` even with `NOINHERIT`). The provisioner and engine both
-     verify the least-privilege contract.
+     verify the least-privilege contract. The runtime role receives explicit
+     `SELECT` only on `schema_migrations` so startup can read the applied schema
+     version; it cannot insert, update, delete, or truncate the migration ledger.
    - Production API processes using PostgreSQL (`pgvector` or `auto` with a
      configured database URL) default to and require
      `SYNAPSE_APPLY_DB_SCHEMA=false`: schema DDL/migrations run separately under
