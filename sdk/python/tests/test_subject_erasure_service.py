@@ -619,3 +619,37 @@ def test_legacy_orphan_trace_evidence_produces_partial_not_completed_receipt():
         ]
     finally:
         store.close()
+
+
+def test_erasure_storage_failure_suppresses_driver_exception_context():
+    secret = "postgresql://private-user:private-password@db.internal/private"
+
+    class FailingCursor:
+        def close(self):
+            pass
+
+    class FailingConnection:
+        def cursor(self):
+            return FailingCursor()
+
+        def execute(self, _statement):
+            raise RuntimeError(secret)
+
+        def rollback(self):
+            pass
+
+    class Backend:
+        db_path = ":memory:"
+
+        def _get_connection(self):
+            return FailingConnection()
+
+    _keyring, _signer, service = _service(Backend())
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    with pytest.raises(ErasureOperationError) as raised:
+        service.verify_tombstone_key_continuity("tenant-a")
+
+    assert raised.value.code == "storage_unavailable"
+    assert str(raised.value) == "storage_unavailable"
+    assert raised.value.__suppress_context__
