@@ -43,12 +43,18 @@ def m16_subject_ref_key_bindings_sqlite(cur: Any) -> None:
     )
 
 
-def m16_subject_ref_key_bindings_postgres(cur: Any) -> None:
+def m16_subject_ref_key_bindings_postgres(
+    cur: Any,
+    expected_admin_role: str | None = None,
+) -> None:
     """Create immutable key bindings under the signed tenant RLS boundary."""
     cur.execute("SELECT session_user, current_user")
     row = cur.fetchone()
     session_role, migration_role = row if row else (None, None)
-    expected_admin = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin").strip()
+    expected_admin = (
+        expected_admin_role
+        or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    ).strip()
     if (
         not isinstance(migration_role, str)
         or migration_role != expected_admin
