@@ -124,16 +124,18 @@ VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
 VERIFY_SUBJECT_DELETE_GUARD_SQL = (
     "SELECT t.tgenabled, t.tgtype, p.prosecdef, owner.rolname, p.proconfig, "
     "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
-    "JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+    "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
     "ORDER BY a.attname), "
     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
     "pg_catalog.acldefault('f', p.proowner))) acl "
-    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
-    "FROM pg_trigger t "
-    "JOIN pg_class c ON c.oid = t.tgrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "JOIN pg_proc p ON p.oid = t.tgfoid "
-    "JOIN pg_roles owner ON owner.oid = p.proowner "
+    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+    "pg_catalog.pg_get_function_identity_arguments(p.oid) "
+    "FROM pg_catalog.pg_trigger t "
+    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+    "JOIN pg_catalog.pg_roles owner ON owner.oid = p.proowner "
     "WHERE n.nspname = 'public' AND c.relname = 'memories' "
     "AND t.tgname = 'trg_synapse_subject_memory_attribution_guard' "
     "AND NOT t.tgisinternal"
@@ -763,6 +765,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 or "search_path=pg_catalog" not in str(subject_guard[4])
                 or update_columns != {"subject_ref", "tombstone_ref"}
                 or bool(subject_guard[6])
+                or subject_guard[7] != "synapse_guard_subject_memory_attribution"
+                or not bool(subject_guard[8])
+                or subject_guard[9] != ""
             ):
                 failures.append(
                     "subject-attribution DELETE guard must be migration-role-owned, "
