@@ -138,6 +138,24 @@ class TestClientRetryPolicy(unittest.TestCase):
         self.assertNotIn(sensitive, str(caught.exception))
         self.assertEqual(caught.exception.status, 200)
 
+    def test_request_paths_and_transport_exception_details_are_not_exposed(self):
+        sensitive = "SUBJECT-ID-DO-NOT-LEAK-8a21"
+        for method, path, expected_calls in (
+            ("GET", f"/api/agent-runs/{sensitive}", 3),
+            ("DELETE", f"/api/memories/{sensitive}", 1),
+        ):
+            with self.subTest(method=method):
+                with patch.object(
+                    self.client._session,
+                    "request",
+                    side_effect=requests.Timeout(f"failed request to {path}"),
+                ) as request, patch("synapse_memory.client.time.sleep"):
+                    with self.assertRaises(SynapseError) as caught:
+                        self.client._request(method, path)
+
+                self.assertNotIn(sensitive, str(caught.exception))
+                self.assertEqual(request.call_count, expected_calls)
+
     def test_invalid_retry_settings_are_rejected(self):
         with self.assertRaises(ValueError):
             SynapseClient(timeout=0)
