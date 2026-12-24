@@ -33,6 +33,10 @@ from .migrations_v16 import (
     m16_subject_ref_key_bindings_postgres,
     m16_subject_ref_key_bindings_sqlite,
 )
+from .migrations_v17 import (
+    m17_subject_attribution_delete_guard_postgres,
+    m17_subject_attribution_delete_guard_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
@@ -1059,7 +1063,8 @@ MIGRATIONS: List[Migration] = [
     Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
     Migration(14, "auth_table_isolation", m14_auth_table_isolation_sqlite, m14_auth_table_isolation_postgres),
     Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
-    Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),\n    Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
+    Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
+    Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
 ]
 
 
