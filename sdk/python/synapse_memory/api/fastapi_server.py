@@ -534,16 +534,6 @@ def resolve_tenant(
             detail="Tenant mismatch."
         )
 
-    # Non-platform wildcard-bound keys are not permitted to choose a tenant.
-    # With an explicit selector, tenant_selection_allowed above has already
-    # rejected the request; without one, fail clearly rather than passing "*"
-    # into a storage backend that may interpret it as an all-tenant selector.
-    if principal.tenant_id == "*":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Wildcard-bound keys require platform_admin authorization."
-        )
-
     return principal.tenant_id or "default"
 
 
