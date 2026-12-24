@@ -414,6 +414,44 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     tenant_id="tenant_issue118_a",
                 )
 
+    def test_audit_read_and_export_reject_non_positive_limits(self):
+        token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["security:audit:read", "security:audit:export"],
+        )
+        headers = self.headers(token, "tenant_issue118_a")
+
+        for invalid_limit in ("0", "-1"):
+            with patch.object(
+                security_manager, "get_audit_logs", return_value=[]
+            ) as read_logs, patch.object(
+                security_manager, "export_audit_logs", return_value=[]
+            ) as export_logs:
+                read_response = self.client.get(
+                    f"/api/auth/audit?limit={invalid_limit}",
+                    headers=headers,
+                )
+                export_response = self.client.get(
+                    f"/api/auth/audit/export?limit={invalid_limit}",
+                    headers=headers,
+                )
+                self.assertEqual(read_response.status_code, 400, read_response.text)
+                self.assertEqual(export_response.status_code, 400, export_response.text)
+                read_logs.assert_not_called()
+                export_logs.assert_not_called()
+
+        with self.assertRaises(ValueError):
+            security_manager.get_audit_logs(
+                limit=-1,
+                tenant_id="tenant_issue118_a",
+            )
+        with self.assertRaises(ValueError):
+            security_manager.export_audit_logs(
+                limit=0,
+                tenant_id="tenant_issue118_a",
+            )
+
     def test_key_lifecycle_routes_emit_audit_events_without_secrets(self):
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
