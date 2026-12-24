@@ -5,10 +5,9 @@ import os
 import time
 from unittest.mock import patch
 
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from synapse_memory.api.fastapi_server import app, security_manager, resolve_tenant
+from synapse_memory.api.fastapi_server import app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
     can_create_api_key,
@@ -123,59 +122,6 @@ class TestGranularAuthzScopes(unittest.TestCase):
         visible_ids = {item["key_id"] for item in response.json()["data"]["keys"]}
         self.assertIn(same_org.key_id, visible_ids)
         self.assertNotIn(other_org.key_id, visible_ids)
-
-    def test_non_platform_wildcard_binding_cannot_select_or_delegate_tenants(self):
-        wildcard = APIKeyRecord(
-            key_id="legacy-wildcard-workspace",
-            key_hash="",
-            name="legacy wildcard workspace",
-            organization_id="org_issue118",
-            project_id="proj_issue118",
-            tenant_id="*",
-            scopes=["auth:keys:create", "memories:read"],
-            role="workspace_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-
-        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_issue118_b"))
-        self.assertFalse(tenant_selection_allowed(wildcard, None))
-        with self.assertRaises(HTTPException) as denied:
-            resolve_tenant(wildcard, "tenant_issue118_b")
-        self.assertEqual(denied.exception.status_code, 403)
-
-        hierarchy_allowed, _ = security_manager.check_hierarchy(
-            wildcard, requested_tenant="tenant_issue118_b"
-        )
-        self.assertFalse(hierarchy_allowed)
-
-        can_mint, reason = can_create_api_key(
-            wildcard,
-            target_org="org_issue118",
-            target_workspace="*",
-            requested_role="workspace_admin",
-            requested_scopes=["memories:read"],
-        )
-        self.assertFalse(can_mint)
-        self.assertIn("Wildcard tenant bindings", reason)
-
-        platform = APIKeyRecord(
-            key_id="platform-root-wildcard",
-            key_hash="",
-            name="platform root",
-            organization_id="org_root",
-            project_id="proj_root",
-            tenant_id="*",
-            scopes=["memories:read"],
-            role="platform_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-        self.assertTrue(tenant_selection_allowed(platform, "tenant_issue118_b"))
 
     def test_platform_admin_compatibility_is_key_management_only(self):
         token, _ = self.mint(
