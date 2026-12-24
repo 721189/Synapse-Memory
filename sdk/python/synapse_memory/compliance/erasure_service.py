@@ -590,6 +590,11 @@ class SubjectErasureService:
             memory_ids = [str(self._row_value(row, 0, "id")) for row in cur.fetchall()]
 
             if self.is_postgres:
+                # The database trigger rejects every subject-attributed DELETE
+                # without this backend- and transaction-bound HMAC capability.
+                self.store._set_subject_erasure_delete_context(
+                    cur, tenant_id, tuple(sorted(set(subject_refs)))
+                )
                 cur.execute(
                     "DELETE FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
                     (tenant_id, list(subject_refs)),
