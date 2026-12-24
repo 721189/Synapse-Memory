@@ -83,8 +83,13 @@ Envelope: successes `{success: true, data, request_id}`; failures
 4. **Env parity.** Production must set: `NODE_ENV=production`,
    `SYNAPSE_STORAGE_BACKEND=pgvector`, `SYNAPSE_ALLOW_DB_FALLBACK=false`,
    `ENABLE_DEMO_ROUTES=false`, `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (64 hex
-   characters; shared between the application and trusted migration process, never DB clients), `REDIS_URL`
-   (cross-replica limits),
+   characters; shared between the application and trusted migration process,
+   never DB clients), `REDIS_URL` (cross-replica limits).
+   When DPDP subject erasure is enabled, also configure
+   `SYNAPSE_SUBJECT_REF_KEYS`, `SYNAPSE_SUBJECT_REF_CURRENT_VERSION`,
+   `SYNAPSE_SUBJECT_TOMBSTONE_KEY`, `SYNAPSE_ERASURE_SIGNING_KEY`, and
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID`; preserve retired reference-key versions
+   and receipt-verification public keys during rotation.
    `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, `TOKEN_BUDGET_MAX`
    (default 1500, cap 8000).
 
