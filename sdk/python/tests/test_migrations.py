@@ -518,6 +518,64 @@ class TestV12PostgresRLSBackfill(unittest.TestCase):
         self.assertIn("ALTER TABLE public.erasure_receipt_heads FORCE ROW LEVEL SECURITY", commands)
         self.assertIn("ALTER TABLE public.subject_erasure_tombstones FORCE ROW LEVEL SECURITY", commands)
 
+    def test_v16_subject_reference_key_bindings_are_append_only(self):
+        run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        conn = self._get_conn()
+        try:
+            columns = {row[1] for row in conn.execute(
+                "PRAGMA table_info(subject_ref_key_bindings)"
+            ).fetchall()}
+            self.assertEqual(
+                columns,
+                {"tenant_id", "key_version", "key_fingerprint", "created_at"},
+            )
+            conn.execute(
+                "INSERT INTO subject_ref_key_bindings "
+                "(tenant_id, key_version, key_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+                ("tenant-v16", "v1", "kf1:" + ("a" * 64), "2026-12-24T00:00:00Z"),
+            )
+            conn.commit()
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    "UPDATE subject_ref_key_bindings SET key_fingerprint = ? "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("kf1:" + ("b" * 64), "tenant-v16", "v1"),
+                )
+            conn.rollback()
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    "DELETE FROM subject_ref_key_bindings "
+                    "WHERE tenant_id = ? AND key_version = ?",
+                    ("tenant-v16", "v1"),
+                )
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_migration_history_name_conflict_fails_closed(self):
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        migration_module.MIGRATIONS = original_registry[:13]
+        try:
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+        finally:
+            migration_module.MIGRATIONS = original_registry
+
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (14, "subject_ref_key_bindings", 0.0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "migration history conflict at v14"):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+
     def test_v12_refuses_to_relax_rls_for_tables_not_owned_by_migration_role(self):
         from synapse_memory.core.migrations import _m12_tombstone_tenant_key_binding_postgres
 
