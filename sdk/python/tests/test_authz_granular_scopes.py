@@ -435,6 +435,30 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertLessEqual(replacement["expires_at"], target.expires_at)
 
+    def test_rotation_rejects_non_finite_expiry(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        rows = security_manager.list_api_keys(
+            organization_id=target.organization_id
+        )
+        target_row = next(row for row in rows if row["key_id"] == target.key_id)
+        target_row["expires_at"] = float("nan")
+        with patch.object(security_manager, "list_api_keys", return_value=[target_row]):
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=self.headers(caller_token, "tenant_issue118_a"),
+            )
+        self.assertEqual(response.status_code, 409, response.text)
+
     def test_rotation_cannot_revive_an_expired_key(self):
         _, target = self.mint(
             tenant="tenant_issue118_a",
