@@ -649,6 +649,35 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertLessEqual(replacement["expires_at"], target.expires_at)
 
+    def test_rotation_preserves_unbounded_expiry_and_owner(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=0,
+        )
+        caller_token, caller = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        self.assertIsNone(target.expires_at)
+
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        replacement_id = response.json()["data"]["key_id"]
+        replacement = next(
+            key for key in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            ) if key["key_id"] == replacement_id
+        )
+        self.assertIsNone(replacement["expires_at"])
+        self.assertEqual(replacement["owner_id"], caller.key_id)
+
     def test_key_creation_rejects_invalid_ttl_values(self):
         for ttl_days in (float("nan"), float("inf"), float("-inf"), -1, True):
             with self.subTest(ttl_days=ttl_days):
