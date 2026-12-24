@@ -986,5 +986,36 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertFalse(scope_satisfied(non_root_system, "security:audit:prune"))
 
 
+    def test_key_creation_omitted_bindings_inherit_callers_boundary(self):
+        caller_token, caller = self.mint(
+            org="org_issue118_nondefault",
+            project="proj_issue118_nondefault",
+            tenant="tenant_issue118_nondefault",
+            role="workspace_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "inherits-caller-boundary",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_nondefault"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        created = response.json()["data"]
+        self.assertEqual(created["tenant_id"], caller.tenant_id)
+        self.assertEqual(created["scopes"], ["memories:read"])
+        rows = security_manager.list_api_keys(
+            organization_id=caller.organization_id
+        )
+        created_row = next(row for row in rows if row["key_id"] == created["key_id"])
+        self.assertEqual(created_row["project_id"], caller.project_id)
+        security_manager.revoke_api_key(
+            created["key_id"], organization_id=caller.organization_id
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
