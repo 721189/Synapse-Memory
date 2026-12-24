@@ -132,7 +132,14 @@ class PGVectorMemoryStore:
         # In-memory shadow cache for local development/testing fallback
         self._fallback_cache: Dict[str, Dict[str, Any]] = {}
 
-        if HAS_PSYCOPG2 and auto_init:
+        # A fail-closed PostgreSQL store must never silently become an
+        # in-memory cache because the driver is absent. This is a startup
+        # configuration failure even when auto_init is disabled.
+        if self.fail_closed and not HAS_PSYCOPG2:
+            raise RuntimeError(
+                "PostgreSQL driver is unavailable; fail_closed mode cannot use the in-memory fallback."
+            )
+        if auto_init and HAS_PSYCOPG2:
             self._connect()
 
     @property
@@ -235,6 +242,82 @@ class PGVectorMemoryStore:
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
+                # RLS's administrative bypass intentionally trusts session_user,
+                # not current_user. Requiring both identities to be the configured
+                # runtime role prevents a privileged login followed by SET ROLE
+                # (or startup role options) from masquerading as the app role.
+                cur.execute("SELECT session_user, current_user;")
+                identity_row = cur.fetchone()
+                if hasattr(identity_row, "keys"):
+                    session_login = identity_row.get("session_user")
+                    effective_role = identity_row.get("current_user")
+                else:
+                    session_login, effective_role = identity_row if identity_row else (None, None)
+                if session_login != self.runtime_role or effective_role != self.runtime_role:
+                    raise RuntimeError(
+                        "Security violation: runtime connections must authenticate directly "
+                        f"as {self.runtime_role!r}; session_user={session_login!r}, "
+                        f"current_user={effective_role!r}."
+                    )
+
+                # Re-check the full provisioned role contract at startup. In
+                # particular, NOINHERIT does not remove SET ROLE capability when
+                # any direct or indirect membership remains.
+                cur.execute(
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "rolcanlogin, rolinherit, rolreplication "
+                    "FROM pg_roles WHERE rolname = %s",
+                    (self.runtime_role,),
+                )
+                role_row = cur.fetchone()
+                role_fields = (
+                    "rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb",
+                    "rolcanlogin", "rolinherit", "rolreplication",
+                )
+                if hasattr(role_row, "keys"):
+                    role_attrs = {field: role_row.get(field) for field in role_fields}
+                else:
+                    role_attrs = dict(zip(role_fields, role_row)) if role_row else {}
+                if not role_attrs:
+                    raise RuntimeError(
+                        f"Security violation: configured runtime role {self.runtime_role!r} does not exist."
+                    )
+                unsafe_attributes = [
+                    field for field, expected in (
+                        ("rolsuper", False),
+                        ("rolbypassrls", False),
+                        ("rolcreaterole", False),
+                        ("rolcreatedb", False),
+                        ("rolcanlogin", True),
+                        ("rolinherit", False),
+                        ("rolreplication", False),
+                    )
+                    if role_attrs.get(field) is not expected
+                ]
+                if unsafe_attributes:
+                    raise RuntimeError(
+                        "Security violation: runtime role attributes violate the least-privilege "
+                        "contract: " + ", ".join(unsafe_attributes) + "."
+                    )
+
+                cur.execute(
+                    "SELECT granted.rolname FROM pg_roles AS granted "
+                    "WHERE granted.rolname <> %s "
+                    "AND pg_catalog.pg_has_role(%s, granted.oid, 'MEMBER') "
+                    "ORDER BY granted.rolname",
+                    (self.runtime_role, self.runtime_role),
+                )
+                memberships = cur.fetchall()
+                if memberships:
+                    membership_names = [
+                        str(row[0] if not hasattr(row, "keys") else row.get("rolname"))
+                        for row in memberships
+                    ]
+                    raise RuntimeError(
+                        "Security violation: runtime role must have no direct or indirect "
+                        "role memberships (SET ROLE path): " + ", ".join(membership_names) + "."
+                    )
+
                 cur.execute("SELECT to_regclass('public.memories') IS NOT NULL;")
                 row = cur.fetchone()
                 present = bool(row[0]) if row else False
@@ -969,10 +1052,9 @@ class PGVectorMemoryStore:
             return
         if not isinstance(tenant_id, str):
             raise ValueError("tenant_id must be a string")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
-            raise ValueError(
-                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
-            )
+        # An empty tenant is an intentionally unscoped-to-nothing request. Set
+        # an unsigned empty context with bypass disabled before applying the
+        # normal tenant identifier validator; this makes the safe path reachable.
         if tenant_id == "":
             cur.execute(
                 "SELECT set_config('app.current_tenant', '', true), "
@@ -980,6 +1062,10 @@ class PGVectorMemoryStore:
                 "set_config('app.admin_bypass_rls', 'off', true)"
             )
             return
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError(
+                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
+            )
 
         key = self._tenant_context_hmac_key()
         cur.execute(
@@ -1014,9 +1100,17 @@ class PGVectorMemoryStore:
             (tenant_id, signature),
         )
 
+    @staticmethod
+    def _fallback_tenant_matches(memory: Dict[str, Any], tenant_id: Optional[str]) -> bool:
+        """Apply the same explicit tenant filter to offline cache operations."""
+        return tenant_id is None or tenant_id == "*" or memory.get("tenant_id") == tenant_id
+
     def _cache_fallback(self, memory: Dict[str, Any]) -> None:
-        """Bounded insert into the offline fallback cache (F-15)."""
-        if len(self._fallback_cache) >= _FALLBACK_CACHE_MAX:
+        """Bounded insert into the offline fallback cache without cross-tenant ID replacement."""
+        existing = self._fallback_cache.get(memory["id"])
+        if existing is not None and existing.get("tenant_id") != memory.get("tenant_id"):
+            raise RuntimeError("memory_id_conflict")
+        if len(self._fallback_cache) >= _FALLBACK_CACHE_MAX and existing is None:
             overflow = len(self._fallback_cache) - _FALLBACK_CACHE_MAX + 1
             for key in list(self._fallback_cache.keys())[:overflow]:
                 del self._fallback_cache[key]
@@ -1028,7 +1122,26 @@ class PGVectorMemoryStore:
         Combined protection: `content` stores Fernet ciphertext;
         `content_plain` stores the searchable projection for tsvector/BM25.
         """
-        tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
+        tenant_id = memory.get("tenant_id")
+        if tenant_id is None:
+            tenant_id = memory.get("tenantId")
+        if tenant_id is None:
+            tenant_id = "default"
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id must match [A-Za-z0-9_.-] and be 1-128 characters")
+        lineage_refs = []
+        for lineage_field in ("supersedes", "superseded_by"):
+            lineage_id = memory.get(lineage_field)
+            if lineage_id is None:
+                continue
+            if (
+                not isinstance(lineage_id, str)
+                or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", lineage_id) is None
+            ):
+                raise ValueError(f"{lineage_field} must be a safe memory identifier")
+            if lineage_id == memory.get("id"):
+                raise ValueError(f"{lineage_field} cannot reference the memory itself")
+            lineage_refs.append(lineage_id)
 
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
@@ -1054,6 +1167,10 @@ class PGVectorMemoryStore:
             raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
 
         if not self._connected or not HAS_PSYCOPG2:
+            for lineage_id in lineage_refs:
+                target = self._fallback_cache.get(lineage_id)
+                if target is None or target.get("tenant_id") != tenant_id:
+                    raise RuntimeError("memory_lineage_tenant_violation")
             if subject_ref is not None:
                 # A disconnected cache cannot authoritatively check the durable
                 # tombstone ledger. Never accept subject-attributed writes offline.
@@ -1071,6 +1188,16 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # RLS makes foreign-tenant targets invisible. A positive
+                # same-tenant existence check therefore fails closed for both
+                # missing and cross-tenant lineage identifiers.
+                for lineage_id in lineage_refs:
+                    cur.execute(
+                        "SELECT 1 FROM memories WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
+                        (lineage_id, tenant_id),
+                    )
+                    if cur.fetchone() is None:
+                        raise RuntimeError("memory_lineage_tenant_violation")
                 if tombstone_ref is not None:
                     # Share the tenant-wide subject inventory barrier with
                     # erasure. Subject erasure takes the exclusive transaction
@@ -1116,7 +1243,6 @@ class PGVectorMemoryStore:
                         retracted_at, retraction_reason
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE SET
-                        tenant_id = EXCLUDED.tenant_id,
                         subject_ref = EXCLUDED.subject_ref,
                         tombstone_ref = EXCLUDED.tombstone_ref,
                         content = EXCLUDED.content,
@@ -1140,7 +1266,8 @@ class PGVectorMemoryStore:
                         trust_level = EXCLUDED.trust_level,
                         supersession_reason = EXCLUDED.supersession_reason,
                         retracted_at = EXCLUDED.retracted_at,
-                        retraction_reason = EXCLUDED.retraction_reason;
+                        retraction_reason = EXCLUDED.retraction_reason
+                    WHERE memories.tenant_id = EXCLUDED.tenant_id;
                 """, (
                     memory["id"],
                     tenant_id,
@@ -1170,9 +1297,20 @@ class PGVectorMemoryStore:
                     memory.get("retracted_at"),
                     memory.get("retraction_reason")
                 ))
+                if getattr(cur, "rowcount", 1) == 0:
+                    raise RuntimeError("memory_id_conflict")
                 conn.commit()
         except Exception as e:
             conn.rollback()
+            if (
+                isinstance(e, RuntimeError)
+                and str(e) in {"memory_id_conflict", "memory_lineage_tenant_violation"}
+            ):
+                raise
+            if getattr(e, "pgcode", None) == "42501":
+                # A row-level security denial must not be swallowed by the
+                # optional fail-open storage error policy.
+                raise RuntimeError("tenant_isolation_violation") from e
             if tombstone_ref is not None:
                 if isinstance(e, RuntimeError) and str(e) == "subject_erased":
                     raise
@@ -1189,8 +1327,23 @@ class PGVectorMemoryStore:
         Failure is non-fatal for ingestion (the caller guards with try/except),
         but DB errors still flow through _handle_db_error for observability.
         """
+        for value, field_name in ((memory_id, "memory_id"), (superseded_by, "superseded_by")):
+            if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) is None:
+                raise ValueError(f"{field_name} must be a safe memory identifier")
+        if superseded_by == memory_id:
+            raise ValueError("superseded_by cannot reference the memory itself")
         cached = self._fallback_cache.get(memory_id)
-        if cached is not None:
+        successor = self._fallback_cache.get(superseded_by)
+        if (
+            cached is not None
+            and self._fallback_tenant_matches(cached, tenant_id)
+            # Fail closed when the successor is absent from this tenant's
+            # visible cache. A foreign-tenant successor is also invisible, so
+            # treating None as "not foreign" would reintroduce cross-tenant links.
+            and successor is not None
+            and successor.get("tenant_id") == cached.get("tenant_id")
+            and superseded_by != memory_id
+        ):
             cached["superseded_by"] = superseded_by
 
         if not self._connected or not HAS_PSYCOPG2:
@@ -1200,10 +1353,34 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                cur.execute(
-                    "UPDATE memories SET superseded_by = %s WHERE id = %s;",
-                    (superseded_by, memory_id),
-                )
+                if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        """
+                        UPDATE memories AS original
+                        SET superseded_by = %s
+                        WHERE original.id = %s AND original.tenant_id = %s
+                          AND EXISTS (
+                              SELECT 1 FROM memories AS successor
+                              WHERE successor.id = %s
+                                AND successor.tenant_id = original.tenant_id
+                          );
+                        """,
+                        (superseded_by, memory_id, tenant_id, superseded_by),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE memories AS original
+                        SET superseded_by = %s
+                        WHERE original.id = %s
+                          AND EXISTS (
+                              SELECT 1 FROM memories AS successor
+                              WHERE successor.id = %s
+                                AND successor.tenant_id = original.tenant_id
+                          );
+                        """,
+                        (superseded_by, memory_id, superseded_by),
+                    )
                 conn.commit()
         except Exception as e:
             conn.rollback()
@@ -1214,7 +1391,7 @@ class PGVectorMemoryStore:
     def get_memory_by_id(self, memory_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if not self._connected or not HAS_PSYCOPG2:
             mem = self._fallback_cache.get(memory_id)
-            if mem and tenant_id and mem.get("tenant_id") != tenant_id:
+            if mem is not None and not self._fallback_tenant_matches(mem, tenant_id):
                 return None
             return mem
 
@@ -1222,7 +1399,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("SELECT * FROM memories WHERE id = %s AND tenant_id = %s", (memory_id, tenant_id))
                 else:
                     cur.execute("SELECT * FROM memories WHERE id = %s", (memory_id,))
@@ -1244,7 +1421,7 @@ class PGVectorMemoryStore:
             return [
                 m for m in self._fallback_cache.values()
                 if m.get("category") == category
-                and (tenant_id is None or m.get("tenant_id") == tenant_id)
+                and self._fallback_tenant_matches(m, tenant_id)
                 and (include_superseded or not m.get("superseded_by"))
             ]
 
@@ -1253,7 +1430,7 @@ class PGVectorMemoryStore:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 self._set_tenant_context(cur, tenant_id)
                 supersession = "" if include_superseded else " AND superseded_by IS NULL"
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT * FROM memories WHERE category = %s AND tenant_id = %s" + supersession,
                         (category, tenant_id),
@@ -1275,11 +1452,10 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def update_access_count(self, memory_id: str, count_increment: int = 1, tenant_id: Optional[str] = None) -> None:
-        if memory_id in self._fallback_cache:
-            self._fallback_cache[memory_id]["access_count"] = (
-                self._fallback_cache[memory_id].get("access_count", 0) + count_increment
-            )
-            self._fallback_cache[memory_id]["last_accessed_at"] = time.time()
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            cached["access_count"] = cached.get("access_count", 0) + count_increment
+            cached["last_accessed_at"] = time.time()
 
         if not self._connected or not HAS_PSYCOPG2:
             return
@@ -1288,7 +1464,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("""
                         UPDATE memories
                         SET access_count = access_count + %s, last_accessed_at = %s
@@ -1308,8 +1484,9 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def update_confidence(self, memory_id: str, new_confidence: float, tenant_id: Optional[str] = None) -> None:
-        if memory_id in self._fallback_cache:
-            self._fallback_cache[memory_id]["confidence"] = new_confidence
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            cached["confidence"] = new_confidence
 
         if not self._connected or not HAS_PSYCOPG2:
             return
@@ -1318,7 +1495,7 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("UPDATE memories SET confidence = %s WHERE id = %s AND tenant_id = %s", (new_confidence, memory_id, tenant_id))
                 else:
                     cur.execute("UPDATE memories SET confidence = %s WHERE id = %s", (new_confidence, memory_id))
@@ -1347,7 +1524,7 @@ class PGVectorMemoryStore:
         if not self._connected or not HAS_PSYCOPG2:
             results = []
             for mem in self._fallback_cache.values():
-                if tenant_id and mem.get("tenant_id") != tenant_id:
+                if not self._fallback_tenant_matches(mem, tenant_id):
                     continue
                 if category and mem.get("category") != category:
                     continue
@@ -1384,7 +1561,7 @@ class PGVectorMemoryStore:
                     "(valid_until IS NULL OR valid_until > %s)",
                 ]
                 params: List[Any] = [emb_str, as_of, as_of, as_of]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1454,7 +1631,7 @@ class PGVectorMemoryStore:
             for mem in self._fallback_cache.values():
                 if not is_retrieval_eligible(mem, as_of):
                     continue
-                if tenant_id and mem.get("tenant_id") != tenant_id:
+                if not self._fallback_tenant_matches(mem, tenant_id):
                     continue
                 if category and mem.get("category") != category:
                     continue
@@ -1488,7 +1665,7 @@ class PGVectorMemoryStore:
                     "(valid_until IS NULL OR valid_until > %s)",
                 ]
                 params: List[Any] = [query, query, as_of, as_of, as_of]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1661,17 +1838,17 @@ class PGVectorMemoryStore:
 
     def count_memories(self, tenant_id: Optional[str] = None) -> int:
         if not self._connected or not HAS_PSYCOPG2:
-            if tenant_id:
-                return len([m for m in self._fallback_cache.values() if m.get("tenant_id") == tenant_id])
-            return len(self._fallback_cache)
+            return sum(
+                1 for memory in self._fallback_cache.values()
+                if self._fallback_tenant_matches(memory, tenant_id)
+            )
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("SELECT count(*) FROM memories WHERE tenant_id = %s;", (tenant_id,))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("SELECT count(*) FROM memories;")
                 return int(cur.fetchone()[0])
         except Exception as e:
@@ -1684,14 +1861,16 @@ class PGVectorMemoryStore:
         """Count of retrieval-visible (non-superseded) memories."""
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             return sum(1 for m in values if not m.get("superseded_by"))
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT count(*) FROM memories WHERE tenant_id = %s AND superseded_by IS NULL;",
                         (tenant_id,),
@@ -1711,8 +1890,10 @@ class PGVectorMemoryStore:
         """Active-only by default: superseded rows are lineage/audit records."""
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             if not include_superseded:
                 values = [m for m in values if not m.get("superseded_by")]
             return list(values)
@@ -1720,14 +1901,13 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 supersession = "" if include_superseded else " AND superseded_by IS NULL"
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT * FROM memories WHERE tenant_id = %s" + supersession + " ORDER BY created_at DESC;",
                         (tenant_id,),
                     )
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("SELECT * FROM memories WHERE TRUE" + supersession + " ORDER BY created_at DESC;")
                 rows = cur.fetchall()
                 return [self._decrypt_row(dict(r)) for r in rows]
@@ -1751,8 +1931,10 @@ class PGVectorMemoryStore:
         """
         if not self._connected or not HAS_PSYCOPG2:
             values = list(self._fallback_cache.values())
-            if tenant_id:
-                values = [m for m in values if m.get("tenant_id") == tenant_id]
+            values = [
+                memory for memory in values
+                if self._fallback_tenant_matches(memory, tenant_id)
+            ]
             return [m for m in values if not m.get("superseded_by")][:limit]
 
         conn = self._get_connection()
@@ -1762,7 +1944,7 @@ class PGVectorMemoryStore:
 
                 conditions = ["confidence >= %s", "superseded_by IS NULL"]
                 params: List[Any] = [min_confidence]
-                if tenant_id:
+                if tenant_id is not None and tenant_id != "*":
                     conditions.append("tenant_id = %s")
                     params.append(tenant_id)
                 if category:
@@ -1893,17 +2075,18 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
-        self._fallback_cache.pop(memory_id, None)
+        cached = self._fallback_cache.get(memory_id)
+        if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            self._fallback_cache.pop(memory_id, None)
         if not self._connected or not HAS_PSYCOPG2:
             return
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("DELETE FROM memories WHERE id = %s AND tenant_id = %s;", (memory_id, tenant_id))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("DELETE FROM memories WHERE id = %s;", (memory_id,))
                 conn.commit()
         except Exception as e:
@@ -1914,9 +2097,12 @@ class PGVectorMemoryStore:
 
     def clear_memories(self, tenant_id: Optional[str] = None) -> int:
         deleted_count = 0
-        if tenant_id:
+        if tenant_id is not None and tenant_id != "*":
             before_len = len(self._fallback_cache)
-            self._fallback_cache = {k: v for k, v in self._fallback_cache.items() if v.get("tenant_id") != tenant_id}
+            self._fallback_cache = {
+                key: value for key, value in self._fallback_cache.items()
+                if value.get("tenant_id") != tenant_id
+            }
             deleted_count = before_len - len(self._fallback_cache)
         else:
             deleted_count = len(self._fallback_cache)
@@ -1928,11 +2114,10 @@ class PGVectorMemoryStore:
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if tenant_id:
-                    self._set_tenant_context(cur, tenant_id)
+                self._set_tenant_context(cur, tenant_id)
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute("DELETE FROM memories WHERE tenant_id = %s;", (tenant_id,))
                 else:
-                    cur.execute("SET LOCAL app.admin_bypass_rls = 'on';")
                     cur.execute("DELETE FROM memories;")
                 deleted_count = cur.rowcount
                 conn.commit()

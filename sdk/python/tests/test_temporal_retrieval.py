@@ -306,6 +306,8 @@ class TestSQLiteTemporalRetrievalAndRetraction(unittest.TestCase):
         self.store.insert_memory(memory("not-yet-valid", valid_from=101.0))
         self.store.insert_memory(memory("not-yet-observed", observed_at=101.0))
         self.store.insert_memory(memory("retracted", retracted_at=90.0))
+        # The lineage target exists in the same tenant but is not valid yet.
+        self.store.insert_memory(memory("mem-successor", valid_from=101.0))
         self.store.insert_memory(memory("superseded", superseded_by="mem-successor"))
 
     def test_temporal_filter_runs_before_dense_and_lexical_top_k(self):

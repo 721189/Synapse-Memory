@@ -233,7 +233,26 @@ class SQLiteMemoryStore:
         embedding = self.encryption_provider.encrypt(
             json.dumps(memory.get("embedding", []))
         )
-        tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
+        tenant_id = memory.get("tenant_id")
+        if tenant_id is None:
+            tenant_id = memory.get("tenantId")
+        if tenant_id is None:
+            tenant_id = "default"
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id must match [A-Za-z0-9_.-] and be 1-128 characters")
+        lineage_refs = []
+        for lineage_field in ("supersedes", "superseded_by"):
+            lineage_id = memory.get(lineage_field)
+            if lineage_id is None:
+                continue
+            if (
+                not isinstance(lineage_id, str)
+                or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", lineage_id) is None
+            ):
+                raise ValueError(f"{lineage_field} must be a safe memory identifier")
+            if lineage_id == memory.get("id"):
+                raise ValueError(f"{lineage_field} cannot reference the memory itself")
+            lineage_refs.append(lineage_id)
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
         require_attribution = (
@@ -263,6 +282,16 @@ class SQLiteMemoryStore:
             # its subject lookup, delete, and post-check.
             conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
+            # Lineage pointers are integrity-bearing references. Validate them
+            # inside the write transaction so a caller cannot store another
+            # tenant's opaque memory ID or point at a nonexistent row.
+            for lineage_id in lineage_refs:
+                cursor.execute(
+                    "SELECT 1 FROM memories WHERE id = ? AND tenant_id = ?",
+                    (lineage_id, tenant_id),
+                )
+                if cursor.fetchone() is None:
+                    raise RuntimeError("memory_lineage_tenant_violation")
             if tombstone_ref is not None:
                 cursor.execute(
                     "SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
@@ -271,7 +300,7 @@ class SQLiteMemoryStore:
                 if cursor.fetchone() is not None:
                     raise RuntimeError("subject_erased")
             cursor.execute("""
-                INSERT OR REPLACE INTO memories (
+                INSERT INTO memories (
                     id, tenant_id, subject_ref, tombstone_ref, content, category, confidence, created_at,
                     last_accessed_at, access_count, token_cost,
                     embedding, feedback_multiplier, embedding_dimension, model_version,
@@ -279,6 +308,32 @@ class SQLiteMemoryStore:
                     valid_from, valid_until, trust_level, supersession_reason,
                     retracted_at, retraction_reason
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    subject_ref = excluded.subject_ref,
+                    tombstone_ref = excluded.tombstone_ref,
+                    content = excluded.content,
+                    category = excluded.category,
+                    confidence = excluded.confidence,
+                    created_at = excluded.created_at,
+                    last_accessed_at = excluded.last_accessed_at,
+                    access_count = excluded.access_count,
+                    token_cost = excluded.token_cost,
+                    embedding = excluded.embedding,
+                    feedback_multiplier = excluded.feedback_multiplier,
+                    embedding_dimension = excluded.embedding_dimension,
+                    model_version = excluded.model_version,
+                    supersedes = excluded.supersedes,
+                    superseded_by = excluded.superseded_by,
+                    source_type = excluded.source_type,
+                    source_id = excluded.source_id,
+                    observed_at = excluded.observed_at,
+                    valid_from = excluded.valid_from,
+                    valid_until = excluded.valid_until,
+                    trust_level = excluded.trust_level,
+                    supersession_reason = excluded.supersession_reason,
+                    retracted_at = excluded.retracted_at,
+                    retraction_reason = excluded.retraction_reason
+                WHERE memories.tenant_id = excluded.tenant_id
             """, (
                 memory["id"],
                 tenant_id,
@@ -307,6 +362,8 @@ class SQLiteMemoryStore:
                 memory.get("retracted_at"),
                 memory.get("retraction_reason"),
             ))
+            if cursor.rowcount == 0:
+                raise RuntimeError("memory_id_conflict")
             conn.commit()
 
     def mark_superseded(self, memory_id: str, superseded_by: str, tenant_id: Optional[str] = None) -> None:
@@ -317,17 +374,40 @@ class SQLiteMemoryStore:
         predicate must be part of the statement itself. Without it a supersede
         issued in one tenant could rewrite another tenant's row.
         """
+        for value, field_name in ((memory_id, "memory_id"), (superseded_by, "superseded_by")):
+            if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) is None:
+                raise ValueError(f"{field_name} must be a safe memory identifier")
+        if superseded_by == memory_id:
+            raise ValueError("superseded_by cannot reference the memory itself")
         with self._get_connection() as conn:
             cursor = conn.cursor()
             if tenant_id is not None:
                 cursor.execute(
-                    "UPDATE memories SET superseded_by = ? WHERE id = ? AND tenant_id = ?",
-                    (superseded_by, memory_id, tenant_id),
+                    """
+                    UPDATE memories
+                    SET superseded_by = ?
+                    WHERE id = ? AND tenant_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM memories AS successor
+                          WHERE successor.id = ?
+                            AND successor.tenant_id <> memories.tenant_id
+                      )
+                    """,
+                    (superseded_by, memory_id, tenant_id, superseded_by),
                 )
             else:
                 cursor.execute(
-                    "UPDATE memories SET superseded_by = ? WHERE id = ?",
-                    (superseded_by, memory_id),
+                    """
+                    UPDATE memories
+                    SET superseded_by = ?
+                    WHERE id = ?
+                      AND EXISTS (
+                          SELECT 1 FROM memories AS successor
+                          WHERE successor.id = ?
+                            AND successor.tenant_id = memories.tenant_id
+                      )
+                    """,
+                    (superseded_by, memory_id, superseded_by),
                 )
             conn.commit()
 

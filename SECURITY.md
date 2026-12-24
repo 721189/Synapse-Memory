@@ -43,9 +43,12 @@ To help us triage and resolve the issue quickly, please include:
    - Back up the key separately from data; key loss = unrecoverable ciphertext (see `docs/backup-recovery.md`).
 2. **Multi-Tenant Memory Isolation (PostgreSQL â€” proven, not assumed)**:
    - In shared cluster deployments, always enforce tenant boundary verification in API gateways.
-   - The engine applies `ENABLE` + `FORCE ROW LEVEL SECURITY` and a `tenant_isolation_policy`
-     on `memories`. RLS is permissive-by-role: a query is filtered by
-     `app.current_tenant`, and an empty context returns **zero rows** (fail closed).
+   - The engine applies `ENABLE` + `FORCE ROW LEVEL SECURITY` and a
+     `tenant_isolation_policy` on `memories`. Every tenant table delegates
+     `USING` and `WITH CHECK` to `public.synapse_tenant_context_valid(tenant_id)`.
+     A raw `app.current_tenant` GUC is never an identity or authorization proof;
+     missing, empty, malformed, forged, or replayed context returns no rows and
+     rejects writes (fail closed).
    - **Required production topology — migrate-then-run:** the bootstrap
      superuser, schema-migration role, and runtime role must be distinct. Use the
      bootstrap DSN only to install extensions and provision roles; use the
@@ -73,26 +76,39 @@ To help us triage and resolve the issue quickly, please include:
      the auth schema/root key, then reapplies runtime DML grants. It rejects a
      configuration where bootstrap and migration roles are the same.
    
-   - The runtime role is verified to be **NOT a superuser, NOT `BYPASSRLS`, NOT the table
-     owner, has no schema `CREATE`/`TRUNCATE`/`REFERENCES`/`TRIGGER`**, and is **not a member
-     of the migration role**. The script exits non-zero if any of that is untrue.
-   - Because a non-owner role cannot run DDL, the engine must be started with
-     `SYNAPSE_APPLY_DB_SCHEMA=false`. It then refuses to start if `memories` is missing
-     rather than silently falling back to in-memory storage.
+   - The runtime role must authenticate directly as the configured runtime login:
+     startup requires both PostgreSQL `session_user` and `current_user` to equal
+     that role. Startup also verifies `NOSUPERUSER`, `NOBYPASSRLS`,
+     `NOCREATEROLE`, `NOCREATEDB`, `LOGIN`, `NOINHERIT`, `NOREPLICATION`,
+     non-ownership of tenant tables, no schema `CREATE`, no forbidden table
+     privileges, and **no direct or indirect role memberships** (which could
+     enable `SET ROLE` even with `NOINHERIT`). The provisioner and engine both
+     verify the least-privilege contract.
+   - Production API processes using PostgreSQL (`pgvector` or `auto` with a
+     configured database URL) default to and require
+     `SYNAPSE_APPLY_DB_SCHEMA=false`: schema DDL/migrations run separately under
+     the migration role, and API traffic connects with the DML-only runtime DSN.
+     Explicitly enabling in-process schema bootstrap in production PostgreSQL
+     fails startup. Production SQLite keeps its normal schema initialization.
+     The runtime process refuses to start with a missing/incompatible schema
+     rather than silently falling back to an in-memory cache.
+   - Fail-closed mode also refuses to start if the PostgreSQL driver is missing;
+     it cannot silently convert a PostgreSQL deployment into the offline cache.
    - **Signed tenant-context RLS (schema migration v13):**
      Every tenant-scoped table (`memories`, agent-run summaries/events, receipt heads/receipts, and subject-erasure tombstones) uses the database verifier `public.synapse_tenant_context_valid(tenant_id)` in both `USING` and `WITH CHECK`. A raw `app.current_tenant` GUC is not an identity and cannot grant access.
      - **Assertion construction:** The application signs a canonical message containing the database name, authenticated PostgreSQL login, backend PID, current transaction ID, and tenant ID using HMAC-SHA256.
      - **Database verification:** A `SECURITY DEFINER` function with a fixed `search_path` recomputes the signature using a 32-byte key stored in `synapse_private.tenant_context_keys`. The runtime role can execute the verifier but has no schema or table access to the key.
      - **Forgery and replay resistance:** Changing the tenant GUC invalidates the signature. Reusing a captured signature on another backend or in a later transaction also fails. Missing, malformed, unavailable, or mismatched context returns false (fail closed).
-     - **Administrative cross-tenant access:** The verifier grants unscoped access only when the authenticated PostgreSQL session login is the configured migration/admin role and the explicit admin-bypass setting is enabled. A runtime login cannot assume that role; provisioning removes direct role memberships.
+     - **Administrative cross-tenant access:** The verifier grants unscoped access only when the authenticated PostgreSQL session login is the configured migration/admin role and the explicit admin-bypass setting is enabled. The runtime role has no direct or indirect role membership that would permit `SET ROLE` into a privileged role; startup checks `session_user` as well as `current_user`.
      - **Required secret:** Set `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` to exactly 64 hexadecimal characters (32 random bytes), generated for example with `openssl rand -hex 32`. The same value must be injected into every engine replica and the schema-migration process. Never commit it. The database stores a protected copy; startup fails if the configured value does not match. Do not rotate it without a coordinated maintenance migration and simultaneous application rollout.
      - **Migration-role database privilege:** The bootstrap provisioner grants `CREATE` on the current database to the configured migration/admin role so it can own the private `synapse_private` schema. The runtime role does not receive database-level `CREATE`; provisioning verifies that boundary.
      - **Required extension:** Install PostgreSQL `pgcrypto` as part of bootstrap provisioning alongside `vector` and `pg_trgm`.
      - **Structural controls:** The runtime role must still have `FORCE ROW LEVEL SECURITY`, `NOSUPERUSER`, `NOBYPASSRLS`, no table ownership, and no privileged role memberships. The engine and provisioning script verify these properties.
    - Isolation is regression-tested with the **actual runtime role** (not an admin/DBA), over raw
-     SQL and through the engine store: cross-tenant reads, missing context, cross-tenant
-     writes, DDL/`TRUNCATE` denial, and tenant-scoped delete. See
-     `tests/test_pgvector_integration.py::TestRuntimeRoleIsolation` plus the offline
+     SQL and through the engine store: cross-tenant reads/writes, missing/forged/replayed
+     context, login identity, role attributes and memberships, DDL/`TRUNCATE` denial,
+     and tenant-scoped delete. See `tests/test_pgvector_integration.py::TestRuntimeRoleIsolation`,
+     the startup-guard regressions in `tests/test_pgvector.py`, and the offline
      provisioning-contract tests in `tests/test_db_role_provisioning.py`.
 3. **Data Protection Model (combined protection)**:
    | Layer | `content` column | `content_plain` | tsvector / embeddings | Volume/Database |

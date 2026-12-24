@@ -20,7 +20,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.api.fastapi_server import app, security_manager, resolve_tenant
 from synapse_memory.core.auth import (
     APIKeyRecord,
     scope_satisfied,
@@ -161,7 +161,7 @@ class TestLegacyRawAdminRoleIsNotPrivileged(unittest.TestCase):
 
 
 class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
-    """A "*" binding is the ONLY way to span tenants without platform_admin."""
+    """Only canonical platform_admin principals may select across tenants."""
 
     def _record(self, tenant, role="developer"):
         return APIKeyRecord(
@@ -179,10 +179,19 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
             last_used_at=None,
         )
 
-    def test_wildcard_binding_may_select_any_tenant(self):
+    def test_wildcard_binding_cannot_select_other_tenants(self):
         wildcard = self._record("*")
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_b"))
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_c"))
+        self.assertFalse(tenant_selection_allowed(wildcard, None))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_b"))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_c"))
+
+    def test_wildcard_without_selector_is_forbidden(self):
+        from fastapi import HTTPException
+
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 403)
 
     def test_ordinary_binding_stays_inside_its_tenant(self):
         scoped = self._record("tenant_a")
@@ -193,6 +202,22 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         wildcard = self._record("*")
         self.assertFalse(scope_satisfied(wildcard, "auth:keys:create"))
         self.assertFalse(scope_satisfied(wildcard, "security:audit"))
+
+    def test_wildcard_request_is_forbidden_for_non_platform_principal(self):
+        from fastapi import HTTPException
+
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, "tenant_b")
+        self.assertEqual(caught.exception.status_code, 403)
+
+    def test_wildcard_request_requires_an_explicit_tenant(self):
+        from fastapi import HTTPException
+
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 403)
 
 
 if __name__ == "__main__":

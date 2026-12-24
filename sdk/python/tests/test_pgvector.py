@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from synapse_memory.core import pgvector_db
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 
 
@@ -47,6 +50,129 @@ class TestPGVectorMemoryStore(unittest.TestCase):
         self.assertGreater(len(results), 0)
         self.assertEqual(results[0]["id"], "mem_close")
         self.assertAlmostEqual(results[0]["cosine_similarity"], 1.0, places=3)
+
+    def test_fail_closed_mode_rejects_missing_postgres_driver(self):
+        with patch.object(pgvector_db, "HAS_PSYCOPG2", False):
+            with self.assertRaisesRegex(RuntimeError, "PostgreSQL driver is unavailable"):
+                PGVectorMemoryStore(
+                    auto_init=True,
+                    fail_closed=True,
+                    encryption_provider=object(),
+                )
+
+    def test_runtime_schema_guard_requires_direct_runtime_login(self):
+        class IdentityCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, _query):
+                return None
+
+            def fetchone(self):
+                return ("synapse_admin", "synapse_app")
+
+        class IdentityConnection:
+            def cursor(self):
+                return IdentityCursor()
+
+        store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+        store.runtime_role = "synapse_app"
+        connection = IdentityConnection()
+        store._get_connection = lambda: connection
+        store._return_connection = lambda _connection: None
+
+        with self.assertRaisesRegex(RuntimeError, "authenticate directly"):
+            store._verify_schema_present()
+
+    def test_runtime_schema_guard_rejects_privileged_role_attributes(self):
+        class RoleCursor:
+            def __init__(self, attributes):
+                self.attributes = attributes
+                self.query = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, _params=None):
+                self.query = query
+
+            def fetchone(self):
+                if "session_user" in self.query:
+                    return ("synapse_app", "synapse_app")
+                return self.attributes
+
+            def fetchall(self):
+                return []
+
+        class RoleConnection:
+            def __init__(self, attributes):
+                self._cursor = RoleCursor(attributes)
+
+            def cursor(self):
+                return self._cursor
+
+        safe = (False, False, False, False, True, False, False)
+        unsafe_cases = [
+            (True, False, False, False, True, False, False),   # SUPERUSER
+            (False, True, False, False, True, False, False),  # BYPASSRLS
+            (False, False, True, False, True, False, False),  # CREATEROLE
+            (False, False, False, True, True, False, False),  # CREATEDB
+            (False, False, False, False, False, False, False),# NOLOGIN
+            (False, False, False, False, True, True, False),  # INHERIT
+            (False, False, False, False, True, False, True),  # REPLICATION
+        ]
+        for attributes in unsafe_cases:
+            with self.subTest(attributes=attributes):
+                store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+                store.runtime_role = "synapse_app"
+                connection = RoleConnection(attributes)
+                store._get_connection = lambda: connection
+                store._return_connection = lambda _connection: None
+                with self.assertRaisesRegex(RuntimeError, "least-privilege contract"):
+                    store._verify_schema_present()
+
+    def test_runtime_schema_guard_rejects_role_memberships(self):
+        class MembershipCursor:
+            def __init__(self):
+                self.query = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, _params=None):
+                self.query = query
+
+            def fetchone(self):
+                if "session_user" in self.query:
+                    return ("synapse_app", "synapse_app")
+                return (False, False, False, False, True, False, False)
+
+            def fetchall(self):
+                if "pg_has_role" in self.query:
+                    return [("synapse_admin",)]
+                return []
+
+        class MembershipConnection:
+            def cursor(self):
+                return MembershipCursor()
+
+        store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+        store.runtime_role = "synapse_app"
+        connection = MembershipConnection()
+        store._get_connection = lambda: connection
+        store._return_connection = lambda _connection: None
+
+        with self.assertRaisesRegex(RuntimeError, "no direct or indirect role memberships"):
+            store._verify_schema_present()
 
     def test_fail_closed_mode_raises_on_connection_failure(self):
         from synapse_memory.core.pgvector_db import HAS_PSYCOPG2

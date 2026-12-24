@@ -19,6 +19,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.runtime_config import resolve_apply_db_schema
 from synapse_memory.core.embedder import SynapseEmbedder
 from synapse_memory.core.memory_manager import (
     DEFAULT_MAX_RECORD_LIMIT, MemoryManager, estimate_token_cost_upper_bound,
@@ -135,13 +136,15 @@ FAIL_CLOSED_DB = bool(DATABASE_URL) and not ALLOW_DB_FALLBACK
 # Gate demo/simulated routes (infrastructure fantasy metrics, licensing toy).
 # Production deployments MUST set ENABLE_DEMO_ROUTES=false.
 ENABLE_DEMO_ROUTES = os.environ.get("ENABLE_DEMO_ROUTES", "false" if IS_PRODUCTION else "true").lower() == "true"
-# Schema ownership topology. true (default) = the engine creates/upgrades its own
-# schema (single-role local/dev). false = "migrate-then-run": DDL + migrations are
-# performed ahead of start-up by the migration role, and the engine connects as a
-# least-privilege DML-only runtime role (scripts/provision_db_roles.py). Required
-# when the runtime role is a NON-owner without BYPASSRLS, because such a role
-# cannot execute DDL.
-APPLY_DB_SCHEMA = os.environ.get("SYNAPSE_APPLY_DB_SCHEMA", "true").lower() == "true"
+# Schema ownership topology. Local development defaults to single-role
+# bootstrap; production PostgreSQL always defaults to migrate-then-run and rejects
+# an explicit in-process schema bootstrap to keep the API away from the admin DSN.
+APPLY_DB_SCHEMA = resolve_apply_db_schema(
+    os.environ.get("SYNAPSE_APPLY_DB_SCHEMA"),
+    is_production=IS_PRODUCTION,
+    has_database_url=bool(DATABASE_URL),
+    storage_backend=STORAGE_BACKEND,
+)
 
 # Security & Distributed Identity Engine
 # When SYNAPSE_APPLY_DB_SCHEMA=false (least-privilege production topology), the
@@ -517,6 +520,12 @@ def resolve_tenant(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit tenant_id is required for admin cross-tenant operations."
+        )
+
+    if requested_tenant == "*":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A wildcard is not a concrete tenant ID."
         )
 
     if not tenant_selection_allowed(principal, requested_tenant):

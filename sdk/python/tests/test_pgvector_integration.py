@@ -300,6 +300,135 @@ class TestPGVectorIntegration(unittest.TestCase):
                 auto_init=True
             )
 
+    def test_upsert_cannot_reassign_memory_id_across_tenants(self):
+        memory_id = "tenant_collision_" + uuid.uuid4().hex
+        original = {
+            "id": memory_id,
+            "content": "tenant A original",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant_collision_a",
+        }
+        self.store.insert_memory(original)
+
+        replacement = dict(original)
+        replacement["tenant_id"] = "tenant_collision_b"
+        replacement["content"] = "tenant B attempted overwrite"
+        with self.assertRaises(Exception):
+            self.store.insert_memory(replacement)
+
+        stored_a = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        stored_b = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_b")
+        self.assertIsNotNone(stored_a)
+        self.assertEqual(stored_a["content"], "tenant A original")
+        self.assertIsNone(stored_b)
+
+        same_tenant_update = dict(original)
+        same_tenant_update["content"] = "tenant A valid update"
+        self.store.insert_memory(same_tenant_update)
+        stored_updated = self.store.get_memory_by_id(memory_id, tenant_id="tenant_collision_a")
+        self.assertIsNotNone(stored_updated)
+        self.assertEqual(stored_updated["content"], "tenant A valid update")
+
+    def test_supersession_links_cannot_cross_tenant_boundaries(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_a_" + suffix
+        tenant_b = "lineage_b_" + suffix
+        old_id = "lineage_old_" + suffix
+        new_a_id = "lineage_new_a_" + suffix
+        new_b_id = "lineage_new_b_" + suffix
+
+        def create(memory_id, tenant_id):
+            self.store.insert_memory({
+                "id": memory_id,
+                "content": "synthetic lineage record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            })
+
+        create(old_id, tenant_a)
+        create(new_b_id, tenant_b)
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            self.store.mark_superseded(old_id, old_id, tenant_id=tenant_a)
+        self.store.mark_superseded(old_id, new_b_id, tenant_id=tenant_a)
+        old = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(old)
+        self.assertIsNone(old.get("superseded_by"))
+
+        create(new_a_id, tenant_a)
+        self.store.mark_superseded(old_id, new_a_id, tenant_id=tenant_a)
+        updated = self.store.get_memory_by_id(old_id, tenant_id=tenant_a)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["superseded_by"], new_a_id)
+
+
+    def test_insert_lineage_references_must_be_same_tenant(self):
+        suffix = uuid.uuid4().hex
+        tenant_a = "lineage_insert_a_" + suffix
+        tenant_b = "lineage_insert_b_" + suffix
+        target_a = "lineage_insert_target_a_" + suffix
+        target_b = "lineage_insert_target_b_" + suffix
+
+        def create(memory_id, tenant_id, **metadata):
+            record = {
+                "id": memory_id,
+                "content": "synthetic lineage insert record",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": time.time(),
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+            }
+            record.update(metadata)
+            self.store.insert_memory(record)
+
+        create(target_a, tenant_a)
+        create(target_b, tenant_b)
+
+        for field in ("supersedes", "superseded_by"):
+            with self.assertRaisesRegex(RuntimeError, "memory_lineage_tenant_violation"):
+                create("foreign_" + field + "_" + suffix, tenant_a, **{field: target_b})
+
+            same_tenant_id = "same_" + field + "_" + suffix
+            create(same_tenant_id, tenant_a, **{field: target_a})
+            stored = self.store.get_memory_by_id(same_tenant_id, tenant_id=tenant_a)
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored[field], target_a)
+
+        with self.assertRaisesRegex(ValueError, "cannot reference the memory itself"):
+            create("self_reference_" + suffix, tenant_a, supersedes="self_reference_" + suffix)
+
+
+    def test_empty_tenant_scope_cannot_trigger_admin_wide_memory_operations(self):
+        tenant_a = "empty_scope_a_" + uuid.uuid4().hex
+        tenant_b = "empty_scope_b_" + uuid.uuid4().hex
+        memory_a = {
+            "id": "empty_scope_mem_a_" + uuid.uuid4().hex,
+            "content": "tenant A record",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_a,
+        }
+        memory_b = dict(memory_a)
+        memory_b["id"] = "empty_scope_mem_b_" + uuid.uuid4().hex
+        memory_b["tenant_id"] = tenant_b
+        self.store.insert_memory(memory_a)
+        self.store.insert_memory(memory_b)
+
+        self.assertEqual(self.store.count_memories(tenant_id=""), 0)
+        self.store.delete_memory(memory_a["id"], tenant_id="")
+        self.assertIsNotNone(self.store.get_memory_by_id(memory_a["id"], tenant_id=tenant_a))
+        self.assertEqual(self.store.clear_memories(tenant_id=""), 0)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_a), 1)
+        self.assertEqual(self.store.count_memories(tenant_id=tenant_b), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -547,10 +676,16 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         conn = psycopg2.connect(self.app_url)
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT current_user;")
-                self.assertEqual(cur.fetchone()[0], self.runtime_role)
+                cur.execute("SELECT session_user, current_user;")
+                session_user, current_user = cur.fetchone()
+                self.assertEqual(
+                    session_user, self.runtime_role,
+                    "runtime DSN must authenticate directly as the least-privilege runtime role",
+                )
+                self.assertEqual(current_user, self.runtime_role)
                 cur.execute(
-                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb "
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "rolcanlogin, rolinherit, rolreplication "
                     "FROM pg_roles WHERE rolname = %s;", (self.runtime_role,))
                 row = cur.fetchone()
                 self.assertIsNotNone(row, "runtime role does not exist")
@@ -558,6 +693,20 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 self.assertFalse(row[1], "runtime role must not have BYPASSRLS")
                 self.assertFalse(row[2], "runtime role must not have CREATEROLE")
                 self.assertFalse(row[3], "runtime role must not have CREATEDB")
+                self.assertTrue(row[4], "runtime role must have LOGIN")
+                self.assertFalse(row[5], "runtime role must have NOINHERIT")
+                self.assertFalse(row[6], "runtime role must have NOREPLICATION")
+                cur.execute(
+                    "SELECT granted.rolname FROM pg_roles AS granted "
+                    "WHERE granted.rolname <> %s "
+                    "AND pg_catalog.pg_has_role(%s, granted.oid, 'MEMBER') "
+                    "ORDER BY granted.rolname",
+                    (self.runtime_role, self.runtime_role),
+                )
+                self.assertEqual(
+                    cur.fetchall(), [],
+                    "runtime role must have no direct or indirect memberships because NOINHERIT does not prevent SET ROLE",
+                )
                 cur.execute(
                     "SELECT tableowner FROM pg_tables "
                     "WHERE schemaname='public' AND tablename='memories';")
@@ -919,6 +1068,27 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 self.assertEqual(ctx.exception.pgcode, "42501")
         finally:
             conn.close()
+
+    def test_unscoped_store_access_is_gated_by_authenticated_database_role(self):
+        """The runtime store's internal admin-bypass GUC must not grant all-tenant access."""
+        runtime = self._runtime_store()
+
+        # The migration/admin connection may intentionally enumerate the corpus.
+        self.assertEqual(self.admin.count_memories(), 3)
+
+        # The runtime setter sets app.admin_bypass_rls='on' for an unscoped
+        # call, but the verifier must still reject it because session_user is
+        # synapse_app rather than the configured migration/admin login.
+        self.assertEqual(runtime.count_memories(), 0)
+        self.assertEqual(runtime.get_all_memories(), [])
+        self.assertIsNone(runtime.get_memory_by_id("rt_a1"))
+        self.assertEqual(runtime.clear_memories(), 0)
+
+        # A subsequent tenant-scoped request remains functional and the
+        # attempted unscoped clear must not have modified either tenant.
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_A), 2)
+        self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
+        self.assertEqual(self.admin.count_memories(), 3)
 
     def test_runtime_start_refuses_to_run_without_provisioned_schema(self):
         """apply_schema=False with a missing schema must fail closed rather than
