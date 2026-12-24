@@ -876,7 +876,11 @@ def _record_api_key_lifecycle_event(
     resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
     return security_manager.log_audit_action(
         actor_key_id=principal.key_id,
-        tenant_id=(tenant_id if tenant_id is not None else principal.tenant_id or "default"),
+        tenant_id=(
+            tenant_id
+            if tenant_id is not None
+            else request.headers.get("X-Tenant-ID") or principal.tenant_id or "default"
+        ),
         action=action,
         resource=resource[:resource_limit],
         status=outcome,
