@@ -56,6 +56,32 @@ def _set_signed_tenant_context(cur, tenant_id):
     )
 
 
+def _set_signed_auth_context(cur, organization_id):
+    """Sign the PostgreSQL auth-function context exactly as the runtime does."""
+    raw_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_key):
+        raise RuntimeError("CI must configure a 32-byte SYNAPSE_TENANT_CONTEXT_HMAC_KEY")
+    cur.execute(
+        "SELECT pg_backend_pid(), session_user, current_database(), "
+        "pg_current_xact_id()::text"
+    )
+    backend_pid, session_user, database_name, transaction_id = cur.fetchone()
+    message = "\\n".join((
+        "synapse-memory-auth-v1",
+        str(database_name),
+        str(session_user),
+        str(backend_pid),
+        str(transaction_id),
+        organization_id,
+    )).encode("utf-8")
+    signature = hmac.new(bytes.fromhex(raw_key), message, hashlib.sha256).hexdigest()
+    cur.execute(
+        "SELECT set_config('app.auth_scope', %s, true), "
+        "set_config('app.auth_scope_signature', %s, true)",
+        (organization_id, signature),
+    )
+
+
 class TestPGVectorIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -107,6 +133,79 @@ class TestPGVectorIntegration(unittest.TestCase):
     def tearDown(self):
         if self.store.is_connected:
             self.store.clear_memories()
+
+    def test_v15_auth_functions_enforce_granular_privileges(self):
+        """Exercise the SECURITY DEFINER auth API through the real runtime DB role."""
+        organization_id = "org_v15_auth_function_test"
+        runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+        conn = self._app_connection()
+        created_key_id = f"v15-auth-{uuid.uuid4().hex}"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT session_user, current_user")
+                session_user, current_user = cur.fetchone()
+                self.assertEqual(session_user, runtime_role)
+                self.assertEqual(current_user, runtime_role)
+                _set_signed_auth_context(cur, organization_id)
+
+                common = (
+                    created_key_id,
+                    hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                    "v15-auth-function-test",
+                    organization_id,
+                    "proj_v15_auth_test",
+                    "tenant_v15_auth_test",
+                )
+                created_at = time.time()
+
+                # Runtime-signed tenant/org context must not be enough to mint
+                # audit capabilities or a platform administrator.
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        '["security:audit:read"]', "developer",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        '["memories:read"]', "platform_admin",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    common + (
+                        '["memories:read"]', "developer",
+                        None, created_at, None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (created_key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (created_key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def test_rls_isolation_and_cross_tenant_rejection(self):
         # 1. Tenant A inserts a memory
