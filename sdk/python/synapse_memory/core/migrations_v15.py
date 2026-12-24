@@ -114,27 +114,50 @@ def m15_granular_auth_scopes_postgres(cur: Any) -> None:
         $synapse_auth_create$;
     """)
 
-    cur.execute(
-        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-        "has_function_privilege(%s, p.oid, 'EXECUTE'), "
-        "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
-        "acldefault('f', p.proowner))) acl "
-        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
-        "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
-        (runtime_role,
-         "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)"),
-    )
-    function = cur.fetchone()
-    config = function[2] if function else None
-    if (
-        not function
-        or not bool(function[0])
-        or function[1] != migration_role
-        or "search_path=pg_catalog" not in str(config)
-        or not bool(function[3])
-        or bool(function[4])
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_revoke_key(p_key_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_revoke$
+        BEGIN
+            UPDATE public.api_keys AS k
+               SET is_active = 0
+             WHERE k.key_id = p_key_id
+               AND k.is_active = 1
+               AND public.synapse_auth_context_valid(k.organization_id);
+            RETURN FOUND;
+        END;
+        $synapse_auth_revoke$;
+    """)
+
+    # CREATE OR REPLACE must leave both functions migration-owned, fixed-path,
+    # executable by the runtime role, and unavailable to PUBLIC.
+    for signature in (
+        "public.synapse_auth_create_key(text,text,text,text,text,text,text,text,double precision,double precision,text)",
+        "public.synapse_auth_revoke_key(text)",
     ):
-        raise RuntimeError(
-            "v15 failed to preserve the migration-owned, fixed-search-path, "
-            "runtime-executable, non-PUBLIC auth key creation function"
+        cur.execute(
+            "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+            "has_function_privilege(%s, p.oid, 'EXECUTE'), "
+            "EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
+            "acldefault('f', p.proowner))) acl "
+            "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+            "FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+            (runtime_role, signature),
         )
+        function = cur.fetchone()
+        config = function[2] if function else None
+        if (
+            not function
+            or not bool(function[0])
+            or function[1] != migration_role
+            or "search_path=pg_catalog" not in str(config)
+            or not bool(function[3])
+            or bool(function[4])
+        ):
+            raise RuntimeError(
+                f"v15 failed to preserve the migration-owned, fixed-search-path, "
+                f"runtime-executable, non-PUBLIC function: {signature}"
+            )
