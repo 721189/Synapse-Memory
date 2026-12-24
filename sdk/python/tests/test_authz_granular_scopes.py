@@ -1029,6 +1029,44 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertTrue(valid, reason)
         self.assertEqual(record.key_id, target.key_id)
 
+    def test_auth_audit_flush_logs_exception_type_without_database_details(self):
+        previous_buffer = security_manager._audit_buffer
+        previous_flush_time = security_manager._last_audit_flush
+        audit_row = (
+            "audit_redaction_test",
+            time.time(),
+            "key_redaction_test",
+            "tenant_issue118_a",
+            "/test/audit-flush",
+            "READ",
+            "ALLOWED",
+            None,
+            None,
+        )
+        try:
+            with security_manager._auth_lock:
+                security_manager._audit_buffer = [audit_row]
+                with patch.object(
+                    security_manager,
+                    "_get_connection",
+                    side_effect=RuntimeError(
+                        "PRIVATE_DATABASE_DSN password=do-not-log"
+                    ),
+                ):
+                    with self.assertLogs("SynapseSecurity", level="WARNING") as captured:
+                        committed = security_manager._flush_audit_buffer_locked()
+
+            self.assertFalse(committed)
+            rendered_logs = "\\n".join(captured.output)
+            self.assertIn("error_type=RuntimeError", rendered_logs)
+            self.assertNotIn("PRIVATE_DATABASE_DSN", rendered_logs)
+            self.assertNotIn("do-not-log", rendered_logs)
+            self.assertIn(audit_row, security_manager._audit_buffer)
+        finally:
+            with security_manager._auth_lock:
+                security_manager._audit_buffer = previous_buffer
+                security_manager._last_audit_flush = previous_flush_time
+
     def test_concurrent_revoke_cannot_be_undone_by_inflight_auth_cache_fill(self):
         token, target = self.mint(
             tenant="tenant_issue118_a",
