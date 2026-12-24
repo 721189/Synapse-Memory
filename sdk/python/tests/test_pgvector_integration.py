@@ -1238,6 +1238,28 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             raw = psycopg2.connect(self.app_url)
             try:
                 with raw.cursor() as cur:
+                    # A valid tenant-bound context must not be able to persist
+                    # platform-managed granular scopes through the DB function.
+                    runtime_auth._set_auth_context(cur, org_a)
+                    cur.execute(
+                        "SELECT public.synapse_auth_create_key("
+                        "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            "key_forbidden_granular_" + suffix,
+                            "f" * 64,
+                            "forbidden granular scope",
+                            org_a,
+                            "auth_project_a",
+                            self.TENANT_A,
+                            '["auth:keys:list"]',
+                            "developer",
+                            None,
+                            time.time(),
+                            None,
+                        ),
+                    )
+                    self.assertFalse(cur.fetchone()[0])
+
                     cur.execute("SELECT * FROM public.synapse_auth_list_keys(NULL)")
                     self.assertEqual(cur.fetchall(), [])
                     cur.execute(
