@@ -478,7 +478,7 @@ class PGVectorMemoryStore:
                 if (
                     not subject_guard
                     or subject_guard[0] != "A"
-                    or int(subject_guard[1]) != 27
+                    or int(subject_guard[1]) != 31
                     or not bool(subject_guard[2])
                     or subject_guard[3] != self.admin_role
                     or "search_path=pg_catalog" not in str(guard_config)
