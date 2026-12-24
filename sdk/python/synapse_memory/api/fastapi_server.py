@@ -1826,16 +1826,19 @@ def create_api_key(
     if not allowed:
         raise HTTPException(status_code=403, detail=reason)
 
-    # Defense-in-depth: still re-validate the org/project/tenant bounding via the
-    # generic hierarchy check (system principals bypass it).
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target_org,
-        requested_project=payload.project_id,
-        requested_tenant=target_workspace,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    # Organization admins may create keys across projects/workspaces inside
+    # their own organization. can_create_api_key has already enforced that
+    # organization boundary and the role/scope delegation ceiling. Other roles
+    # retain the full org/project/tenant hierarchy check.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target_org,
+            requested_project=payload.project_id,
+            requested_tenant=target_workspace,
+        )
+        if not ok:
+            raise HTTPException(status_code=403, detail=reason)
 
     token, record = security_manager.generate_api_key(
         name=payload.name,
