@@ -33,7 +33,8 @@ class TestGranularAuthzScopes(unittest.TestCase):
                 pass
 
     def mint(self, *, org="org_issue118", project="proj_issue118",
-             tenant="tenant_issue118_a", role="workspace_admin", scopes=None):
+             tenant="tenant_issue118_a", role="workspace_admin", scopes=None,
+             ttl_days=365):
         token, record = security_manager.generate_api_key(
             name=f"issue118-{uuid.uuid4().hex[:10]}",
             organization_id=org,
@@ -41,6 +42,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             tenant_id=tenant,
             scopes=scopes or ["memories:read"],
             role=role,
+            ttl_days=ttl_days,
         )
         self._tokens.append((token, record))
         return token, record
@@ -345,6 +347,64 @@ class TestGranularAuthzScopes(unittest.TestCase):
             )
         }
 
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        after_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
+        self.assertEqual(after_ids, before_ids)
+
+    def test_rotation_preserves_original_expiry_deadline(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=0.02,
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        replacement_id = response.json()["data"]["key_id"]
+        replacement = next(
+            key for key in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            ) if key["key_id"] == replacement_id
+        )
+        self.assertLessEqual(replacement["expires_at"], target.expires_at)
+
+    def test_rotation_cannot_revive_an_expired_key(self):
+        _, target = self.mint(
+            tenant="tenant_issue118_a",
+            role="developer",
+            scopes=["memories:read"],
+            ttl_days=-0.01,
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="workspace_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        before_ids = {
+            row["key_id"]
+            for row in security_manager.list_api_keys(
+                organization_id=target.organization_id
+            )
+        }
         response = self.client.post(
             "/api/auth/keys/rotate",
             json={"key_id": target.key_id},
