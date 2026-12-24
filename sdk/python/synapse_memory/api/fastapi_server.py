@@ -2032,6 +2032,24 @@ def rotate_api_key(
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
     if not bool(old.get("is_active", True)):
         raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
+    rotation_ttl_days = 365.0
+    original_expiry = old.get("expires_at")
+    if original_expiry is not None:
+        try:
+            remaining_seconds = float(original_expiry) - time.time() - 1.0
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(
+                status_code=409,
+                detail="The target key has an invalid expiry and cannot be rotated.",
+            )
+        if remaining_seconds <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail="An expired API key cannot be rotated.",
+            )
+        # Keep the replacement's expiry at least one second before the
+        # original deadline to account for generation latency.
+        rotation_ttl_days = remaining_seconds / 86400.0
     # Organization admins are bounded by _authorize_api_key_target to their
     # own organization and may manage keys across its projects/workspaces.
     if effective_role(principal) != "organization_admin":
@@ -2050,7 +2068,7 @@ def rotate_api_key(
         tenant_id=old.get("tenant_id", principal.tenant_id),
         scopes=old.get("scopes", ["memories:read", "memories:write"]),
         role=old.get("role", "developer"),
-        ttl_days=365,
+        ttl_days=rotation_ttl_days,
     )
     try:
         revoked = security_manager.revoke_api_key(
