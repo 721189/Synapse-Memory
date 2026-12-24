@@ -435,6 +435,9 @@ class SecurityManager:
         # token_hash -> (expires_at, record, cached_at); cached_at drives the
         # periodic revalidation that bounds cross-replica revocation delay (F-10).
         self._key_cache: Dict[str, Tuple[float, APIKeyRecord, float]] = {}
+        # Monotonic generation prevents an in-flight authentication lookup
+        # from repopulating the cache after a local key revocation commits.
+        self._auth_cache_epoch = 0
         self._audit_buffer: List[
             Tuple[
                 str, float, Optional[str], Optional[str], str, str, str,
@@ -1370,6 +1373,12 @@ class SecurityManager:
             self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, record, "Authenticated"
 
+        # Capture the cache generation before the database lookup. If a local
+        # revocation commits while this lookup is in flight, its generation
+        # increment prevents this stale result from being cached afterwards.
+        with self._auth_lock:
+            cache_epoch = self._auth_cache_epoch
+
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
@@ -1481,7 +1490,7 @@ class SecurityManager:
                 )
                 return False, record, "API token is no longer active"
             conn.commit()
-            self._cache_key(token_hash, now, record)
+            self._cache_key(token_hash, now, record, expected_epoch=cache_epoch)
 
             self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip)
             return True, record, "Authenticated"
@@ -1507,9 +1516,27 @@ class SecurityManager:
                 return None
             return record
 
-    def _cache_key(self, token_hash: str, now: float, record: APIKeyRecord) -> None:
+    def _cache_key(
+        self,
+        token_hash: str,
+        now: float,
+        record: APIKeyRecord,
+        *,
+        expected_epoch: Optional[int] = None,
+    ) -> bool:
+        """Cache a validated key unless a local revocation raced the lookup.
+
+        Callers performing a database authentication lookup pass the generation
+        captured before that lookup. A mismatch means a revocation committed
+        while the lookup was in flight, so the stale record must not be cached.
+        Direct/internal cache seeding may omit the generation and uses the
+        current value under the same lock.
+        """
         with self._auth_lock:
+            if expected_epoch is not None and expected_epoch != self._auth_cache_epoch:
+                return False
             self._key_cache[token_hash] = (now + _AUTH_KEY_CACHE_TTL, record, now)
+            return True
 
     def close(self) -> None:
         """Flush buffered audit rows and drop in-process caches.
@@ -1607,6 +1634,10 @@ class SecurityManager:
                 revoked = cur.rowcount > 0
             conn.commit()
             if revoked:
+                # Invalidate any authentication lookup that started before this
+                # commit but has not yet reached its cache insertion point.
+                with self._auth_lock:
+                    self._auth_cache_epoch += 1
                 self._evict_cached_key(key_id)
             return revoked
         finally:
