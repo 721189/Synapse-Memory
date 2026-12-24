@@ -140,13 +140,13 @@ class SynapseClient:
                     method, url, json=payload, headers=self._headers(),
                     timeout=self.timeout, allow_redirects=False,
                 )
-            except requests.RequestException as exc:
+            except requests.RequestException:
                 if not safe:
                     raise SynapseError(
                         "Connection failed during an authenticated write; the outcome is unknown "
                         "and was not automatically retried.",
                         retryable=False,
-                    ) from exc
+                    ) from None
                 last_error = SynapseError("Connection failed while contacting Synapse API", retryable=True)
             else:
                 if 300 <= resp.status_code < 400:
@@ -191,11 +191,11 @@ class SynapseClient:
                 else:
                     try:
                         body = resp.json()
-                    except ValueError as exc:
+                    except ValueError:
                         raise SynapseError(
                             "Synapse API returned invalid JSON",
                             status=resp.status_code,
-                        ) from exc
+                        ) from None
                     if isinstance(body, dict) and "success" in body:
                         if not body["success"]:
                             # FastAPI error envelopes may omit "data"; reject them
