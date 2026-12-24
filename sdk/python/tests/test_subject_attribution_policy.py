@@ -514,3 +514,63 @@ def test_memory_manager_caches_successful_tenant_key_binding_check():
     manager.verify_subject_key_binding("tenant-cache-test")
     manager.verify_subject_key_binding("tenant-cache-test")
     assert service.tenants == ["tenant-cache-test"]
+
+
+def test_memory_delete_endpoint_returns_conflict_for_subject_attributed_row(monkeypatch):
+    from types import SimpleNamespace
+    from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+    class FakeStore:
+        def delete_memory(self, memory_id, tenant_id):
+            raise SubjectErasureRequiredError("internal guard detail")
+
+    monkeypatch.setattr(server, "store", FakeStore())
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    with pytest.raises(HTTPException) as raised:
+        server.delete_memory(
+            None, "mem-subject", None,
+            SimpleNamespace(key_id="test-key", tenant_id="tenant-test"),
+        )
+    assert raised.value.status_code == 409
+    assert "subject-erasure endpoint" in raised.value.detail
+    assert "internal guard detail" not in raised.value.detail
+
+
+def test_bulk_clear_endpoint_returns_conflict_for_subject_attributed_rows(monkeypatch):
+    from types import SimpleNamespace
+    from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+    class FakeStore:
+        def clear_memories(self, tenant_id):
+            raise SubjectErasureRequiredError("internal guard detail")
+
+    monkeypatch.setattr(server, "store", FakeStore())
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    with pytest.raises(HTTPException) as raised:
+        server.clear_memories(
+            None, None,
+            SimpleNamespace(key_id="test-key", tenant_id="tenant-test"),
+        )
+    assert raised.value.status_code == 409
+    assert "subject-attributed records" in raised.value.detail
+    assert "internal guard detail" not in raised.value.detail
+
+
+def test_legacy_gdpr_clear_endpoint_returns_conflict_for_subject_attributed_rows(monkeypatch):
+    from types import SimpleNamespace
+    from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+    class FakeStore:
+        def clear_memories(self, tenant_id):
+            raise SubjectErasureRequiredError("internal guard detail")
+
+    monkeypatch.setattr(server, "store", FakeStore())
+    monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
+    with pytest.raises(HTTPException) as raised:
+        server.gdpr_delete(
+            None, {},
+            SimpleNamespace(key_id="test-key", tenant_id="tenant-test"),
+        )
+    assert raised.value.status_code == 409
+    assert "subject-attributed records" in raised.value.detail
+    assert "internal guard detail" not in raised.value.detail
