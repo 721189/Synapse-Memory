@@ -538,6 +538,11 @@ def resolve_tenant(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Explicit tenant_id is required for wildcard-bound keys."
             )
+        if requested_tenant == "*":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Wildcard tenant bindings require a concrete tenant selection."
+            )
         return requested_tenant
 
     return principal.tenant_id or "default"
