@@ -241,7 +241,9 @@ inherit the caller's bindings); `scopes` (default
 `service`, `viewer`; default `developer`); `ttl_days` (1–3650, default
 365). The legacy `admin` role remains schema-compatible for a clear denial,
 but cannot be assigned. Wildcard tenant bindings (`tenant_id="*"`) may only
-be issued by platform administrators.
+be issued by platform administrators. Existing wildcard-bound non-platform
+keys are not grandfathered: cross-tenant requests are denied, and operators
+must rotate or revoke those credentials before upgrading.
 Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
 expires_at}`.
 
