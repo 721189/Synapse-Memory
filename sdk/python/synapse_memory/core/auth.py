@@ -1440,11 +1440,12 @@ class SecurityManager:
             # act across tenants; an "admin" role/scope on a workspace-bound key
             # no longer widens the boundary.
             if not tenant_selection_allowed(record, requested_tenant_id):
-                audit_tenant = (
-                    requested_tenant_id
-                    if requested_tenant_id and requested_tenant_id != "*"
-                    else (record.tenant_id if record.tenant_id != "*" else None)
-                )
+                if record.tenant_id == "*":
+                    audit_tenant = record.organization_id or None
+                elif requested_tenant_id and requested_tenant_id != "*":
+                    audit_tenant = requested_tenant_id
+                else:
+                    audit_tenant = record.tenant_id
                 self._log_audit(
                     record.key_id, audit_tenant, route, action,
                     "DENIED_TENANT_MISMATCH", client_ip
