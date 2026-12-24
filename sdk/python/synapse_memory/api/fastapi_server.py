@@ -2058,10 +2058,12 @@ def rotate_api_key(
         )
     except Exception as exc:
         try:
-            security_manager.revoke_api_key(
+            cleaned_up = security_manager.revoke_api_key(
                 record.key_id, organization_id=record.organization_id
             )
         except Exception:
+            cleaned_up = False
+        if not cleaned_up:
             logging.getLogger(__name__).critical(
                 "Failed to clean up replacement API key after rotation failure: %s",
                 record.key_id,
