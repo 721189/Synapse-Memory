@@ -154,7 +154,22 @@ class TestClientRetryPolicy(unittest.TestCase):
                         self.client._request(method, path)
 
                 self.assertNotIn(sensitive, str(caught.exception))
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertTrue(caught.exception.__suppress_context__)
                 self.assertEqual(request.call_count, expected_calls)
+
+    def test_invalid_json_response_does_not_expose_raw_body(self):
+        sensitive = "RAW-ERROR-BODY-DO-NOT-LEAK-2c9e"
+        response = FakeResponse(200, text=sensitive)
+        with patch.object(response, "json", side_effect=ValueError(sensitive)), patch.object(
+            self.client._session, "request", return_value=response
+        ):
+            with self.assertRaises(SynapseError) as caught:
+                self.client._request("GET", "/health")
+
+        self.assertNotIn(sensitive, str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
 
     def test_invalid_retry_settings_are_rejected(self):
         with self.assertRaises(ValueError):
