@@ -79,7 +79,8 @@ To help us triage and resolve the issue quickly, please include:
      migrations are run externally instead of with `--apply-migrations`, rerun
      the provisioner after migrations so it can grant and verify only the
      enumerated memories, trace, auth, and append-only tables. The provisioner
-     checks global and public-schema default ACLs for runtime/PUBLIC grants.
+     checks global and public-schema default ACLs for runtime/PUBLIC table grants
+     and function EXECUTE grants.
      It rejects a configuration where bootstrap and migration roles are the same.
    
    - The runtime role must authenticate directly as the configured runtime login:
