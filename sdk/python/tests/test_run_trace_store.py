@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
     RunNotFoundError,
+    RunTraceError,
     RunTraceStore,
 )
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
@@ -94,6 +95,65 @@ class TestRunTraceStore(unittest.TestCase):
         self.assertNotIn("private result", serialized)
         self.assertNotIn("cust-01", serialized)
         self.assertNotIn("customer_id", serialized)
+
+    def test_list_events_fails_closed_on_corrupt_or_unsupported_stored_metadata(self):
+        corrupt_payloads = (
+            "{",
+            "[]",
+            ' { "retrieval_id": "retrieval-01", "memory_evidence": [] } ',
+            '{"retrieval_id":"retrieval-01","memory_evidence":[],"retrieval_as_of":NaN}',
+            '{"retrieval_id":"retrieval-01","memory_evidence":[],"prompt":"PRIVATE_TRACE_FIELD"}',
+            '{"retrieval_id":"retrieval-01","memory_evidence":[{"memory_id":"memory-01","rank":1,"content":"PRIVATE_TRACE_FIELD"}]}',
+            '{"retrieval_id":"retrieval-01","retrieval_id":"attacker","memory_evidence":[]}',
+        )
+        for index, raw_metadata in enumerate(corrupt_payloads):
+            with self.subTest(index=index):
+                run = self._completed_run(f"trace-corrupt-metadata-{index}")
+                self._persist("tenant-alpha", run)
+                retrieval_event = next(
+                    event for event in self.traces.list_events("tenant-alpha", run.run_id)
+                    if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+                )
+
+                conn = self.backend._get_connection()
+                try:
+                    conn.execute(
+                        "UPDATE agent_run_events SET metadata_json = ? "
+                        "WHERE tenant_id = ? AND run_id = ? AND sequence_number = ?",
+                        (
+                            raw_metadata,
+                            "tenant-alpha",
+                            run.run_id,
+                            retrieval_event["sequence_number"],
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                with self.assertRaises(RunTraceError) as caught:
+                    self.traces.list_events("tenant-alpha", run.run_id)
+                self.assertNotIn("PRIVATE_TRACE_FIELD", str(caught.exception))
+                self.assertNotIn("attacker", str(caught.exception))
+
+    def test_list_events_rejects_metadata_on_non_retrieval_events(self):
+        run = self._completed_run("trace-non-retrieval-metadata")
+        self._persist("tenant-alpha", run)
+        first_event = self.traces.list_events("tenant-alpha", run.run_id)[0]
+
+        conn = self.backend._get_connection()
+        try:
+            conn.execute(
+                "UPDATE agent_run_events SET metadata_json = ? "
+                "WHERE tenant_id = ? AND run_id = ? AND sequence_number = ?",
+                ('{"unexpected":"PRIVATE_TRACE_FIELD"}', "tenant-alpha", run.run_id, first_event["sequence_number"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(RunTraceError):
+            self.traces.list_events("tenant-alpha", run.run_id)
 
     def test_create_run_and_event_replay_are_idempotent(self):
         run = self._completed_run("trace-idempotent")

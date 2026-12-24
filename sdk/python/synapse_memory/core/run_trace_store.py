@@ -747,6 +747,64 @@ class RunTraceStore:
             )
             return [self._run_result(_as_dict(cur, row)) for row in cur.fetchall()]
 
+    def _decode_stored_metadata(self, raw_metadata: Any, event_type: str) -> Dict[str, Any]:
+        """Parse and revalidate persisted metadata before exposing a trace event.
+
+        Database contents are not trusted merely because writes normally pass
+        through append_event: legacy rows, manual changes, or corruption may
+        violate the current metadata contract.
+        """
+        def reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+            result: Dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON object key")
+                result[key] = value
+            return result
+
+        def reject_nonstandard_constant(_value: str) -> None:
+            raise ValueError("non-standard JSON numeric constant")
+
+        try:
+            metadata = json.loads(
+                raw_metadata or "{}",
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_nonstandard_constant,
+            )
+            if not isinstance(metadata, dict):
+                raise ValueError("trace metadata must be a JSON object")
+            if event_type not in {item.value for item in RunEventType}:
+                raise ValueError("stored trace event type is unsupported")
+
+            if event_type != RunEventType.MEMORY_RETRIEVAL.value:
+                if metadata:
+                    raise ValueError("non-retrieval event metadata must be empty")
+                return {}
+
+            allowed_keys = {
+                "retrieval_id",
+                "memory_evidence",
+                "retrieval_as_of",
+                "protected_constraints_count",
+                "protected_constraints_token_cost",
+            }
+            if set(metadata) - allowed_keys:
+                raise ValueError("trace metadata contains unsupported fields")
+
+            # Reuse the ingestion validator so persisted retrieval evidence
+            # must satisfy exactly the same allowlists and value constraints.
+            canonical_json = self._safe_metadata(metadata, event_type)
+            normalized = json.loads(canonical_json)
+            if canonical_json != (raw_metadata or "{}"):
+                raise ValueError("stored trace metadata is not canonically serialized")
+            if normalized != metadata:
+                raise ValueError("stored trace metadata is not canonical")
+            return normalized
+        except (TypeError, ValueError, OverflowError):
+            raise RunTraceError(
+                "Stored agent trace metadata is invalid; trace retrieval aborted."
+            ) from None
+
     def list_events(
         self, tenant_id: str, run_id: str, *, limit: int = 100, offset: int = 0
     ) -> List[Dict[str, Any]]:
@@ -774,10 +832,8 @@ class RunTraceStore:
             result = []
             for row in cur.fetchall():
                 item = _as_dict(cur, row)
-                try:
-                    metadata = json.loads(item.pop("metadata_json") or "{}")
-                except (TypeError, ValueError):
-                    metadata = {}
+                raw_metadata = item.pop("metadata_json")
+                metadata = self._decode_stored_metadata(raw_metadata, item["event_type"])
                 item["timestamp"] = _iso_timestamp(item["timestamp"])
                 item["recorded_at"] = _iso_timestamp(item.pop("recorded_at"))
                 item["schema_version"] = int(item["schema_version"])
