@@ -1943,6 +1943,9 @@ def revoke_api_key(
             requested_tenant=target.get("tenant_id") or None,
         )
         if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
+            )
             raise HTTPException(status_code=403, detail=reason)
     if not bool(target.get("is_active", True)):
         _record_api_key_lifecycle_event(
