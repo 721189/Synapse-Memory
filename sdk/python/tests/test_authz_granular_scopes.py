@@ -175,6 +175,30 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertIn("require platform_admin", reason)
 
+        organization_admin = APIKeyRecord(
+            key_id="organization-admin",
+            key_hash="",
+            name="organization",
+            organization_id="org_issue118",
+            project_id="proj_issue118",
+            tenant_id="tenant_issue118_a",
+            scopes=["auth:keys:create"],
+            role="organization_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            organization_admin,
+            target_org="org_issue118",
+            target_workspace="*",
+            requested_role="developer",
+            requested_scopes=["memories:read"],
+        )
+        self.assertFalse(allowed)
+        self.assertIn("Wildcard tenant bindings require platform_admin", reason)
+
         platform_admin = APIKeyRecord(
             key_id="platform-admin",
             key_hash="",
@@ -197,6 +221,34 @@ class TestGranularAuthzScopes(unittest.TestCase):
             requested_scopes=["auth:keys:list", "security:audit:read"],
         )
         self.assertTrue(allowed, reason)
+        wildcard_allowed, wildcard_reason = can_create_api_key(
+            platform_admin,
+            target_org="org_issue118",
+            target_workspace="*",
+            requested_role="developer",
+            requested_scopes=["memories:read"],
+        )
+        self.assertTrue(wildcard_allowed, wildcard_reason)
+
+    def test_organization_admin_cannot_mint_wildcard_tenant_key(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "forbidden-global-tenant-key",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118",
+                "tenant_id": "*",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
 
     def test_environment_master_supports_only_explicit_granular_privileges(self):
         token = "test-env-master-token"
