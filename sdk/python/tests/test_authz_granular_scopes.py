@@ -327,7 +327,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     "name": "audited-create",
                     "organization_id": "org_issue118",
                     "project_id": "proj_issue118",
-                    "tenant_id": "tenant_issue118_a",
+                    "tenant_id": "tenant_issue118_b",
                     "role": "developer",
                     "scopes": ["memories:read"],
                 },
@@ -363,12 +363,24 @@ class TestGranularAuthzScopes(unittest.TestCase):
             created_key_id,
         )
         self.assertEqual(
+            audit.call_args_list[0].kwargs["tenant_id"],
+            "tenant_issue118_b",
+        )
+        self.assertEqual(
             audit.call_args_list[1].kwargs["resource"],
             revoke_target.key_id,
         )
         self.assertEqual(
+            audit.call_args_list[1].kwargs["tenant_id"],
+            "tenant_issue118_a",
+        )
+        self.assertEqual(
             audit.call_args_list[2].kwargs["resource"],
             f"{rotate_target.key_id}->{replacement_key_id}",
+        )
+        self.assertEqual(
+            audit.call_args_list[2].kwargs["tenant_id"],
+            "tenant_issue118_a",
         )
         self.assertNotIn(created_secret, repr(audit.call_args_list))
         self.assertNotIn(replacement_secret, repr(audit.call_args_list))
