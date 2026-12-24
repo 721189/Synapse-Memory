@@ -245,6 +245,10 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
                    'developer', 'service', 'viewer'
                )
                OR p_scopes IS NULL
+               OR p_created_at IS NULL
+               OR p_created_at::text IN ('NaN', 'Infinity', '-Infinity')
+               OR (p_expires_at IS NOT NULL
+                   AND p_expires_at::text IN ('NaN', 'Infinity', '-Infinity'))
                OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
                 RETURN FALSE;
             END IF;
@@ -269,8 +273,9 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
             END IF;
             IF (
                 p_role = 'platform_admin'
+                OR p_tenant_id = '*'
                 OR v_scopes ?| ARRAY['admin', 'security:audit', 'memories:trust']
-            ) AND v_scope <> '*' THEN
+            ) AND v_scope IS DISTINCT FROM '*' THEN
                 RETURN FALSE;
             END IF;
             INSERT INTO public.api_keys (
@@ -294,6 +299,11 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         SET search_path = pg_catalog
         AS $synapse_auth_touch$
         BEGIN
+            IF p_key_hash IS NULL OR length(p_key_hash) <> 64
+               OR p_last_used_at IS NULL
+               OR p_last_used_at::text IN ('NaN', 'Infinity', '-Infinity') THEN
+                RETURN FALSE;
+            END IF;
             UPDATE public.api_keys AS k
                SET last_used_at = p_last_used_at
              WHERE k.key_hash = p_key_hash
@@ -332,6 +342,8 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
         AS $synapse_auth_unattributed$
         BEGIN
             IF NOT public.synapse_auth_context_valid('*')
+               OR p_timestamp IS NULL
+               OR p_timestamp::text IN ('NaN', 'Infinity', '-Infinity')
                OR p_outcome IS NULL OR p_outcome NOT IN (
                 'DENIED_INVALID_KEY', 'DENIED_MISSING_TOKEN'
             ) OR p_id IS NULL OR length(p_id) > 128
