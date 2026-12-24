@@ -8,8 +8,8 @@ interface HeaderProps {
   stats: {
     totalMemories: number;
     quarantinedCount: number;
-    avgRetrievalLatencyMs: number;
-    totalTokenSavings: number;
+    avgRetrievalLatencyMs: number | null;
+    totalTokenSavings: number | null;
   };
   onOpenSettings: () => void;
 }
@@ -47,11 +47,11 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab, stats, 
             </div>
             <div className="flex items-center space-x-1.5">
               <Zap className="w-4 h-4 text-amber-400" />
-              <span>Latency: <strong className="text-white">{stats.avgRetrievalLatencyMs}ms</strong></span>
+              <span>Latency: <strong className="text-white">{stats.avgRetrievalLatencyMs === null ? '—' : `${stats.avgRetrievalLatencyMs}ms`}</strong></span>
             </div>
             <div className="flex items-center space-x-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Tokens Saved: <strong className="text-white">{stats.totalTokenSavings.toLocaleString()}</strong></span>
+              <span>Tokens Saved: <strong className="text-white">{stats.totalTokenSavings === null ? '—' : stats.totalTokenSavings.toLocaleString()}</strong></span>
             </div>
           </div>
 
