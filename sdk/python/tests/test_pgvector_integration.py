@@ -158,14 +158,23 @@ class TestPGVectorIntegration(unittest.TestCase):
                     "tenant_v15_auth_test",
                 )
                 created_at = time.time()
+                granular_scopes = [
+                    "auth:keys:list",
+                    "auth:keys:create",
+                    "auth:keys:revoke",
+                    "auth:keys:rotate",
+                    "security:audit:read",
+                    "security:audit:export",
+                    "security:audit:prune",
+                ]
 
                 # Runtime-signed tenant/org context must not be enough to mint
-                # audit capabilities or a platform administrator.
+                # any of the seven granular key-management/audit capabilities.
                 cur.execute(
                     "SELECT public.synapse_auth_create_key("
                     "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     common + (
-                        '["security:audit:read"]', "developer",
+                        json.dumps(granular_scopes), "developer",
                         None, created_at, None,
                     ),
                 )
@@ -205,15 +214,6 @@ class TestPGVectorIntegration(unittest.TestCase):
                 # Every granular operational scope must be recognized by the
                 # PostgreSQL v15 allowlist, but only under a signed system
                 # context. A tenant-signed request cannot mint the same set.
-                granular_scopes = [
-                    "auth:keys:list",
-                    "auth:keys:create",
-                    "auth:keys:revoke",
-                    "auth:keys:rotate",
-                    "security:audit:read",
-                    "security:audit:export",
-                    "security:audit:prune",
-                ]
                 privileged_key_id = f"v15-granular-{uuid.uuid4().hex}"
                 privileged_values = (
                     privileged_key_id,
