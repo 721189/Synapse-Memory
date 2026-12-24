@@ -105,6 +105,73 @@ class TestClientRetryPolicy(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
         sleep.assert_called_once_with(0.25)
 
+    def test_http_error_bodies_are_not_exposed_in_sdk_exceptions(self):
+        sensitive = "SUBJECT-PII-DO-NOT-LEAK-7f3c9a"
+        for status in (500, 503):
+            with self.subTest(status=status):
+                with patch.object(
+                    self.client._session,
+                    "request",
+                    return_value=FakeResponse(status, text=sensitive),
+                ) as request, patch("synapse_memory.client.time.sleep"):
+                    with self.assertRaises(SynapseError) as caught:
+                        self.client._request("GET", "/health")
+
+                self.assertEqual(caught.exception.status, status)
+                self.assertNotIn(sensitive, str(caught.exception))
+                self.assertEqual(request.call_count, 3 if status == 503 else 1)
+
+    def test_api_error_payload_is_not_exposed_in_sdk_exception(self):
+        sensitive = "SUBJECT-PII-DO-NOT-LEAK-API-ERROR"
+        with patch.object(
+            self.client._session,
+            "request",
+            return_value=FakeResponse(
+                200,
+                {"success": False, "error": sensitive},
+                text=sensitive,
+            ),
+        ):
+            with self.assertRaises(SynapseError) as caught:
+                self.client._request("GET", "/health")
+
+        self.assertNotIn(sensitive, str(caught.exception))
+        self.assertEqual(caught.exception.status, 200)
+
+    def test_request_paths_and_transport_exception_details_are_not_exposed(self):
+        sensitive = "SUBJECT-ID-DO-NOT-LEAK-8a21"
+        for method, path, expected_calls in (
+            ("GET", f"/api/agent-runs/{sensitive}", 3),
+            ("DELETE", f"/api/memories/{sensitive}", 1),
+        ):
+            with self.subTest(method=method):
+                with patch.object(
+                    self.client._session,
+                    "request",
+                    side_effect=requests.Timeout(f"failed request to {path}"),
+                ) as request, patch("synapse_memory.client.time.sleep"):
+                    with self.assertRaises(SynapseError) as caught:
+                        self.client._request(method, path)
+
+                self.assertNotIn(sensitive, str(caught.exception))
+                self.assertIsNone(caught.exception.__cause__)
+                if method == "DELETE":
+                    self.assertTrue(caught.exception.__suppress_context__)
+                self.assertEqual(request.call_count, expected_calls)
+
+    def test_invalid_json_response_does_not_expose_raw_body(self):
+        sensitive = "RAW-ERROR-BODY-DO-NOT-LEAK-2c9e"
+        response = FakeResponse(200, text=sensitive)
+        with patch.object(response, "json", side_effect=ValueError(sensitive)), patch.object(
+            self.client._session, "request", return_value=response
+        ):
+            with self.assertRaises(SynapseError) as caught:
+                self.client._request("GET", "/health")
+
+        self.assertNotIn(sensitive, str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+
     def test_invalid_retry_settings_are_rejected(self):
         with self.assertRaises(ValueError):
             SynapseClient(timeout=0)

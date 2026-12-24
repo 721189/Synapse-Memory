@@ -140,31 +140,33 @@ class SynapseClient:
                     method, url, json=payload, headers=self._headers(),
                     timeout=self.timeout, allow_redirects=False,
                 )
-            except requests.RequestException as exc:
+            except requests.RequestException:
                 if not safe:
                     raise SynapseError(
-                        f"Connection failed during {method} {path}; the write outcome is unknown "
+                        "Connection failed during an authenticated write; the outcome is unknown "
                         "and was not automatically retried.",
                         retryable=False,
-                    ) from exc
-                last_error = SynapseError(f"Connection failed: {exc}", retryable=True)
+                    ) from None
+                last_error = SynapseError("Connection failed while contacting Synapse API", retryable=True)
             else:
                 if 300 <= resp.status_code < 400:
                     raise SynapseError(
-                        f"Redirect refused for authenticated {method} {path}; "
+                        "Redirect refused for an authenticated request; "
                         "configure the final HTTPS endpoint directly.",
                         status=resp.status_code,
                     )
                 if resp.status_code in (429, 502, 503, 504):
                     if not safe:
                         raise SynapseError(
-                            f"Transient HTTP {resp.status_code} for non-replay-safe {method} {path}; "
+                            f"Transient HTTP {resp.status_code} for a non-replay-safe request; "
                             "automatic retry suppressed to avoid duplicate mutations.",
                             status=resp.status_code,
                             retryable=True,
                         )
+                    # Upstream error bodies may contain prompts, memory content, or
+                    # other tenant data. Never copy them into SDK exceptions.
                     last_error = SynapseError(
-                        f"Retryable {resp.status_code}: {resp.text[:200]}",
+                        f"Retryable HTTP {resp.status_code} from Synapse API",
                         status=resp.status_code,
                         retryable=True,
                     )
@@ -181,24 +183,29 @@ class SynapseClient:
                             except (TypeError, ValueError, OverflowError):
                                 retry_after = None
                 elif not resp.ok:
+                    # Do not expose untrusted upstream response bodies to callers.
                     raise SynapseError(
-                        f"Request failed {resp.status_code}: {resp.text[:500]}",
+                        f"Request failed with HTTP {resp.status_code}",
                         status=resp.status_code,
                     )
                 else:
                     try:
                         body = resp.json()
-                    except ValueError as exc:
+                    except ValueError:
                         raise SynapseError(
-                            f"API returned invalid JSON for {method} {path}",
+                            "Synapse API returned invalid JSON",
                             status=resp.status_code,
-                        ) from exc
-                    if isinstance(body, dict) and "success" in body and "data" in body:
+                        ) from None
+                    if isinstance(body, dict) and "success" in body:
                         if not body["success"]:
+                            # FastAPI error envelopes may omit "data"; reject them
+                            # regardless of shape and never expose their error field.
                             raise SynapseError(
-                                f"API error: {body.get('error')}", status=resp.status_code
+                                "Synapse API reported an unsuccessful request",
+                                status=resp.status_code,
                             )
-                        return body["data"]
+                        if "data" in body:
+                            return body["data"]
                     return body
 
             if attempt < max_attempts - 1:
