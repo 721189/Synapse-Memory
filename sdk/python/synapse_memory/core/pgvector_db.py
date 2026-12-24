@@ -1249,6 +1249,59 @@ class PGVectorMemoryStore:
             (tenant_id, refs_text, signature),
         )
 
+    def _set_subject_attribution_insert_context(
+        self, cur: Any, tenant_id: str, subject_ref: str, tombstone_ref: str
+    ) -> None:
+        """Authorize one attributed INSERT for this backend and transaction."""
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id is invalid for subject-attribution authorization")
+        if not isinstance(subject_ref, str) or re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", subject_ref
+        ) is None:
+            raise ValueError("subject_ref is invalid for subject-attribution authorization")
+        if not isinstance(tombstone_ref, str) or re.fullmatch(
+            r"t1:[a-f0-9]{64}", tombstone_ref
+        ) is None:
+            raise ValueError("tombstone_ref is invalid for subject-attribution authorization")
+
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, session_user AS session_user, "
+            "current_database() AS database_name, pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for subject-attribution authorization")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        fields = (
+            "synapse-memory-subject-attribution-insert-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            tenant_id,
+            subject_ref,
+            tombstone_ref,
+        )
+        message = "".join(
+            f"{len(field.encode('utf-8'))}:{field}" for field in fields
+        ).encode("utf-8")
+        signature = hmac.new(
+            self._tenant_context_hmac_key(), message, hashlib.sha256
+        ).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.subject_attribution_tenant', %s, true), "
+            "set_config('app.subject_attribution_subject_ref', %s, true), "
+            "set_config('app.subject_attribution_tombstone_ref', %s, true), "
+            "set_config('app.subject_attribution_signature', %s, true)",
+            (tenant_id, subject_ref, tombstone_ref, signature),
+        )
+
     @staticmethod
     def _fallback_tenant_matches(memory: Dict[str, Any], tenant_id: Optional[str]) -> bool:
         """Apply the same explicit tenant filter to offline cache operations."""
@@ -1368,6 +1421,10 @@ class PGVectorMemoryStore:
                     )
                     if cur.fetchone() is not None:
                         raise RuntimeError("subject_erased")
+                if subject_ref is not None:
+                    self._set_subject_attribution_insert_context(
+                        cur, tenant_id, subject_ref, tombstone_ref
+                    )
                 emb = memory.get("embedding", [])
                 if len(emb) != self.dimension:
                     raise RuntimeError(
