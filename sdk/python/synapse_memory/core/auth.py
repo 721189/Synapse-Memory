@@ -361,6 +361,14 @@ def can_create_api_key(
         if leaked and caller_role != "platform_admin":
             return False, f"Scope(s) {leaked} require platform_admin; caller is '{caller_role}'."
 
+    # A wildcard tenant binding is deployment-wide, not merely
+    # organization-wide: tenant IDs are not joined back to organizations by
+    # the memory store. Only platform administrators may issue that binding.
+    # Existing explicitly provisioned wildcard keys retain their documented
+    # request-time selection behavior.
+    if target_workspace == "*" and caller_role != "platform_admin":
+        return False, "Wildcard tenant bindings require platform_admin."
+
     # platform_admin is the only role that may mint across organizations.
     if caller_role == "platform_admin":
         return True, "Platform admin allowed."
@@ -1127,7 +1135,8 @@ class SecurityManager:
             )
             if self._is_postgres:
                 requires_system_scope = (
-                    record.role == "platform_admin"
+                    record.tenant_id == "*"
+                    or record.role == "platform_admin"
                     or bool(_ADMIN_ONLY_SCOPES.intersection(record.scopes))
                 )
                 if requires_system_scope:
