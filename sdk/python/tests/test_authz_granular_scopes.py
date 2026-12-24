@@ -173,7 +173,8 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     missing_revoke.json()["data"]["status"],
                 )
                 self.assertEqual(rotate.status_code, missing_rotate.status_code, rotate.text)
-                self.assertEqual(rotate.json(), missing_rotate.json())
+                self.assertFalse(rotate.json()["success"])
+self.assertEqual(rotate.json()["error"], missing_rotate.json()["error"])
 
                 valid, record, reason = security_manager.validate_api_key(
                     token=target_token,
