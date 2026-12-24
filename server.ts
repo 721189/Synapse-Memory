@@ -119,14 +119,30 @@ app.use(async (req, res, next) => {
   next();
 });
 
-proxy.on("error", (err, req, res) => {
-  // Silent fallback handling
+proxy.on("error", (_err, _req, res: any) => {
+  // Never leave an authenticated proxy request hanging or echo transport details.
+  if (!res || res.headersSent || res.writableEnded) {
+    res?.destroy?.();
+    return;
+  }
+  res.writeHead(503, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({
+    success: false,
+    error: "engine_unavailable",
+    detail: "The Python engine is unavailable.",
+  }));
 });
 
-// Forward /api/py to python FastAPI if called, otherwise fall back
-app.use("/api/py", (req, res, next) => {
+// Forward /api/py to python FastAPI if called, otherwise fail with a generic 503.
+app.use("/api/py", (req, res) => {
   proxy.web(req, res, { target: PYTHON_URL }, () => {
-    res.status(503).json({ error: "Python FastAPI backend currently offline. Use native /api endpoints." });
+    if (!res.headersSent && !res.writableEnded) {
+      res.status(503).json({
+        success: false,
+        error: "engine_unavailable",
+        detail: "The Python engine is unavailable.",
+      });
+    }
   });
 });
 
@@ -276,6 +292,27 @@ class EngineUnavailableError extends Error {
   }
 }
 
+function safeEngineErrorDetail(status: number): string {
+  switch (status) {
+    case 401:
+    case 403:
+      return "Authentication or authorization failed.";
+    case 400:
+    case 422:
+      return "The engine rejected the request.";
+    case 404:
+      return "The requested engine resource was not found.";
+    case 409:
+      return "The engine request conflicts with the current state.";
+    case 429:
+      return "The engine rate limit was exceeded.";
+    case 503:
+      return "The engine is temporarily unavailable.";
+    default:
+      return "The engine request failed.";
+  }
+}
+
 async function callPythonBackend(
   req: express.Request,
   endpoint: string,
@@ -310,13 +347,13 @@ async function callPythonBackend(
   try {
     const res = await fetch(url, { ...options, headers, signal: controller.signal });
     if (!res.ok) {
-      const errText = await res.text();
-      try {
-        const errJson = JSON.parse(errText);
-        return { error: true, status: res.status, detail: errJson.detail || errJson.error || errJson.data?.error || errText };
-      } catch {
-        return { error: true, status: res.status, detail: errText };
-      }
+      // Upstream error bodies may contain prompts, identifiers, provider diagnostics,
+      // or secrets. Preserve only the status class and an authored safe message.
+      return {
+        error: true,
+        status: res.status,
+        detail: safeEngineErrorDetail(res.status),
+      };
     }
     const body = await res.json();
     // Transparently unwrap the canonical Python envelope {success, data, request_id}
@@ -330,12 +367,12 @@ async function callPythonBackend(
     if (err?.code === 'ECONNREFUSED' || err?.cause?.code === 'ECONNREFUSED' || errStr.includes('fetch failed') || err?.name === 'AbortError') {
       // Silent fallback in development mode
     } else {
-      console.warn("Python backend connection notice:", err?.message || err);
+      console.warn("Python backend connection notice (error_type):", err?.name || "Error");
     }
     if (process.env.NODE_ENV === "production" && !process.env.ALLOW_LOCAL_FALLBACK) {
       // Typed so the terminal error middleware can answer 503 consistently
       // instead of letting an unhandled rejection escape (F-09).
-      throw new EngineUnavailableError(err?.message || "Python engine unreachable");
+      throw new EngineUnavailableError("Python engine unavailable");
     }
     return null;
   } finally {
@@ -1590,9 +1627,11 @@ async function startServer() {
     if (res.headersSent) return;
     const unavailable = err?.code === "ENGINE_UNAVAILABLE" || err?.status === 503;
     const status = unavailable ? 503 : (typeof err?.status === "number" ? err.status : 500);
+    // Do not log raw URLs (query strings can contain caller data) or exception
+    // messages (upstream libraries may embed request/response content).
     console.error(
-      `[gateway] ${req.method} ${req.originalUrl} -> ${status}`,
-      unavailable ? "engine unavailable" : (err?.message || err)
+      `[gateway] ${req.method} ${req.route?.path || "<unmatched>"} -> ${status}`,
+      `error_type=${typeof err?.name === "string" ? err.name : "Error"}`
     );
     res.status(status).json({
       success: false,
