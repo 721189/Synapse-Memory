@@ -232,7 +232,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
 
     def test_organization_admin_cannot_mint_wildcard_tenant_key(self):
         caller_token, _ = self.mint(
-            tenant="tenant_issue118_a",
+            tenant="*",
             role="organization_admin",
             scopes=["auth:keys:create"],
         )
@@ -249,13 +249,13 @@ class TestGranularAuthzScopes(unittest.TestCase):
                     "role": "developer",
                     "scopes": ["memories:read"],
                 },
-                headers=self.headers(caller_token, "tenant_issue118_a"),
+                headers=self.headers(caller_token, "tenant_issue118_b"),
             )
         self.assertEqual(response.status_code, 403, response.text)
         audit.assert_called_once()
         self.assertEqual(
             audit.call_args.kwargs["tenant_id"],
-            "tenant_issue118_a",
+            "tenant_issue118_b",
         )
 
     def test_platform_admin_can_mint_wildcard_tenant_key(self):
