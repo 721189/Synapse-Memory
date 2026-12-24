@@ -275,7 +275,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
             patch.object(security_manager, "get_audit_logs", return_value=[]) as get_logs,
             patch.object(security_manager, "export_audit_logs", return_value=[]) as export_logs,
             patch.object(security_manager, "prune_audit_logs", return_value=0) as prune_logs,
-            patch.object(security_manager, "log_audit_action", return_value=True),
+            patch.object(
+                security_manager, "log_audit_action", return_value=True
+            ) as audit_events,
         ):
             read = self.client.get("/api/auth/audit", headers=headers)
             export = self.client.get("/api/auth/audit/export", headers=headers)
@@ -288,6 +290,22 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(read.status_code, 200, read.text)
         self.assertEqual(export.status_code, 200, export.text)
         self.assertEqual(prune.status_code, 200, prune.text)
+        read_event = next(
+            call for call in audit_events.call_args_list
+            if call.kwargs.get("action") == "AUDIT_READ"
+        )
+        export_event = next(
+            call for call in audit_events.call_args_list
+            if call.kwargs.get("action") == "AUDIT_EXPORT"
+        )
+        for event, route in (
+            (read_event, "/api/auth/audit"),
+            (export_event, "/api/auth/audit/export"),
+        ):
+            self.assertEqual(event.kwargs["tenant_id"], "*")
+            self.assertEqual(event.kwargs["resource"], "auth_audit_logs")
+            self.assertEqual(event.kwargs["route"], route)
+            self.assertTrue(event.kwargs["force_flush"])
         get_logs.assert_called_once_with(
             limit=50, tenant_id=None, system_scope=True
         )
