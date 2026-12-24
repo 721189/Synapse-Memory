@@ -2,6 +2,22 @@
 
 This feature adds subject-scoped deletion and a signed evidence receipt to Synapse Memory. It is technical infrastructure, not a legal certification or a guarantee about systems outside the configured database.
 
+## Migration lineage and upgrade safety
+
+The integrated migration sequence assigns one immutable purpose to each version:
+v14 isolates API-key and authentication-audit tables, v15 updates database
+authorization functions for granular scopes, and v16 adds immutable
+subject-reference key-version bindings. The migration runner validates both
+version numbers and recorded migration names. If a database records a
+different migration name for an already-used version (for example, an
+experimental v14 subject-key-binding migration), migration fails closed.
+Do not edit `schema_migrations` by hand or continue with a mixed history.
+Back up the database, verify the recorded version/name and existing table
+schema, then use a reviewed recovery procedure that preserves existing
+key-binding data while applying the missing v14/v15 controls and v16
+migration. Re-run database-role provisioning and validate runtime RLS and
+grants before restoring traffic.
+
 ## 1. Configure subject-reference keys
 
 Generate at least 32 random bytes and base64-encode them:
