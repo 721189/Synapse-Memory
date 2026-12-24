@@ -1944,6 +1944,36 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
 
+    def test_runtime_role_cannot_insert_half_attributed_memory_with_raw_sql(self):
+        source_id = "pg_partial_attribution_source_" + uuid.uuid4().hex
+        rejected_id = "pg_partial_attribution_rejected_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, "partial_attribution_" + uuid.uuid4().hex)
+        self.store.insert_memory(
+            self._memory(source_id, self.tenant_id, None, None)
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "INSERT INTO public.memories "
+                        "(id, tenant_id, subject_ref, tombstone_ref, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, access_count, "
+                        "token_cost, embedding, feedback_multiplier) "
+                        "SELECT %s, tenant_id, %s, NULL, content, content_plain, category, "
+                        "confidence, created_at, last_accessed_at, access_count, token_cost, "
+                        "embedding, feedback_multiplier FROM public.memories WHERE id = %s",
+                        (rejected_id, subject_ref, source_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.store.delete_memory(source_id, tenant_id=self.tenant_id)
+
     def test_runtime_role_can_still_delete_unattributed_memory(self):
         memory_id = "pg_unattributed_delete_" + uuid.uuid4().hex
         self.store.insert_memory(
