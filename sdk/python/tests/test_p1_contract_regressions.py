@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,14 @@ from synapse_memory.core.migrations import run_migrations
 class TestApiValidationLimits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "44" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = security_manager.generate_api_key(
             name="Validation Key",
@@ -186,6 +195,10 @@ class TestApiKeyMinting(unittest.TestCase):
             role="platform_admin",
         )
         cls.headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_root"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
 
     def test_create_key_endpoint_mints_a_key(self):
         resp = self.client.post(
