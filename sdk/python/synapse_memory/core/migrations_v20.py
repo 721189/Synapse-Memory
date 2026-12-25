@@ -9,6 +9,25 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 def _m20_create_operations_sqlite(cur: Any) -> None:
     """Create the durable operation ledger and bind audit rows to operations."""
+    # The shared SQLite migration runner can initialize a fresh memory-store
+    # database before SecurityManager has created its auth tables. Bootstrap
+    # the audit table here as well so migration order is deterministic.
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_audit_logs (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            key_id TEXT,
+            tenant_id TEXT,
+            route TEXT NOT NULL,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            client_ip TEXT,
+            metadata_json TEXT,
+            operation_id TEXT
+        )
+        """
+    )
     columns = {row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()}
     if "operation_id" not in columns:
         cur.execute("ALTER TABLE auth_audit_logs ADD COLUMN operation_id TEXT")
