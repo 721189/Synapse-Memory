@@ -2259,19 +2259,20 @@ def prune_audit_trail(
             detail="Unscoped audit retention is restricted to system principals.",
         )
     scoped_tenant = None if system_scope else principal.tenant_id
-    deleted = security_manager.prune_audit_logs(
-        older_than_seconds=retention_seconds,
-        tenant_id=scoped_tenant,
-        system_scope=system_scope,
-    )
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=principal.tenant_id,
-        action="AUDIT_RETENTION_PRUNE",
-        resource="auth_audit_logs",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted, "older_than_days": days},
-    )
+    try:
+        deleted = security_manager.prune_audit_logs(
+            older_than_seconds=retention_seconds,
+            tenant_id=scoped_tenant,
+            system_scope=system_scope,
+            actor_key_id=principal.key_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit retention could not be durably recorded; no pruning was committed.",
+        ) from None
     return envelope({"deleted": deleted, "older_than_days": days}, request)
 
 
