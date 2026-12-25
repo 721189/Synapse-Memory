@@ -401,6 +401,73 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
+    def test_audit_pruning_and_its_audit_event_are_atomic(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "old-audit-row", 1.0, "old-actor", "tenant_alpha",
+                    "/old", "MEMORY_ACCESS", "SUCCESS", None, None,
+                ),
+            )
+            conn.execute("""
+                CREATE TRIGGER reject_prune_audit
+                BEFORE INSERT ON auth_audit_logs
+                WHEN NEW.action = 'AUDIT_RETENTION_PRUNE'
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected prune audit failure');
+                END
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.manager.prune_audit_logs(
+                older_than_seconds=0,
+                tenant_id="tenant_alpha",
+                actor_key_id="key_audit_admin",
+                route="/api/auth/audit/prune",
+            )
+        self.assertEqual(
+            self._rows("SELECT count(*) FROM auth_audit_logs WHERE id = 'old-audit-row'")[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE action = 'AUDIT_RETENTION_PRUNE'"
+            )[0][0],
+            0,
+        )
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DROP TRIGGER reject_prune_audit")
+            conn.commit()
+        finally:
+            conn.close()
+        deleted = self.manager.prune_audit_logs(
+            older_than_seconds=0,
+            tenant_id="tenant_alpha",
+            actor_key_id="key_audit_admin",
+            route="/api/auth/audit/prune",
+        )
+        self.assertEqual(deleted, 1)
+        self.assertEqual(
+            self._rows("SELECT count(*) FROM auth_audit_logs WHERE id = 'old-audit-row'")[0][0],
+            0,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs "
+                "WHERE action = 'AUDIT_RETENTION_PRUNE' AND key_id = 'key_audit_admin'"
+            )[0][0],
+            1,
+        )
+
     def test_expired_secret_is_not_returned_or_regenerated(self):
         first = self._create(idem="create-expiry-operation-0001")
         conn = sqlite3.connect(self.db_path)
