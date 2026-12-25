@@ -6,11 +6,13 @@ import unittest
 import sqlite3
 from unittest.mock import patch
 
-from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS
+from synapse_memory.core.migrations import (
+    run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS,
+    _m11_receipt_head_advance_postgres,
+)
 from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
 from synapse_memory.core.migrations_v15 import m15_granular_auth_scopes_postgres
 from synapse_memory.core.migrations_v16 import m16_subject_ref_key_bindings_postgres
-from synapse_memory.core.migrations import _m11_receipt_head_advance_postgres
 
 
 class _RecordingMigrationCursor:
