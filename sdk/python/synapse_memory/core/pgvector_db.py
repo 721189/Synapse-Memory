@@ -485,7 +485,7 @@ class PGVectorMemoryStore:
                     or int(subject_guard[1]) != 31
                     or not bool(subject_guard[2])
                     or subject_guard[3] != self.admin_role
-                    or "search_path=pg_catalog" not in str(guard_config)
+                    or list(guard_config or []) != ["search_path=pg_catalog"]
                     or set(subject_guard[5] or ()) != {"subject_ref", "tombstone_ref"}
                     or bool(subject_guard[6])
                     or subject_guard[7] != "synapse_guard_subject_memory_attribution"
