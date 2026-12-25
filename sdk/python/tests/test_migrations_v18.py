@@ -27,9 +27,9 @@ class _Cursor:
 
 class TestDatabaseStrictAttributionMigration(unittest.TestCase):
     def test_v18_is_registered_as_current_forward_migration(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
-        self.assertEqual(MIGRATIONS[-1].version, 18)
-        self.assertEqual(MIGRATIONS[-1].name, "database_subject_attribution_policy")
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
+        self.assertEqual(MIGRATIONS[-2].version, 18)
+        self.assertEqual(MIGRATIONS[-2].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-1].sqlite)
         self.assertIsNotNone(MIGRATIONS[-1].postgres)
 
