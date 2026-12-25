@@ -924,7 +924,6 @@ class SecurityManager:
                     "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'SELECT'), "
                     "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'INSERT'), "
                     "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'UPDATE'), "
-                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'DELETE'), "
                     "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'REFERENCES') "
                     "FROM pg_catalog.pg_attribute a "
                     "WHERE a.attrelid = 'public.auth_key_operations'::regclass "
