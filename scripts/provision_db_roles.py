@@ -968,6 +968,59 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                             + admin_role
                             + ", fixed-search-path, executable by runtime role, and not executable by PUBLIC"
                         )
+                # v20 operation-ledger boundary: keep the owner subject to RLS
+                # and verify every SECURITY DEFINER entry point remains narrow.
+                if "auth_key_operations" in existing_auth_tables:
+                    ledger_state = _fetchone(
+                        cur,
+                        "SELECT c.relrowsecurity, c.relforcerowsecurity, "
+                        "pg_catalog.pg_get_userbyid(c.relowner), "
+                        "r.rolsuper, r.rolbypassrls "
+                        "FROM pg_catalog.pg_class c "
+                        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                        "JOIN pg_catalog.pg_roles r ON r.rolname = %s "
+                        "WHERE n.nspname = 'public' AND c.relname = 'auth_key_operations' "
+                        "AND c.relkind = 'r'",
+                        (admin_role,),
+                    )
+                    if (
+                        not ledger_state or not bool(ledger_state[0])
+                        or not bool(ledger_state[1])
+                        or ledger_state[2] != admin_role
+                        or bool(ledger_state[3]) or bool(ledger_state[4])
+                    ):
+                        failures.append(
+                            "public.auth_key_operations must be migration-owned, "
+                            "RLS-enabled and FORCE RLS; owner must not be SUPERUSER/BYPASSRLS"
+                        )
+                    v20_functions = (
+                        "public.synapse_auth_lookup_key_operation(text,text,text,text)",
+                        "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
+                        "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
+                        "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
+                    )
+                    for signature in v20_functions:
+                        function_row = _fetchone(
+                            cur,
+                            "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                            "p.proconfig, pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                            "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                            "pg_catalog.acldefault('f', p.proowner))) acl "
+                            "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                            "FROM pg_catalog.pg_proc p WHERE p.oid = "
+                            "pg_catalog.to_regprocedure(%s)",
+                            (runtime_role, signature),
+                        )
+                        if (
+                            not function_row or not bool(function_row[0])
+                            or function_row[1] != admin_role
+                            or list(function_row[2] or []) != ["search_path=pg_catalog"]
+                            or not bool(function_row[3]) or bool(function_row[4])
+                        ):
+                            failures.append(
+                                signature + " must be migration-owned SECURITY DEFINER, "
+                                "fixed-search-path, runtime-executable and not PUBLIC-executable"
+                            )
             elif verify_only:
                 failures.append(
                     "auth tables are missing; apply schema migration v14 before runtime-role verification"
