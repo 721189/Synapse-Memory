@@ -189,6 +189,7 @@ def _m20_create_operations_postgres(
         AS $synapse_auth_operation_lookup$
         DECLARE
             v_operation public.auth_key_operations%ROWTYPE;
+            v_now double precision;
         BEGIN
             IF p_actor_key_id IS NULL OR length(p_actor_key_id) > 128
                OR p_idempotency_hash IS NULL OR p_idempotency_hash !~ '^[0-9a-f]{64}$'
@@ -207,6 +208,43 @@ def _m20_create_operations_postgres(
             IF v_operation.organization_id <> p_organization_id
                OR v_operation.tenant_id <> p_tenant_id THEN
                 RETURN pg_catalog.jsonb_build_object('scope_conflict', TRUE);
+            END IF;
+            IF v_operation.action = 'API_KEY_CREATE'
+               AND v_operation.outcome = 'CREATED'
+               AND v_operation.secret_ciphertext IS NOT NULL
+               AND (
+                    v_operation.secret_expires_at IS NULL
+                    OR v_operation.secret_expires_at <=
+                       EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())
+               ) THEN
+                v_now := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp());
+                UPDATE public.auth_key_operations
+                   SET secret_key_id = NULL,
+                       secret_nonce = NULL,
+                       secret_ciphertext = NULL,
+                       secret_expires_at = NULL,
+                       updated_at = v_now
+                 WHERE operation_id = v_operation.operation_id
+                   AND secret_ciphertext IS NOT NULL
+                RETURNING * INTO v_operation;
+                IF FOUND THEN
+                    INSERT INTO public.auth_audit_logs (
+                        id, timestamp, key_id, tenant_id, route, action,
+                        outcome, client_ip, metadata_json, operation_id
+                    ) VALUES (
+                        'audit_' || v_operation.operation_id || '_recovery_expired',
+                        v_now, v_operation.actor_key_id, v_operation.tenant_id,
+                        '/api/auth/keys/create/recovery-expire',
+                        'API_KEY_CREATE', 'API_KEY_CREATE:RECOVERY_EXPIRED',
+                        NULL,
+                        pg_catalog.jsonb_build_object(
+                            'operation_id', v_operation.operation_id,
+                            'target_key_id', v_operation.target_key_id,
+                            'reason', 'recovery_window_expired'
+                        )::text,
+                        v_operation.operation_id
+                    );
+                END IF;
             END IF;
             RETURN pg_catalog.jsonb_build_object(
                 'operation_id', v_operation.operation_id,
