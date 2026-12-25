@@ -1040,7 +1040,7 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
             not verification
             or not bool(verification[0])
             or verification[1] != migration_role
-            or "search_path=pg_catalog" not in str(verifier_config)
+            or list(verifier_config or []) != ["search_path=pg_catalog"]
             or bool(verification[3])
             or bool(verification[4])
             or not bool(verification[5])
