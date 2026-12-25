@@ -119,6 +119,35 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
                     runtime_role="synapse_app",
                 )
 
+    def test_migration_rejects_conditional_strict_insert_trigger(self):
+        cursor = _Cursor([
+            ("synapse_admin", "synapse_admin"),
+            ("synapse_admin",),
+            (0,),
+            (None,),
+            (True,),
+            (False,),
+            (
+                "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
+                False, "synapse_require_subject_attribution", True, "",
+                STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE,
+                False,
+            ),
+        ])
+        with patch.dict(os.environ, {
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "true",
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+        }):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "database subject-attribution guard invariant failed",
+            ):
+                m18_subject_attribution_policy_postgres(
+                    cursor,
+                    expected_admin_role="synapse_admin",
+                    runtime_role="synapse_app",
+                )
+
     def test_migration_rejects_replaced_trigger_body(self):
         cursor = _Cursor([
             ("synapse_admin", "synapse_admin"),
