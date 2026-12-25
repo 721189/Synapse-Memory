@@ -55,12 +55,17 @@ class TestProductionDimension(unittest.TestCase):
     def test_3072_dimensional_hnsw_index_insert_and_query(self) -> None:
         import psycopg2
 
+        apply_schema = (
+            os.environ.get("SYNAPSE_APPLY_DB_SCHEMA", "true").strip().lower()
+            not in {"0", "false", "no", "off"}
+        )
         store = PGVectorMemoryStore(
             connection_string=DATABASE_URL,
             dimension=3072,
             fail_closed=True,
-            admin_role="synapse_test",
-            runtime_role="synapse_test",
+            apply_schema=apply_schema,
+            admin_role=os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"),
+            runtime_role=os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app"),
         )
         self.assertTrue(store.is_connected, "pgvector store failed to connect")
         tenant = "tenant_3072_ci"
