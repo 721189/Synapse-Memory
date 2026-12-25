@@ -328,7 +328,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 18)
+            self.assertEqual(version, 19)
         finally:
             conn.close()
 
@@ -583,12 +583,12 @@ class TestMigrations(unittest.TestCase):
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v19"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v20"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
 
 
 
