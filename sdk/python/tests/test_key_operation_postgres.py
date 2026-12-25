@@ -174,6 +174,102 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 route="/api/auth/keys/create",
             )
 
+    def test_create_retry_after_new_manager_instance_recovers_same_secret(self):
+        idem = "postgres-restart-operation-000001"
+        first = self._create(idem)
+        restarted = SecurityManager(
+            connection_string=self.runtime_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        try:
+            retry = restarted.create_api_key_operation(
+                name="postgres-lifecycle-test",
+                organization_id=self.organization_id,
+                project_id="project_" + self.organization_id,
+                tenant_id=self.tenant_id,
+                scopes=["memories:read", "memories:write"],
+                role="developer",
+                ttl_days=30,
+                owner_id=self.actor_key_id,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=idem,
+                route="/api/auth/keys/create",
+                client_ip="127.0.0.1",
+            )
+            self.assertTrue(retry["replayed"])
+            self.assertEqual(first["operation_id"], retry["operation_id"])
+            self.assertEqual(first["api_key"], retry["api_key"])
+            count = self._admin_rows(
+                "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0]
+            self.assertEqual(count, 1)
+        finally:
+            restarted.close()
+            if getattr(restarted, "_pool", None) is not None:
+                restarted._pool.closeall()
+
+    def test_create_audit_insert_failure_rolls_back_key_and_operation(self):
+        suffix = uuid.uuid4().hex
+        function_name = "reject_keyops_audit_" + suffix
+        trigger_name = "reject_keyops_audit_trigger_" + suffix
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE FUNCTION public.{function_name}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $body$
+                    BEGIN
+                        IF NEW.operation_id IS NOT NULL THEN
+                            RAISE EXCEPTION 'injected key-operation audit failure';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $body$
+                    """
+                )
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER {trigger_name}
+                    BEFORE INSERT ON public.auth_audit_logs
+                    FOR EACH ROW EXECUTE FUNCTION public.{function_name}()
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaises(Exception):
+                self._create("postgres-rollback-operation-" + suffix)
+            key_count = self._admin_rows(
+                "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0]
+            operation_count = self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0]
+            self.assertEqual(key_count, 0)
+            self.assertEqual(operation_count, 0)
+        finally:
+            conn = psycopg2.connect(self.admin_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"DROP TRIGGER IF EXISTS {trigger_name} ON public.auth_audit_logs"
+                    )
+                    cur.execute(
+                        f"DROP FUNCTION IF EXISTS public.{function_name}()"
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
     def test_revoke_and_audit_commit_in_one_transaction(self):
         created = self._create("postgres-create-before-revoke-0001")
         key_id = created["result"]["key_id"]
