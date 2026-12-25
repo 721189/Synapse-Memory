@@ -2187,6 +2187,12 @@ class SecurityManager:
         caller's own role (see _can_delegate) is validated by the route that
         invokes this method.
         """
+        if self.fail_closed:
+            raise RuntimeError(
+                "Non-idempotent key creation is disabled in fail-closed mode; "
+                "use create_api_key_operation()."
+            )
+
         key_id = f"key_{secrets.token_hex(6)}"
         secret_part = secrets.token_urlsafe(32)
         full_token = f"syn_live_{key_id}_{secret_part}"
@@ -2760,6 +2766,11 @@ class SecurityManager:
         self, key_id: str, organization_id: Optional[str] = None
     ) -> bool:
         """Revoke a key only inside the signed organization scope (PostgreSQL)."""
+        if self.fail_closed:
+            raise RuntimeError(
+                "Non-idempotent key revocation is disabled in fail-closed mode; "
+                "use revoke_api_key_operation()."
+            )
         conn = self._get_connection()
         try:
             cur = conn.cursor()
