@@ -38,6 +38,7 @@ def _safe_error_type(error: BaseException) -> str:
     name = type(error).__name__
     return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) else "Exception"
 
+
 try:
     import psycopg2
     from psycopg2 import pool
@@ -51,8 +52,6 @@ except ImportError:
 
 
 @dataclass
-
-
 class APIKeyRecord:
     key_id: str
     key_hash: str
@@ -73,8 +72,6 @@ class APIKeyRecord:
 
 
 @dataclass
-
-
 class AuthAuditLog:
     id: str
     timestamp: float
@@ -85,6 +82,7 @@ class AuthAuditLog:
     outcome: str  # ALLOWED, DENIED_INVALID_KEY, DENIED_EXPIRED, DENIED_REVOKED, DENIED_INSUFFICIENT_SCOPE, DENIED_TENANT_MISMATCH
     client_ip: Optional[str] = None
     metadata_json: Optional[str] = None
+
 
 # Canonical role hierarchy: higher index = more privilege. A principal may only
 # delegate down (or within) this hierarchy, never up, and never to a role whose
