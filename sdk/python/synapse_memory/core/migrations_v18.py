@@ -210,7 +210,8 @@ def m18_subject_attribution_policy_postgres(
                p.proname,
                p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype,
                pg_catalog.pg_get_function_identity_arguments(p.oid),
-               p.prosrc
+               p.prosrc,
+               t.tgqual IS NULL
         FROM pg_catalog.pg_trigger t
         JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -229,6 +230,7 @@ def m18_subject_attribution_policy_postgres(
         or not bool(guard[7]) or guard[8] != ""
         or " ".join(str(guard[9]).split())
         != " ".join(STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE.split())
+        or not bool(guard[10])
     ):
         raise RuntimeError("v18 database subject-attribution guard invariant failed")
 
