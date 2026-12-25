@@ -237,6 +237,43 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 2)
         self.assertEqual(self._count("auth_audit_logs"), 3)
 
+    def test_only_one_pending_rotation_can_exist_for_a_target_key(self):
+        created = self._create(idem="create-before-competing-rotations-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-unique-target-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.manager.rotate_api_key_operation(
+                old=old, actor_key_id="other_actor",
+                idempotency_key="rotate-unique-target-operation-0002",
+                route="/api/auth/keys/rotate",
+            )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION' "
+                "AND target_key_id = ?",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("api_keys"), 2)
+        self.assertEqual(first["status"], "PENDING_CONFIRMATION")
+
     def test_rotation_confirmation_requires_exact_replacement_key_hash(self):
         created = self._create(idem="create-before-rotate-proof-0001")
         old = {
