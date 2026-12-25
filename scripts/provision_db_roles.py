@@ -1430,6 +1430,9 @@ def main(argv=None):
         for item in failures:
             print("  - " + item)
         return 1
+    if args.skip_verify:
+        print("VERIFICATION SKIPPED: provisioning is unverified; refusing a success exit.")
+        return 1
     if args.verify_only:
         print("Invariant holds: " + args.runtime_role + " is a NON-owner, "
               "NOBYPASSRLS, NOSUPERUSER, DML-only role.")
