@@ -731,14 +731,14 @@ class SecurityManager:
         conn = self._get_connection()
         try:
             cur = conn.cursor()
-            required_tables = ("api_keys", "auth_audit_logs")
+            required_tables = ("api_keys", "auth_audit_logs", "auth_key_operations")
             for table in required_tables:
                 if self._is_postgres:
                     cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
                     row = cur.fetchone()
                     if not row or row[0] is None:
                         raise RuntimeError(
-                            f"Auth table 'public.{table}' is missing. Apply schema migration v14 "
+                            f"Auth table 'public.{table}' is missing. Apply schema migrations v14 and v20 "
                             "before starting the engine with SYNAPSE_APPLY_DB_SCHEMA=false."
                         )
                 else:
@@ -757,7 +757,7 @@ class SecurityManager:
                     "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
                     "pg_get_userbyid(c.relowner) "
                     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname = 'public' AND c.relname IN ('api_keys', 'auth_audit_logs') "
+                    "WHERE n.nspname = 'public' AND c.relname IN ('api_keys', 'auth_audit_logs', 'auth_key_operations') "
                     "AND c.relkind = 'r'"
                 )
                 relations = {row[0]: row for row in cur.fetchall()}
@@ -784,12 +784,14 @@ class SecurityManager:
                 by_table: Dict[str, List[Any]] = {
                     "api_keys": [],
                     "auth_audit_logs": [],
+                    "auth_key_operations": [],
                 }
                 for policy in policies:
                     by_table[policy[6]].append(policy)
                 for table, policy_name in (
                     ("api_keys", "auth_api_keys_org_policy"),
                     ("auth_audit_logs", "auth_audit_logs_tenant_policy"),
+                    ("auth_key_operations", "auth_key_operations_tenant_policy"),
                 ):
                     rows = by_table[table]
                     if len(rows) != 1:
@@ -882,6 +884,22 @@ class SecurityManager:
                         "on public.auth_audit_logs."
                     )
 
+                cur.execute(
+                    "SELECT has_table_privilege(current_user, 'public.auth_key_operations', 'SELECT'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'INSERT'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'UPDATE'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'DELETE'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'TRUNCATE'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'REFERENCES'), "
+                    "has_table_privilege(current_user, 'public.auth_key_operations', 'TRIGGER')"
+                )
+                operation_privileges = cur.fetchone()
+                if not operation_privileges or any(bool(value) for value in operation_privileges):
+                    raise RuntimeError(
+                        "Security violation: runtime role must not have direct privileges "
+                        "on public.auth_key_operations; use the validated SECURITY DEFINER functions."
+                    )
+
                 expected_functions = (
                     "public.synapse_auth_context_valid(text)",
                     "public.synapse_auth_has_any_keys()",
@@ -892,6 +910,8 @@ class SecurityManager:
                     "public.synapse_auth_revoke_key(text)",
                     "public.synapse_auth_append_unattributed(text,double precision,text,text,text,text)",
                     "public.synapse_auth_prune_audit_logs(text,double precision)",
+                    "public.synapse_auth_lookup_key_operation(text,text,text,text)",
+                    "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
                 )
                 for signature in expected_functions:
                     cur.execute(
@@ -918,6 +938,19 @@ class SecurityManager:
                             "owned by the migration role, fixed-search-path, and executable "
                             "by the runtime role."
                         )
+
+                # Schema v20 is accepted only when the runtime can invoke the two
+                # narrowly scoped operation functions; function metadata is checked
+                # above and the table remains inaccessible directly.
+                cur.execute(
+                    "SELECT a.attname FROM pg_catalog.pg_attribute a "
+                    "WHERE a.attrelid = 'public.auth_audit_logs'::regclass "
+                    "AND a.attname = 'operation_id' AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if cur.fetchone() is None:
+                    raise RuntimeError(
+                        "Security violation: auth_audit_logs.operation_id is missing; apply schema migration v20."
+                    )
 
                 # The v15 migration extends the database-side scope
                 # allowlist and makes revocation a one-time state transition.
