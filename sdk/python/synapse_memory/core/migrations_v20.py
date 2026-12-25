@@ -36,9 +36,10 @@ def _m20_create_operations_sqlite(cur: Any) -> None:
         )
         """
     )
+    cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
     cur.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
-        "ON auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL"
+        "ON auth_audit_logs(operation_id, action, outcome) WHERE operation_id IS NOT NULL"
     )
     cur.execute(
         "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
@@ -111,9 +112,10 @@ def _m20_create_operations_postgres(
         "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
         "ON public.auth_key_operations(tenant_id, created_at DESC)"
     )
+    cur.execute("DROP INDEX IF EXISTS public.idx_auth_audit_operation_id_unique")
     cur.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
-        "ON public.auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL"
+        "ON public.auth_audit_logs(operation_id, action, outcome) WHERE operation_id IS NOT NULL"
     )
 
     # Runtime gets no direct table privileges. Only the migration-owned functions
@@ -275,7 +277,8 @@ def _m20_create_operations_postgres(
                   FROM public.api_keys k
                  WHERE k.key_id IN (p_target_key_id, p_replacement_key_id)
                    AND k.organization_id = p_organization_id
-                   AND k.tenant_id = p_tenant_id;
+                   AND k.tenant_id = p_tenant_id
+                   AND k.is_active = 1;
                 IF v_key_count <> 2 OR p_target_key_id IS NULL
                    OR p_replacement_key_id IS NULL OR p_target_key_id = p_replacement_key_id THEN
                     RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
@@ -355,6 +358,136 @@ def _m20_create_operations_postgres(
         $synapse_auth_operation_record$;
     """)
 
+
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_confirm_key_rotation(
+            p_operation_id text, p_replacement_key_id text,
+            p_organization_id text, p_tenant_id text,
+            p_timestamp double precision, p_route text, p_client_ip text
+        )
+        RETURNS jsonb
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_rotation_confirm$
+        DECLARE
+            v_operation public.auth_key_operations%ROWTYPE;
+            v_changed boolean := false;
+        BEGIN
+            IF p_operation_id IS NULL OR length(p_operation_id) > 128
+               OR p_replacement_key_id IS NULL OR length(p_replacement_key_id) > 128
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
+               OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR p_timestamp IS NULL
+               OR p_timestamp::text IN ('NaN', 'Infinity', '-Infinity')
+               OR p_route IS NULL OR length(p_route) > 256
+               OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64)
+               OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+
+            SELECT * INTO v_operation
+              FROM public.auth_key_operations
+             WHERE operation_id = p_operation_id
+               AND action = 'API_KEY_ROTATE'
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+             FOR UPDATE;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('not_found', TRUE);
+            END IF;
+            IF v_operation.replacement_key_id <> p_replacement_key_id THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+            IF v_operation.outcome = 'ROTATED' THEN
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', 'ROTATED',
+                    'operation_id', v_operation.operation_id,
+                    'old_key_id', v_operation.target_key_id,
+                    'replacement_key_id', v_operation.replacement_key_id
+                );
+            END IF;
+            IF v_operation.outcome <> 'PENDING_CONFIRMATION' THEN
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', v_operation.outcome,
+                    'operation_id', v_operation.operation_id
+                );
+            END IF;
+            IF v_operation.secret_expires_at IS NULL
+               OR p_timestamp > v_operation.secret_expires_at THEN
+                UPDATE public.api_keys
+                   SET is_active = 0
+                 WHERE key_id = v_operation.replacement_key_id
+                   AND organization_id = p_organization_id
+                   AND tenant_id = p_tenant_id
+                   AND is_active = 1;
+                UPDATE public.auth_key_operations
+                   SET outcome = 'EXPIRED',
+                       secret_key_id = NULL, secret_nonce = NULL,
+                       secret_ciphertext = NULL, secret_expires_at = NULL,
+                       updated_at = p_timestamp
+                 WHERE operation_id = p_operation_id;
+                INSERT INTO public.auth_audit_logs (
+                    id, timestamp, key_id, tenant_id, route, action, outcome,
+                    client_ip, metadata_json, operation_id
+                ) VALUES (
+                    'audit_' || p_operation_id || '_expired', p_timestamp,
+                    v_operation.actor_key_id, p_tenant_id, p_route,
+                    'API_KEY_ROTATE', 'API_KEY_ROTATE:EXPIRED', p_client_ip,
+                    pg_catalog.jsonb_build_object(
+                        'operation_id', p_operation_id,
+                        'target_key_id', v_operation.target_key_id,
+                        'replacement_key_id', v_operation.replacement_key_id
+                    )::text, p_operation_id
+                );
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', 'EXPIRED',
+                    'operation_id', p_operation_id,
+                    'old_key_id', v_operation.target_key_id,
+                    'replacement_key_id', v_operation.replacement_key_id
+                );
+            END IF;
+
+            UPDATE public.api_keys
+               SET is_active = 0
+             WHERE key_id = v_operation.target_key_id
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+               AND is_active = 1;
+            v_changed := FOUND;
+            IF NOT v_changed THEN
+                RETURN pg_catalog.jsonb_build_object('conflict', TRUE);
+            END IF;
+
+            UPDATE public.auth_key_operations
+               SET outcome = 'ROTATED',
+                   secret_key_id = NULL, secret_nonce = NULL,
+                   secret_ciphertext = NULL, secret_expires_at = NULL,
+                   updated_at = p_timestamp
+             WHERE operation_id = p_operation_id;
+            INSERT INTO public.auth_audit_logs (
+                id, timestamp, key_id, tenant_id, route, action, outcome,
+                client_ip, metadata_json, operation_id
+            ) VALUES (
+                'audit_' || p_operation_id || '_confirmed', p_timestamp,
+                p_replacement_key_id, p_tenant_id, p_route,
+                'API_KEY_ROTATE', 'API_KEY_ROTATE:ROTATED', p_client_ip,
+                pg_catalog.jsonb_build_object(
+                    'operation_id', p_operation_id,
+                    'target_key_id', v_operation.target_key_id,
+                    'replacement_key_id', v_operation.replacement_key_id
+                )::text, p_operation_id
+            );
+            RETURN pg_catalog.jsonb_build_object(
+                'status', 'ROTATED',
+                'operation_id', p_operation_id,
+                'old_key_id', v_operation.target_key_id,
+                'replacement_key_id', v_operation.replacement_key_id
+            );
+        END;
+        $synapse_auth_rotation_confirm$;
+    """)
+
     function_specs = (
         (
             "synapse_auth_lookup_key_operation",
@@ -364,6 +497,10 @@ def _m20_create_operations_postgres(
             "synapse_auth_record_key_operation",
             "text, text, text, text, text, text, text, text, text, text, text, "
             "text, text, text, double precision, text, text, double precision",
+        ),
+        (
+            "synapse_auth_confirm_key_rotation",
+            "text, text, text, text, double precision, text, text",
         ),
     )
     for function_name, identity_args in function_specs:
