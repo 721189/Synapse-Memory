@@ -2350,6 +2350,14 @@ class SecurityManager:
                     conn.commit()
                     logger.info("Bootstrapped root API key from SYNAPSE_API_KEY.")
         except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if self.fail_closed:
+                raise RuntimeError(
+                    "Failed to durably bootstrap root API key and audit evidence."
+                ) from None
             logger.warning(
                 "Failed to bootstrap root key (error_type=%s).",
                 _safe_error_type(e),
