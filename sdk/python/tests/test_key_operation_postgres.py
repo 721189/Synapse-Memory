@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - depends on optional integration enviro
 
 from synapse_memory.core.auth import (
     APIKeyOperationConflict,
+    APIKeyOperationRecoveryExpired,
     SecurityManager,
 )
 from synapse_memory.core.encryption import FernetEncryptionProvider
@@ -371,6 +372,35 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             [row[0] for row in outcomes],
             ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
         )
+
+    def test_expired_create_recovery_envelope_is_purged_and_audited(self):
+        idem = "postgres-create-recovery-expiry-0001"
+        first = self._create(idem)
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    "WHERE operation_id = %s",
+                    (first["operation_id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(APIKeyOperationRecoveryExpired):
+            self._create(idem)
+        envelope = self._admin_rows(
+            "SELECT secret_ciphertext FROM public.auth_key_operations WHERE operation_id = %s",
+            (first["operation_id"],),
+        )[0][0]
+        self.assertIsNone(envelope)
+        audit_count = self._admin_rows(
+            "SELECT count(*) FROM public.auth_audit_logs "
+            "WHERE operation_id = %s AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+            (first["operation_id"],),
+        )[0][0]
+        self.assertEqual(audit_count, 1)
 
     def test_only_one_pending_rotation_can_be_created_for_a_target(self):
         created = self._create("postgres-create-before-competing-rotate-0001")
