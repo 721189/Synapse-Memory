@@ -697,6 +697,7 @@ class SecurityManager:
                     )
                 """)
                 cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
+                cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
                             "ON auth_audit_logs(operation_id, action, outcome) "
                             "WHERE operation_id IS NOT NULL")
@@ -915,6 +916,8 @@ class SecurityManager:
                     "public.synapse_auth_lookup_key_operation(text,text,text,text)",
                     "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
                     "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
+                "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
+                    "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
                 )
                 for signature in expected_functions:
                     cur.execute(
@@ -1289,6 +1292,85 @@ class SecurityManager:
                 return parsed
         raise RuntimeError("Database returned an invalid API-key operation record.")
 
+
+    def _expire_pending_rotation_if_needed(
+        self, cur: Any, operation: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Expire an unrecovered replacement after its short secret-recovery window."""
+        if (
+            operation.get("action") != "API_KEY_ROTATE"
+            or operation.get("outcome") != "PENDING_CONFIRMATION"
+        ):
+            return operation
+        expiry = operation.get("secret_expires_at")
+        if expiry is not None and time.time() < float(expiry):
+            return operation
+
+        timestamp = time.time()
+        operation_id = str(operation["operation_id"])
+        organization_id = str(operation["organization_id"])
+        tenant_id = str(operation["tenant_id"])
+        if self._is_postgres:
+            cur.execute(
+                "SELECT public.synapse_auth_expire_pending_key_rotation("
+                "%s, %s, %s, %s, %s, %s)",
+                (
+                    operation_id, organization_id, tenant_id, timestamp,
+                    "/api/auth/keys/rotate/expire", None,
+                ),
+            )
+            row = cur.fetchone()
+            result = self._decode_operation_json(row[0]) if row and row[0] else {}
+            if result.get("denied") or result.get("conflict"):
+                raise APIKeyOperationConflict(
+                    "Pending rotation changed while expiry cleanup was running."
+                )
+        else:
+            replacement_key_id = str(operation.get("replacement_key_id") or "")
+            cur.execute(
+                "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
+                "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                (replacement_key_id, organization_id, tenant_id),
+            )
+            cur.execute(
+                "UPDATE auth_key_operations SET outcome = 'EXPIRED', "
+                "secret_key_id = NULL, secret_nonce = NULL, secret_ciphertext = NULL, "
+                "secret_expires_at = NULL, updated_at = ? "
+                "WHERE operation_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (timestamp, operation_id),
+            )
+            if cur.rowcount != 1:
+                raise APIKeyOperationConflict(
+                    "Pending rotation changed while expiry cleanup was running."
+                )
+            metadata = json.dumps(
+                {
+                    "operation_id": operation_id,
+                    "target_key_id": operation.get("target_key_id"),
+                    "replacement_key_id": replacement_key_id,
+                },
+                sort_keys=True, separators=(",", ":"),
+            )
+            cur.execute(
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                "client_ip, metadata_json, operation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "audit_" + operation_id + "_expired", timestamp,
+                    operation.get("actor_key_id"), tenant_id,
+                    "/api/auth/keys/rotate/expire", "API_KEY_ROTATE",
+                    "API_KEY_ROTATE:EXPIRED", None, metadata, operation_id,
+                ),
+            )
+        operation = dict(operation)
+        operation["outcome"] = "EXPIRED"
+        operation["secret_key_id"] = None
+        operation["secret_nonce"] = None
+        operation["secret_ciphertext"] = None
+        operation["secret_expires_at"] = None
+        return operation
+
     def _lookup_key_operation(
         self, cur: Any, actor_key_id: str, idempotency_hash: str,
         organization_id: str, tenant_id: str,
@@ -1307,7 +1389,7 @@ class SecurityManager:
                 raise APIKeyOperationConflict(
                     "This Idempotency-Key is already bound to another organization or tenant."
                 )
-            return operation
+            return self._expire_pending_rotation_if_needed(cur, operation)
 
         sql = self._format_sql(
             "SELECT * FROM auth_key_operations "
@@ -1325,7 +1407,7 @@ class SecurityManager:
             raise APIKeyOperationConflict(
                 "This Idempotency-Key is already bound to another organization or tenant."
             )
-        return operation
+        return self._expire_pending_rotation_if_needed(cur, operation)
 
     def _record_key_operation(self, cur: Any, operation: Dict[str, Any]) -> Dict[str, Any]:
         if self._is_postgres:
@@ -1546,7 +1628,10 @@ class SecurityManager:
                 cur, actor_key_id, idem_hash, organization_id, tenant_id
             )
             if existing:
-                conn.rollback()
+                if existing.get("outcome") == "EXPIRED":
+                    conn.commit()
+                else:
+                    conn.rollback()
                 if existing.get("request_hash") != request_hash:
                     raise APIKeyOperationConflict(
                         "This Idempotency-Key was already used with a different request."
