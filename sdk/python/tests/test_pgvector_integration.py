@@ -1453,8 +1453,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         org_a = "auth_org_a_" + suffix
         org_b = "auth_org_b_" + suffix
         route = "/test/auth-isolation/" + suffix
+        # This test uses the legacy low-level mint helper only to seed
+        # isolated auth fixtures. Production paths use durable operations.
         admin_auth = SecurityManager(
-            connection_string=self.admin_url, fail_closed=True
+            connection_string=self.admin_url, fail_closed=False
         )
         runtime_auth = SecurityManager(
             connection_string=self.app_url,
