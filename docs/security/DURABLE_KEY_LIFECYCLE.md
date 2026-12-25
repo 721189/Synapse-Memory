@@ -64,21 +64,30 @@ Within one transaction:
 
 A retry returns the original result. It does not reinterpret an earlier successful revoke as a new mutation.
 
-### Rotate
+### Rotate: prepare, prove possession, confirm
 
-Within one transaction:
+Rotation is deliberately two-phase. A one-transaction create+revoke would still risk locking out the caller if the database commit succeeded but the HTTP response containing the replacement secret was lost.
+
+**Prepare transaction**
 1. Resolve/lock the idempotency key and compare request fingerprint.
-2. For a new operation, lock/check the target key in the authorized organization.
-3. Insert the replacement key and its encrypted token envelope.
-4. Revoke the old key using the same transaction/connection.
-5. Insert the operation result and one linked `API_KEY_ROTATE` audit event.
-6. Commit and return the replacement token.
+2. For a new operation, verify and lock/check that the target key is active in the authorized organization and tenant.
+3. Insert a replacement key with the same effective authority and expiry semantics.
+4. Encrypt the replacement token and store its bounded recovery envelope in the operation record.
+5. Insert the operation with outcome `PENDING_CONFIRMATION` and one linked `API_KEY_ROTATE:PENDING_CONFIRMATION` audit event.
+6. Commit and return the replacement token plus operation ID. The old key remains active.
 
-The old-key revocation and replacement-key creation are atomic. A failure at any point before commit rolls both back. Exact retry returns the same committed replacement token during the recovery window.
+**Confirmation transaction**
+1. Authenticate the request using the replacement token. The manager additionally requires the authenticated key ID to equal the operation's replacement key ID.
+2. Lock the operation, verify it belongs to the expected organization/tenant and is pending.
+3. Revoke the old key and transition the operation to `ROTATED`.
+4. Clear the encrypted one-time secret envelope and append a second linked `API_KEY_ROTATE:ROTATED` audit event.
+5. Commit. Duplicate confirmation is idempotent and returns the already-confirmed result.
+
+An exact retry of the prepare request with the same idempotency key and fingerprint returns the same replacement token during the recovery window. If the response was lost, the old key remains active, so the client can retry preparation and then confirm possession. Expired pending rotations must revoke the unused replacement, clear its recovery envelope, mark the operation `EXPIRED`, append an expiry audit event, and leave the old key active.
 
 ## 6. Persistence and database privilege model
 
-Schema v20 introduces an operation table and links lifecycle audit rows to operation IDs. The operation record must be immutable in its identity/fingerprint/action fields; only the encrypted-secret fields may be cleared by the retention procedure.
+Schema v20 introduces an operation table and links lifecycle audit rows to operation IDs. The operation record must be immutable in its identity/fingerprint/action fields; only its lifecycle outcome/timestamp and encrypted-secret fields may change through validated functions. An operation may have multiple audit rows for distinct lifecycle outcomes (for example, rotation prepared and later confirmed).
 
 SQLite uses a single `BEGIN IMMEDIATE` transaction for mutation, operation and audit inserts. Concurrency tests must cover competing idempotency keys and duplicate retries.
 
