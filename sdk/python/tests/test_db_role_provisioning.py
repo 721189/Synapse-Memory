@@ -376,6 +376,9 @@ class TestProvisioningContract(unittest.TestCase):
             "advance_erasure_receipt_head",
             self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL,
         )
+        self.assertIn("p.prosecdef", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
+        self.assertIn("p.proconfig", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
+        self.assertIn("aclexplode", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
         # 7 privilege slots: 4 required + 3 forbidden.
         self.assertEqual(self.mod.VERIFY_TABLE_PRIVS_SQL.count("%s"), 7)
 
