@@ -578,7 +578,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 except Exception as exc:
                     failures.append(
                         "install PostgreSQL extension '" + extension + "': "
-                        + str(exc).strip()
+                        + safe_database_error(exc)
                     )
             if failures:
                 return failures, advisories
@@ -1255,7 +1255,7 @@ def _verify_migration_role(dsn, expected_role):
     try:
         validate_migration_role(row[0], expected_role, bool(row[1]), bool(row[2]))
     except ValueError as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise RuntimeError(safe_database_error(exc)) from exc
 
 
 def _apply_migrations(dsn, runtime_role, admin_role):
@@ -1277,7 +1277,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
         from synapse_memory.core.pgvector_db import PGVectorMemoryStore
         from synapse_memory.core.auth import SecurityManager
     except ImportError as exc:
-        print("FAIL cannot import Synapse schema initializer: " + str(exc))
+        print("FAIL cannot import Synapse schema initializer: " + safe_database_error(exc))
         return 2
 
     encryption_key = os.environ.get("SYNAPSE_ENCRYPTION_KEY", "")
@@ -1325,7 +1325,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             "(embedding dimension=" + str(dimension) + ")."
         )
     except Exception as exc:
-        print("FAIL engine schema initialization failed: " + str(exc))
+        print("FAIL engine schema initialization failed: " + safe_database_error(exc))
         return 1
 
     # Auth tables are owned by the migration/admin role and must exist before
@@ -1336,7 +1336,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             fail_closed=True,
         )
     except Exception as exc:
-        print("FAIL auth schema provisioning failed: " + str(exc))
+        print("FAIL auth schema provisioning failed: " + safe_database_error(exc))
         return 1
     print("Auth schema (api_keys / audit log) provisioned as the admin role.")
     return 0
@@ -1374,7 +1374,7 @@ def main(argv=None):
         validate_identifier(args.runtime_role, "runtime role")
         validate_identifier(args.admin_role, "admin role")
     except IdentifierError as exc:
-        print("FAIL " + str(exc))
+        print("FAIL " + safe_database_error(exc))
         return 1
 
     if args.dry_run:
