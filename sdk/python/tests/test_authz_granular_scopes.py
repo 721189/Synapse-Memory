@@ -36,7 +36,19 @@ from synapse_memory.core.auth import (
 class TestGranularAuthzScopes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "22" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = IdempotentTestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
 
     def setUp(self):
         self._tokens = []
