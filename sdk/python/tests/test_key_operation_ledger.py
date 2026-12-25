@@ -25,6 +25,7 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             {
                 "SYNAPSE_API_KEY_RECOVERY_KEY": "11" * 32,
                 "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+                "SYNAPSE_API_KEY": "",
             },
         )
         self.recovery_env.start()
