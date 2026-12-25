@@ -1076,6 +1076,64 @@ def _m13_signed_tenant_context_postgres(cur: Any) -> None:
             )
 
 
+def _m19_receipt_trigger_search_path_sqlite(cur: Any) -> None:
+    """v19: PostgreSQL SECURITY DEFINER hardening has no SQLite equivalent."""
+    return
+
+
+def _m19_receipt_trigger_search_path_postgres(cur: Any) -> None:
+    """v19: Pin the existing receipt-head SECURITY DEFINER function to pg_catalog."""
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not isinstance(migration_role, str) or not migration_role:
+        raise RuntimeError("v19 cannot resolve the receipt trigger migration role")
+
+    cur.execute(
+        "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef "
+        "FROM pg_catalog.pg_proc p "
+        "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+    )
+    function_row = cur.fetchone()
+    if (
+        not function_row
+        or function_row[0] != migration_role
+        or not bool(function_row[1])
+    ):
+        raise RuntimeError(
+            "v19 requires the migration role to own the SECURITY DEFINER "
+            "receipt-head trigger function; run database role provisioning first"
+        )
+
+    cur.execute(
+        "ALTER FUNCTION public.advance_erasure_receipt_head() "
+        "SET search_path TO pg_catalog"
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC"
+    )
+    cur.execute(
+        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+        "pg_catalog.acldefault('f', p.proowner))) acl "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+        "FROM pg_catalog.pg_proc p "
+        "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+    )
+    verified = cur.fetchone()
+    if (
+        not verified
+        or not bool(verified[0])
+        or verified[1] != migration_role
+        or list(verified[2] or []) != ["search_path=pg_catalog"]
+        or bool(verified[3])
+    ):
+        raise RuntimeError(
+            "v19 receipt-head trigger function failed SECURITY DEFINER, "
+            "ownership, fixed search_path, or PUBLIC EXECUTE verification"
+        )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -1095,6 +1153,7 @@ MIGRATIONS: List[Migration] = [
     Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
     Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
     Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
+    Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
 ]
 
 
