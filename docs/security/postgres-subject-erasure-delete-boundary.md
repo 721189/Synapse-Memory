@@ -75,3 +75,7 @@ The capability is short-lived and transaction-bound, not a persistent erasure re
 ## Release gate
 
 This design document does not close the finding. Closure requires implementation, source review, live PostgreSQL tests using the provisioned runtime role, migration/provisioning verification, failure-injection coverage for transaction atomicity, and an independent security review. Do not merge or release on the basis of unit tests or a successful migration alone.
+
+## Implementation tracking
+
+The database-boundary design in this document is implemented by the migration-owned PostgreSQL guard in draft PR [#146](https://github.com/721189/Synapse-Memory/pull/146). The follow-on strict-attribution boundary is tracked in draft PR [#147](https://github.com/721189/Synapse-Memory/pull/147). This design document is not itself evidence of release readiness: implementation CI, runtime-role PostgreSQL adversarial tests, and independent security review remain required before release.
