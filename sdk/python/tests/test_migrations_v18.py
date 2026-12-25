@@ -40,6 +40,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             (0,),
             (1,),
             (False,),
+            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -74,6 +75,26 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         )
         self.assertIn("REVOKE ALL ON TABLE synapse_private.subject_attribution_policy FROM PUBLIC", sql)
 
+    def test_migration_v18_cannot_downgrade_existing_strict_policy(self):
+        cursor = _Cursor([
+            ("synapse_admin", "synapse_admin"),
+            ("synapse_admin",),
+            (True,),
+        ])
+        with patch.dict(os.environ, {
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "false",
+            "SYNAPSE_DB_RUNTIME_ROLE": "",
+        }):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "cannot downgrade an enabled strict subject-attribution policy",
+            ):
+                m18_subject_attribution_policy_postgres(
+                    cursor,
+                    expected_admin_role="synapse_admin",
+                    runtime_role=None,
+                )
+
     def test_migration_rejects_residual_runtime_policy_privileges(self):
         cursor = _Cursor([
             ("synapse_admin", "synapse_admin"),
@@ -103,6 +124,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             (0,),
             (True,),
             (False,),
+            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -143,6 +165,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         cursor = _Cursor([
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
+            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -170,6 +193,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
             None,
+            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
