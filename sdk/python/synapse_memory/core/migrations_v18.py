@@ -139,11 +139,12 @@ def m18_subject_attribution_policy_postgres(
         )
         cur.execute(
             "SELECT pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE') "
+            "OR pg_catalog.has_schema_privilege(%s, 'synapse_private', 'CREATE') "
             "OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['SELECT','INSERT',"
             "'UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
             "WHERE pg_catalog.has_table_privilege(%s, "
             "'synapse_private.subject_attribution_policy', requested.privilege))",
-            (configured_runtime, configured_runtime),
+            (configured_runtime, configured_runtime, configured_runtime),
         )
         runtime_policy_access = cur.fetchone()
         if runtime_policy_access and bool(runtime_policy_access[0]):
