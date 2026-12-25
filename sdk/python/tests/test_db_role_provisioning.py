@@ -65,6 +65,16 @@ class TestProvisioningContract(unittest.TestCase):
             validate(ADMIN, ADMIN, True, False)
         with self.assertRaisesRegex(ValueError, "must not have BYPASSRLS"):
             validate(ADMIN, ADMIN, False, True)
+        with self.assertRaisesRegex(ValueError, "NOCREATEROLE"):
+            validate(ADMIN, ADMIN, False, False, can_create_role=True)
+        with self.assertRaisesRegex(ValueError, "NOCREATEDB"):
+            validate(ADMIN, ADMIN, False, False, can_create_db=True)
+        with self.assertRaisesRegex(ValueError, "NOINHERIT"):
+            validate(ADMIN, ADMIN, False, False, inherit=True)
+        with self.assertRaisesRegex(ValueError, "NOREPLICATION"):
+            validate(ADMIN, ADMIN, False, False, replication=True)
+        with self.assertRaisesRegex(ValueError, "member of any additional"):
+            validate(ADMIN, ADMIN, False, False, memberships=("pg_monitor",))
 
     def test_runtime_role_attributes_exclude_superuser_and_bypassrls(self):
         attrs = self.mod.LEAST_PRIVILEGE_ATTRS
@@ -401,6 +411,16 @@ class TestVerificationLogic(unittest.TestCase):
     def test_v20_operation_ledger_verification_is_fail_closed(self):
         with open(SCRIPT, encoding="utf-8") as source_file:
             source = source_file.read()
+        migration_path = os.path.join(
+            ROOT, "sdk", "python", "synapse_memory", "core", "migrations_v20.py"
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration_source = migration_file.read()
+        for attribute in (
+            "rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb",
+            "rolinherit", "rolreplication", "pg_auth_members",
+        ):
+            self.assertIn(attribute, migration_source)
         self.assertIn("c.relforcerowsecurity", source)
         self.assertIn("public.auth_key_operations", source)
         self.assertIn("synapse_auth_lookup_key_operation", source)
