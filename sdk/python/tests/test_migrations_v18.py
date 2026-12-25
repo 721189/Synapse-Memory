@@ -74,6 +74,28 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         )
         self.assertIn("REVOKE ALL ON TABLE synapse_private.subject_attribution_policy FROM PUBLIC", sql)
 
+    def test_migration_rejects_residual_runtime_policy_privileges(self):
+        cursor = _Cursor([
+            ("synapse_admin", "synapse_admin"),
+            ("synapse_admin",),
+            (0,),
+            (True,),
+            (True,),
+        ])
+        with patch.dict(os.environ, {
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "true",
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+        }):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "runtime role retains access to the private subject-attribution policy",
+            ):
+                m18_subject_attribution_policy_postgres(
+                    cursor,
+                    expected_admin_role="synapse_admin",
+                    runtime_role="synapse_app",
+                )
+
     def test_migration_rejects_replaced_trigger_body(self):
         cursor = _Cursor([
             ("synapse_admin", "synapse_admin"),
