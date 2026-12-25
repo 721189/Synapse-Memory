@@ -609,6 +609,53 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         self.assertEqual(key_count, 2)
         self.assertEqual(first["status"], "PENDING_CONFIRMATION")
 
+    def test_operation_ledger_forces_rls_and_owner_cannot_bypass_it(self):
+        rows = self._admin_rows(
+            """
+            SELECT c.relrowsecurity, c.relforcerowsecurity,
+                   r.rolsuper, r.rolbypassrls
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              JOIN pg_catalog.pg_roles r ON r.rolname = %s
+             WHERE n.nspname = 'public'
+               AND c.relname = 'auth_key_operations'
+            """,
+            (self.admin_role,),
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0][0], "operation ledger must have RLS enabled")
+        self.assertTrue(rows[0][1], "operation ledger must FORCE RLS for its owner")
+        self.assertFalse(rows[0][2], "SECURITY DEFINER owner must not be SUPERUSER")
+        self.assertFalse(rows[0][3], "SECURITY DEFINER owner must not have BYPASSRLS")
+
+    def test_signed_org_context_cannot_replay_operation_across_tenants(self):
+        idem = "postgres-cross-tenant-operation-0001"
+        first = self._create(idem)
+        with self.assertRaises(APIKeyOperationConflict):
+            self.manager.create_api_key_operation(
+                name="postgres-lifecycle-test",
+                organization_id=self.organization_id,
+                project_id="project_" + self.organization_id,
+                tenant_id=self.tenant_id + "_other",
+                scopes=["memories:read", "memories:write"],
+                role="developer",
+                ttl_days=30,
+                owner_id=self.actor_key_id,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=idem,
+                route="/api/auth/keys/create",
+            )
+        rows = self._admin_rows(
+            "SELECT count(*) FROM public.auth_key_operations WHERE organization_id = %s",
+            (self.organization_id,),
+        )
+        self.assertEqual(rows[0][0], 1)
+        audit_rows = self._admin_rows(
+            "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+            (first["operation_id"],),
+        )
+        self.assertEqual(audit_rows[0][0], 1)
+
     def test_runtime_role_cannot_directly_read_operation_or_secret_table(self):
         conn = psycopg2.connect(self.runtime_url)
         try:
