@@ -1443,5 +1443,5 @@ def _m20_create_operations_postgres(
         (migration_role,),
     )
     table_state = cur.fetchone()
-    if not table_state or not bool(table_state[0]) or not bool(table_state[1]) or bool(table_state[2]):
+    if not table_state or not bool(table_state[0]) or not bool(table_state[1]) or not bool(table_state[2]):
         raise RuntimeError("v20 operation table owner or RLS configuration is invalid")
