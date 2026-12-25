@@ -101,6 +101,10 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         conn = psycopg2.connect(self.admin_url)
         try:
             with conn.cursor() as cur:
+                # FORCE RLS applies to the migration/table owner too. Test
+                # maintenance must use the same signed, transaction-local
+                # organization context as production function calls.
+                self.manager._set_auth_context(cur, self.organization_id)
                 cur.execute(
                     "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
                     (self.tenant_id,),
@@ -137,6 +141,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         conn = psycopg2.connect(self.admin_url)
         try:
             with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
                 cur.execute(query, args)
                 return cur.fetchall()
         finally:
@@ -380,6 +385,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         conn = psycopg2.connect(self.admin_url)
         try:
             with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
                 cur.execute(
                     "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
                     "WHERE operation_id = %s",
@@ -529,6 +535,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         conn = psycopg2.connect(self.admin_url)
         try:
             with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
                 cur.execute(
                     "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
                     "WHERE operation_id = %s",
