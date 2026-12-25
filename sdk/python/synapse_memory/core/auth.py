@@ -30,6 +30,10 @@ class APIKeyOperationRecoveryExpired(RuntimeError):
     """The committed operation exists, but its encrypted one-time secret expired."""
 
 
+class APIKeyOperationOutcomeUnknown(RuntimeError):
+    """The commit outcome could not be resolved; retry with the same idempotency key."""
+
+
 def _safe_error_type(error: BaseException) -> str:
     """Return only an exception class label; messages may contain secrets or data."""
     name = type(error).__name__
@@ -1592,6 +1596,45 @@ class SecurityManager:
         finally:
             self._return_connection(conn)
 
+
+    def _commit_idempotent_operation(
+        self, conn: Any, *, actor_key_id: str, idempotency_hash: str,
+        organization_id: str, tenant_id: str, request_hash: str,
+        system_scope: bool, include_secret: bool,
+    ) -> Optional[Dict[str, Any]]:
+        """Commit, resolving a lost commit acknowledgement through a fresh lookup.
+
+        If the commit acknowledgement is lost, a retry with the same idempotency
+        key is safe. Never generate a replacement operation until that lookup
+        confirms no committed result exists.
+        """
+        try:
+            conn.commit()
+            return None
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            try:
+                existing = self._find_existing_key_operation(
+                    actor_key_id, idempotency_hash, organization_id, tenant_id,
+                    system_scope=system_scope,
+                )
+            except Exception:
+                existing = None
+            if existing is None:
+                raise APIKeyOperationOutcomeUnknown(
+                    "The database commit outcome is unknown; retry using the same Idempotency-Key."
+                ) from None
+            if existing.get("request_hash") != request_hash:
+                raise APIKeyOperationConflict(
+                    "The committed idempotency key is bound to a different request."
+                ) from None
+            return self._operation_response(
+                existing, replayed=True, include_secret=include_secret
+            )
+
     def create_api_key_operation(
         self, *, name: str, organization_id: str, project_id: str,
         tenant_id: str, scopes: Optional[List[str]], role: str,
@@ -1691,8 +1734,15 @@ class SecurityManager:
                         "This Idempotency-Key was already used with a different request."
                     )
                 return self._operation_response(saved, replayed=True, include_secret=True)
-            conn.commit()
-            return self._operation_response(saved, replayed=False, include_secret=True)
+            resolved = self._commit_idempotent_operation(
+                conn, actor_key_id=actor_key_id, idempotency_hash=idem_hash,
+                organization_id=organization_id, tenant_id=tenant_id,
+                request_hash=request_hash, system_scope=system_scope,
+                include_secret=True,
+            )
+            return resolved or self._operation_response(
+                saved, replayed=False, include_secret=True
+            )
         except Exception:
             try:
                 conn.rollback()
@@ -1771,12 +1821,19 @@ class SecurityManager:
                         "This Idempotency-Key was already used with a different request."
                     )
                 return self._operation_response(saved, replayed=True, include_secret=False)
-            conn.commit()
-            if changed:
+            resolved = self._commit_idempotent_operation(
+                conn, actor_key_id=actor_key_id, idempotency_hash=idem_hash,
+                organization_id=organization_id, tenant_id=tenant_id,
+                request_hash=request_hash, system_scope=False,
+                include_secret=False,
+            )
+            if changed and resolved is None:
                 with self._auth_lock:
                     self._auth_cache_epoch += 1
                 self._evict_cached_key(key_id)
-            return self._operation_response(saved, replayed=False, include_secret=False)
+            return resolved or self._operation_response(
+                saved, replayed=False, include_secret=False
+            )
         except Exception:
             try:
                 conn.rollback()
@@ -1908,8 +1965,15 @@ class SecurityManager:
                         "This Idempotency-Key was already used with a different request."
                     )
                 return self._operation_response(saved, replayed=True, include_secret=True)
-            conn.commit()
-            return self._operation_response(saved, replayed=False, include_secret=True)
+            resolved = self._commit_idempotent_operation(
+                conn, actor_key_id=actor_key_id, idempotency_hash=idem_hash,
+                organization_id=organization_id, tenant_id=tenant_id,
+                request_hash=request_hash, system_scope=system_scope,
+                include_secret=True,
+            )
+            return resolved or self._operation_response(
+                saved, replayed=False, include_secret=True
+            )
         except Exception:
             try:
                 conn.rollback()
