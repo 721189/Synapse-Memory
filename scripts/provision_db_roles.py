@@ -496,6 +496,7 @@ def print_plan(plan):
         print("  - " + label)
         print("      " + sql + (("   [params: " + redacted + "]") if params else ""))
 
+
 def safe_database_error(error):
     """Return a bounded database error label without exposing server messages.
 
