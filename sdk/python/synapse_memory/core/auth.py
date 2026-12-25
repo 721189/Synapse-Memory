@@ -3216,6 +3216,10 @@ class SecurityManager:
         tenant-bound admins must not destroy other tenants' audit evidence.
         A global pass requires an explicit signed system_scope.
         """
+        if self.fail_closed and not actor_key_id:
+            raise PermissionError(
+                "Fail-closed audit pruning requires an authenticated actor and durable audit event."
+            )
         if isinstance(older_than_seconds, bool):
             raise ValueError("older_than_seconds must be a number, not a boolean")
         retention_seconds = float(older_than_seconds)
