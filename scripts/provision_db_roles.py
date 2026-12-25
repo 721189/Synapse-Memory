@@ -112,13 +112,16 @@ VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
     "WHERE member.rolname = %s ORDER BY granted.rolname"
 )
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
-    "SELECT owner.rolname "
-    "FROM pg_proc p "
-    "JOIN pg_namespace n ON n.oid = p.pronamespace "
-    "JOIN pg_roles owner ON owner.oid = p.proowner "
+    "SELECT owner.rolname, p.prosecdef, p.proconfig, "
+    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+    "pg_catalog.acldefault('f', p.proowner))) acl "
+    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+    "FROM pg_catalog.pg_proc p "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+    "JOIN pg_catalog.pg_roles owner ON owner.oid = p.proowner "
     "WHERE n.nspname = 'public' "
     "AND p.proname = 'advance_erasure_receipt_head' "
-    "AND pg_get_function_identity_arguments(p.oid) = ''"
+    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''"
 )
 
 VERIFY_SUBJECT_DELETE_GUARD_SQL = (
@@ -669,6 +672,16 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     "public.advance_erasure_receipt_head() owner is "
                     + str(actual_function_owner)
                     + ", expected migration role " + admin_role
+                )
+            if (
+                not receipt_function_owner_row
+                or not bool(receipt_function_owner_row[1])
+                or list(receipt_function_owner_row[2] or []) != ["search_path=pg_catalog"]
+                or bool(receipt_function_owner_row[3])
+            ):
+                failures.append(
+                    "public.advance_erasure_receipt_head() must be SECURITY DEFINER, "
+                    "use exactly search_path=pg_catalog, and deny PUBLIC EXECUTE"
                 )
 
         # Once migration v13 has created the private HMAC key store, verify
