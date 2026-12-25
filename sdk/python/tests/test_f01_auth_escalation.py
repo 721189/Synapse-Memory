@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 import secrets
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -37,6 +38,14 @@ def _mint(**kwargs):
 class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "33" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = _mint(
             name="workspace admin",
@@ -54,6 +63,10 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
         )
         cls.token = token
         cls.headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_ws1"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
 
     def _create(self, **payload):
         body = {
