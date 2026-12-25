@@ -105,7 +105,9 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 # FORCE RLS applies to the migration/table owner too. Test
                 # maintenance must use the same signed, transaction-local
                 # organization context as production function calls.
-                self.manager._set_auth_context(cur, self.organization_id)
+                # This helper performs isolated test-fixture cleanup across auth tables
+                # whose RLS scopes differ (organization vs tenant).
+                self.manager._set_auth_context(cur, None, system_scope=True)
                 cur.execute(
                     "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
                     (self.tenant_id,),
@@ -142,7 +144,9 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         conn = psycopg2.connect(self.admin_url)
         try:
             with conn.cursor() as cur:
-                self.manager._set_auth_context(cur, self.organization_id)
+                # Admin assertions span organization-scoped ledger/key rows and
+                # tenant-scoped audit rows; use the explicit signed system path.
+                self.manager._set_auth_context(cur, None, system_scope=True)
                 cur.execute(query, args)
                 return cur.fetchall()
         finally:
