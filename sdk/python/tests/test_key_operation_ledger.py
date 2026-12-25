@@ -61,6 +61,36 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
     def _count(self, table):
         return self._rows(f"SELECT count(*) FROM {table}")[0][0]
 
+    def test_root_bootstrap_audit_failure_rolls_back_and_fails_closed(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DELETE FROM api_keys")
+            conn.execute(
+                """
+                CREATE TRIGGER reject_bootstrap_audit
+                BEFORE INSERT ON auth_audit_logs
+                WHEN NEW.action = 'API_KEY_BOOTSTRAP'
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected bootstrap audit failure');
+                END
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY": "bootstrap-test-secret"}):
+            with self.assertRaisesRegex(RuntimeError, "durably bootstrap"):
+                self.manager._bootstrap_root_key()
+
+        self.assertEqual(self._count("api_keys"), 0)
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE action = 'API_KEY_BOOTSTRAP'"
+            )[0][0],
+            0,
+        )
+
     def test_create_retry_returns_same_token_and_single_audit_event(self):
         first = self._create()
         retry = self._create()
