@@ -9,6 +9,15 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.core.auth import (
+    APIKeyRecord,
+    can_create_api_key,
+    scope_satisfied,
+    tenant_selection_allowed,
+)
+
+
 class IdempotentTestClient(TestClient):
     """Inject a fresh idempotency key for legacy route tests unless supplied."""
 
@@ -22,15 +31,6 @@ class IdempotentTestClient(TestClient):
             headers.setdefault("Idempotency-Key", "test-" + uuid.uuid4().hex)
             kwargs["headers"] = headers
         return super().post(url, *args, **kwargs)
-
-
-from synapse_memory.api.fastapi_server import app, security_manager
-from synapse_memory.core.auth import (
-    APIKeyRecord,
-    can_create_api_key,
-    scope_satisfied,
-    tenant_selection_allowed,
-)
 
 
 class TestGranularAuthzScopes(unittest.TestCase):
