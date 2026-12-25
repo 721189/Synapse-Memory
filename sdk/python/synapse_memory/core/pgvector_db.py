@@ -526,7 +526,8 @@ class PGVectorMemoryStore:
                     )
                 cur.execute(
                     "SELECT pg_catalog.pg_get_userbyid(c.relowner), "
-                    "pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE'), "
+                    "(pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE') OR "
+                    "pg_catalog.has_schema_privilege(%s, n.oid, 'CREATE')), "
                     "pg_catalog.has_table_privilege(%s, c.oid, 'SELECT'), "
                     "EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['INSERT','UPDATE',"
                     "'DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
@@ -546,6 +547,7 @@ class PGVectorMemoryStore:
                     "AND p.proname = 'synapse_subject_attribution_required' "
                     "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''",
                     (
+                        self.runtime_role,
                         self.runtime_role,
                         self.runtime_role,
                         self.runtime_role,
