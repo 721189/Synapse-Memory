@@ -1356,6 +1356,33 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         finally:
             admin_conn.close()
 
+    def test_runtime_startup_rejects_public_execute_on_tenant_verifier(self):
+        """A SECURITY DEFINER RLS verifier must not be executable by PUBLIC."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO PUBLIC"
+                )
+            admin_conn.commit()
+
+            with self.assertRaisesRegex(RuntimeError, "PostgreSQL initialization failed"):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            admin_conn.rollback()
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "REVOKE ALL ON FUNCTION public.synapse_tenant_context_valid(text) FROM PUBLIC"
+                )
+            admin_conn.commit()
+            admin_conn.close()
+
     def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
         """Raw SQL cannot enumerate API keys, rewrite auth state, or erase audit rows."""
         conn = psycopg2.connect(self.app_url)
