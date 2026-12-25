@@ -497,6 +497,22 @@ def print_plan(plan):
         print("      " + sql + (("   [params: " + redacted + "]") if params else ""))
 
 
+def safe_database_error(error):
+    """Return a bounded database error label without exposing server messages.
+
+    Driver exception strings and diagnostic detail can contain SQL fragments,
+    object names, connection metadata, or operator-supplied values. Provisioning
+    output therefore reports only the exception class and validated SQLSTATE.
+    """
+    error_type = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+        error_type = "DatabaseError"
+    sqlstate = getattr(error, "pgcode", None) or getattr(error, "sqlstate", None)
+    if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+        return error_type + " (SQLSTATE " + sqlstate + ")"
+    return error_type
+
+
 def _connect(dsn):
     import psycopg2  # type: ignore
     conn = psycopg2.connect(dsn)
@@ -578,7 +594,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 except Exception as exc:
                     failures.append(
                         "install PostgreSQL extension '" + extension + "': "
-                        + str(exc).strip()
+                        + safe_database_error(exc)
                     )
             if failures:
                 return failures, advisories
@@ -660,9 +676,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     # already neutralises owner-bypass, and a non-superuser
                     # operator legitimately cannot move ownership.
                     if label.startswith("transfer"):
-                        advisories.append(label + ": " + str(exc).strip())
+                        advisories.append(label + ": " + safe_database_error(exc))
                         continue
-                    failures.append(label + ": " + str(exc).strip())
+                    failures.append(label + ": " + safe_database_error(exc))
 
         if receipt_function_owners:
             receipt_function_owner_row = _fetchone(
@@ -1372,7 +1388,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             "(embedding dimension=" + str(dimension) + ")."
         )
     except Exception as exc:
-        print("FAIL engine schema initialization failed: " + str(exc))
+        print("FAIL engine schema initialization failed: " + safe_database_error(exc))
         return 1
 
     # Auth tables are owned by the migration/admin role and must exist before
@@ -1383,7 +1399,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             fail_closed=True,
         )
     except Exception as exc:
-        print("FAIL auth schema provisioning failed: " + str(exc))
+        print("FAIL auth schema provisioning failed: " + safe_database_error(exc))
         return 1
     print("Auth schema (api_keys / audit log) provisioned as the admin role.")
     return 0
