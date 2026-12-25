@@ -10,6 +10,7 @@ from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSIO
 from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
 from synapse_memory.core.migrations_v15 import m15_granular_auth_scopes_postgres
 from synapse_memory.core.migrations_v16 import m16_subject_ref_key_bindings_postgres
+from synapse_memory.core.migrations import _m11_receipt_head_advance_postgres
 
 
 class _RecordingMigrationCursor:
@@ -29,7 +30,34 @@ class _RecordingMigrationCursor:
         return self.rows.pop(0)
 
 
+class _ReceiptTriggerMigrationCursor:
+    def __init__(self, config):
+        self.config = config
+        self.statements = []
+        self.rows = [("synapse_admin",), (True, "synapse_admin", config, False)]
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.rows.pop(0)
+
+
 class TestMigrations(unittest.TestCase):
+    def test_v11_receipt_trigger_requires_exact_fixed_search_path(self):
+        cursor = _ReceiptTriggerMigrationCursor(["search_path=pg_catalog"])
+        _m11_receipt_head_advance_postgres(cursor)
+        sql = "\\n".join(cursor.statements)
+        self.assertIn("SET search_path = pg_catalog", sql)
+        self.assertNotIn("SET search_path = pg_catalog, public", sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC", sql)
+
+    def test_v11_receipt_trigger_rejects_appended_search_path(self):
+        cursor = _ReceiptTriggerMigrationCursor(["search_path=pg_catalog, public"])
+        with self.assertRaisesRegex(RuntimeError, "fixed search_path"):
+            _m11_receipt_head_advance_postgres(cursor)
+        self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
+
     def test_v18_database_subject_attribution_policy_is_registered_forward_only(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
         self.assertEqual(MIGRATIONS[-1].version, 18)
