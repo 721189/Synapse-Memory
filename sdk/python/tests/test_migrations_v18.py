@@ -38,9 +38,9 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
             (0,),
+            (None,),
             (1,),
             (False,),
-            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -100,6 +100,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
             (0,),
+            (None,),
             (True,),
             (True,),
         ])
@@ -122,9 +123,9 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
             (0,),
+            (None,),
             (True,),
             (False,),
-            (None,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -192,8 +193,8 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         cursor = _Cursor([
             ("synapse_admin", "synapse_admin"),
             ("synapse_admin",),
-            None,
             (None,),
+            None,
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
