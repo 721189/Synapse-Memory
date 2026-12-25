@@ -256,10 +256,15 @@ class SQLiteMemoryStore:
             lineage_refs.append(lineage_id)
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
-        require_attribution = (
-            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
-            in {"1", "true", "yes", "on"}
+        require_attribution_value = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false")
+            .strip().lower()
         )
+        if require_attribution_value not in {
+            "", "0", "1", "false", "true", "no", "yes", "off", "on"
+        }:
+            raise ValueError("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION must be a boolean value")
+        require_attribution = require_attribution_value in {"1", "true", "yes", "on"}
         if require_attribution and (subject_ref is None or tombstone_ref is None):
             raise ValueError(
                 "subject_ref and tombstone_ref are required because subject attribution is enforced"

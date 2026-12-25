@@ -130,7 +130,7 @@ VERIFY_SUBJECT_DELETE_GUARD_SQL = (
     "pg_catalog.acldefault('f', p.proowner))) acl "
     "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
     "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
-    "pg_catalog.pg_get_function_identity_arguments(p.oid) "
+    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, t.tgqual IS NULL "
     "FROM pg_catalog.pg_trigger t "
     "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -677,7 +677,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         # absence is allowed there but never in verify-only mode.
         key_store = _fetchone(
             cur,
-            "SELECT pg_get_userbyid(c.relowner) "
+            "SELECT pg_catalog.pg_get_userbyid(c.relowner) "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
             "AND c.relkind = 'r'",
@@ -762,12 +762,29 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 or int(subject_guard[1]) != 31
                 or not bool(subject_guard[2])
                 or subject_guard[3] != admin_role
-                or "search_path=pg_catalog" not in str(subject_guard[4])
+                or list(subject_guard[4] or []) != ["search_path=pg_catalog"]
                 or update_columns != {"subject_ref", "tombstone_ref"}
                 or bool(subject_guard[6])
                 or subject_guard[7] != "synapse_guard_subject_memory_attribution"
                 or not bool(subject_guard[8])
                 or subject_guard[9] != ""
+                or not bool(subject_guard[11])
+                or not all(
+                    fragment in str(subject_guard[10])
+                    for fragment in (
+                        "IF TG_OP = 'UPDATE' THEN",
+                        "NEW.subject_ref IS DISTINCT FROM OLD.subject_ref",
+                        "IF TG_OP = 'INSERT' THEN",
+                        "app.subject_attribution_signature",
+                        "synapse-memory-subject-attribution-insert-v1",
+                        "synapse-memory-subject-erasure-delete-v1",
+                        "pg_advisory_xact_lock_shared",
+                        "pg_advisory_xact_lock",
+                        "subject_erasure_tombstones",
+                        "OLD.tenant_id::text",
+                        "RETURN OLD",
+                    )
+                )
             ):
                 failures.append(
                     "subject-attribution DELETE guard must be migration-role-owned, "
@@ -907,7 +924,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     if (
                         not function_row or not bool(function_row[0])
                         or function_row[1] != admin_role
-                        or "search_path=pg_catalog" not in str(function_config)
+                        or list(function_config or []) != ["search_path=pg_catalog"]
                         or not bool(function_row[3])
                         or bool(function_row[4])
                     ):
@@ -920,6 +937,151 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 failures.append(
                     "auth tables are missing; apply schema migration v14 before runtime-role verification"
                 )
+            # v18: the strict-attribution switch must be persisted in a
+            # migration-owned table and enforced by a runtime-invoked trigger.
+            policy_table = _fetchone(
+                cur,
+                "SELECT pg_get_userbyid(c.relowner) "
+                "FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'synapse_private' "
+                "AND c.relname = 'subject_attribution_policy' AND c.relkind = 'r'",
+                (),
+            )
+            schema_ledger = _fetchone(
+                cur, "SELECT pg_catalog.to_regclass('public.schema_migrations')", ()
+            )
+            schema_version_row = _fetchone(
+                cur,
+                "SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations",
+                (),
+            ) if schema_ledger and schema_ledger[0] else None
+            schema_version = int(schema_version_row[0]) if schema_version_row else 0
+            if policy_table or schema_version >= 18:
+                if not policy_table or policy_table[0] != admin_role:
+                    failures.append(
+                        "synapse_private.subject_attribution_policy must exist and be "
+                        "owned by migration role " + admin_role
+                    )
+                strict_raw = os.environ.get(
+                    "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false"
+                ).strip().lower()
+                strict_expected = strict_raw in {"1", "true", "yes", "on"}
+                if strict_raw not in {"0", "1", "false", "true", "no", "yes", "off", "on", ""}:
+                    failures.append(
+                        "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION must be a boolean value"
+                    )
+                policy_probe = _fetchone(
+                    cur,
+                    "SELECT pg_catalog.to_regprocedure("
+                    "'public.synapse_subject_attribution_required()')",
+                    (),
+                )
+                if policy_probe and policy_probe[0] and not verify_only:
+                    runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
+                    cur.execute(
+                        "GRANT EXECUTE ON FUNCTION "
+                        "public.synapse_subject_attribution_required() TO "
+                        + runtime_ident
+                    )
+                policy_row = _fetchone(
+                    cur,
+                    "SELECT public.synapse_subject_attribution_required()",
+                    (),
+                ) if policy_probe and policy_probe[0] else None
+                if (
+                    not policy_row or not isinstance(policy_row[0], bool)
+                    or policy_row[0] != strict_expected
+                ):
+                    failures.append(
+                        "database subject-attribution policy does not match "
+                        "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION"
+                    )
+                policy_function = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                    "p.proconfig, has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                    "FROM pg_catalog.pg_proc p "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' "
+                    "AND p.proname = 'synapse_subject_attribution_required' "
+                    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''",
+                    (runtime_role,),
+                )
+                if (
+                    not policy_function or not bool(policy_function[0])
+                    or policy_function[1] != admin_role
+                    or list(policy_function[2] or []) != ["search_path=pg_catalog"]
+                    or not bool(policy_function[3])
+                    or bool(policy_function[4])
+                ):
+                    failures.append(
+                        "subject-attribution policy verifier must be migration-owned, "
+                        "fixed-search-path, runtime-executable, and not executable by PUBLIC"
+                    )
+                policy_read = _fetchone(
+                    cur,
+                    "SELECT pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE') "
+                    "OR pg_catalog.has_schema_privilege(%s, 'synapse_private', 'CREATE') "
+                    "OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['SELECT','INSERT',"
+                    "'UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
+                    "WHERE pg_catalog.has_table_privilege(%s, "
+                    "'synapse_private.subject_attribution_policy', requested.privilege))",
+                    (runtime_role, runtime_role, runtime_role),
+                ) if policy_table else None
+                if policy_read and bool(policy_read[0]):
+                    failures.append(
+                        "runtime role must have no access to synapse_private.subject_attribution_policy"
+                    )
+                strict_trigger = _fetchone(
+                    cur,
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, "
+                    "pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, "
+                    "t.tgqual IS NULL "
+                    "FROM pg_catalog.pg_trigger t "
+                    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+                    "AND t.tgname = 'trg_synapse_require_subject_attribution' "
+                    "AND NOT t.tgisinternal",
+                    (),
+                )
+                if (
+                    not strict_trigger or strict_trigger[0] != "A"
+                    or int(strict_trigger[1]) != 7
+                    or not bool(strict_trigger[2])
+                    or strict_trigger[3] != admin_role
+                    or list(strict_trigger[4] or []) != ["search_path=pg_catalog"]
+                    or bool(strict_trigger[5])
+                    or strict_trigger[6] != "synapse_require_subject_attribution"
+                    or not bool(strict_trigger[7])
+                    or strict_trigger[8] != ""
+                    or not bool(strict_trigger[10])
+                    or not all(
+                        fragment in str(strict_trigger[9])
+                        for fragment in (
+                            "FROM synapse_private.subject_attribution_policy",
+                            "IF v_strict AND",
+                            "NEW.subject_ref IS NULL",
+                            "NEW.tombstone_ref IS NULL",
+                            "NEW.subject_ref !~",
+                            "NEW.tombstone_ref !~",
+                            "RAISE EXCEPTION USING ERRCODE = '42501'",
+                        )
+                    )
+                ):
+                    failures.append(
+                        "database strict-attribution INSERT trigger is missing or weakened"
+                    )
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}

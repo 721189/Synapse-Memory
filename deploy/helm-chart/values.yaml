@@ -129,6 +129,9 @@ config:
   #   "true"  single-role dev only: the engine creates/upgrades its own schema,
   #           which requires DATABASE_URL's role to own the schema.
   applyDbSchema: "false"
+  # Must match the policy applied by migration v18 in the migration environment.
+  # true requires every existing memory row to have well-formed subject/tombstone refs.
+  requireSubjectAttribution: "false"
 
 # --- PostgreSQL: EXTERNAL dependency (deliberately NOT a chart subchart) ---
 # This chart does NOT deploy a database and has no `Chart.yaml` dependencies
