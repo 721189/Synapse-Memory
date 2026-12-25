@@ -1,0 +1,291 @@
+"""PostgreSQL runtime-role integration tests for durable API-key lifecycle operations."""
+
+import os
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+try:
+    import psycopg2
+    HAS_PSYCOPG2 = True
+except ImportError:  # pragma: no cover - depends on optional integration environment
+    psycopg2 = None
+    HAS_PSYCOPG2 = False
+
+from synapse_memory.core.auth import (
+    APIKeyOperationConflict,
+    SecurityManager,
+)
+from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+
+
+class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
+    """Run through the real least-privilege PostgreSQL runtime role."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PSYCOPG2:
+            raise unittest.SkipTest("psycopg2 is unavailable.")
+        cls.admin_url = os.environ.get("DATABASE_URL")
+        cls.runtime_url = os.environ.get("SYNAPSE_APP_DATABASE_URL")
+        if not cls.admin_url or not cls.admin_url.startswith("postgres"):
+            raise unittest.SkipTest("DATABASE_URL is required for PostgreSQL lifecycle tests.")
+        if not cls.runtime_url or not cls.runtime_url.startswith("postgres"):
+            raise unittest.SkipTest("SYNAPSE_APP_DATABASE_URL is required for PostgreSQL lifecycle tests.")
+        try:
+            key = os.environ.get("SYNAPSE_ENCRYPTION_KEY") or (
+                "V3JpdGluZ0FfVGVzdF9LZXlfRm9yX1Bvc3RncmVzX0ludGVncmF0aW9u"
+            )
+            cls.provider = FernetEncryptionProvider(key)
+        except Exception as exc:  # pragma: no cover - malformed integration configuration
+            raise unittest.SkipTest(f"Fernet test key is invalid: {type(exc).__name__}")
+
+        # Ensure schema v20 is applied with the migration/admin identity before
+        # connecting with the runtime identity. The startup validator below
+        # then proves that runtime cannot bypass the function boundary.
+        cls.admin_store = PGVectorMemoryStore(
+            connection_string=cls.admin_url,
+            dimension=384,
+            auto_init=True,
+            fail_closed=True,
+            encryption_provider=cls.provider,
+        )
+        if not cls.admin_store.is_connected:
+            raise unittest.SkipTest("The PostgreSQL admin memory store is unavailable.")
+        cls.admin_role = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+        cls.runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "22" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "pg-test-v1",
+            },
+        )
+        cls.recovery_patch.start()
+        cls.manager = SecurityManager(
+            connection_string=cls.runtime_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        manager = getattr(cls, "manager", None)
+        if manager is not None:
+            try:
+                manager.close()
+                if getattr(manager, "_pool", None) is not None:
+                    manager._pool.closeall()
+            except Exception:
+                pass
+        if getattr(cls, "recovery_patch", None) is not None:
+            cls.recovery_patch.stop()
+        store = getattr(cls, "admin_store", None)
+        if store is not None and getattr(store, "_pool", None) is not None:
+            try:
+                store._pool.closeall()
+            except Exception:
+                pass
+
+    def setUp(self):
+        suffix = uuid.uuid4().hex
+        self.organization_id = "org_keyops_" + suffix
+        self.tenant_id = "tenant_keyops_" + suffix
+        self.actor_key_id = "actor_keyops_" + suffix
+
+    def tearDown(self):
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                cur.execute(
+                    "DELETE FROM public.auth_key_operations WHERE organization_id = %s",
+                    (self.organization_id,),
+                )
+                cur.execute(
+                    "DELETE FROM public.api_keys WHERE organization_id = %s",
+                    (self.organization_id,),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _create(self, idem):
+        return self.manager.create_api_key_operation(
+            name="postgres-lifecycle-test",
+            organization_id=self.organization_id,
+            project_id="project_" + self.organization_id,
+            tenant_id=self.tenant_id,
+            scopes=["memories:read", "memories:write"],
+            role="developer",
+            ttl_days=30,
+            owner_id=self.actor_key_id,
+            actor_key_id=self.actor_key_id,
+            idempotency_key=idem,
+            route="/api/auth/keys/create",
+            client_ip="127.0.0.1",
+        )
+
+    def _admin_rows(self, query, args=()):
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(query, args)
+                return cur.fetchall()
+        finally:
+            conn.close()
+
+    def test_create_replay_and_cross_organization_idempotency_conflict(self):
+        idem = "postgres-create-operation-000001"
+        first = self._create(idem)
+        retry = self._create(idem)
+        self.assertEqual(first["operation_id"], retry["operation_id"])
+        self.assertEqual(first["api_key"], retry["api_key"])
+        self.assertTrue(retry["replayed"])
+
+        row = self._admin_rows(
+            "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+            (self.organization_id,),
+        )[0]
+        self.assertEqual(row[0], 1)
+        event_count = self._admin_rows(
+            "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+            (first["operation_id"],),
+        )[0][0]
+        self.assertEqual(event_count, 1)
+
+        with self.assertRaises(APIKeyOperationConflict):
+            self.manager.create_api_key_operation(
+                name="postgres-lifecycle-test",
+                organization_id="org_cross_scope_" + uuid.uuid4().hex,
+                project_id="project_cross_scope",
+                tenant_id="tenant_cross_scope",
+                scopes=["memories:read", "memories:write"],
+                role="developer",
+                ttl_days=30,
+                owner_id=self.actor_key_id,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=idem,
+                route="/api/auth/keys/create",
+            )
+
+    def test_revoke_and_audit_commit_in_one_transaction(self):
+        created = self._create("postgres-create-before-revoke-0001")
+        key_id = created["result"]["key_id"]
+        operation = self.manager.revoke_api_key_operation(
+            key_id=key_id,
+            organization_id=self.organization_id,
+            tenant_id=self.tenant_id,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-revoke-operation-000001",
+            route="/api/auth/keys/revoke",
+        )
+        retry = self.manager.revoke_api_key_operation(
+            key_id=key_id,
+            organization_id=self.organization_id,
+            tenant_id=self.tenant_id,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-revoke-operation-000001",
+            route="/api/auth/keys/revoke",
+        )
+        self.assertEqual(operation["operation_id"], retry["operation_id"])
+        self.assertTrue(retry["replayed"])
+        state = self._admin_rows(
+            "SELECT is_active FROM public.api_keys WHERE key_id = %s", (key_id,)
+        )[0][0]
+        self.assertEqual(state, 0)
+        event_count = self._admin_rows(
+            "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+            (operation["operation_id"],),
+        )[0][0]
+        self.assertEqual(event_count, 1)
+
+    def test_rotation_requires_replacement_proof_and_commits_both_audit_events(self):
+        created = self._create("postgres-create-before-rotate-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-rotate-operation-000001",
+            route="/api/auth/keys/rotate",
+        )
+        self.assertEqual(pending["status"], "PENDING_CONFIRMATION")
+        replacement_id = pending["result"]["key_id"]
+
+        with self.assertRaises(PermissionError):
+            self.manager.confirm_api_key_rotation_operation(
+                operation_id=pending["operation_id"],
+                replacement_key_id=replacement_id,
+                replacement_key_hash="0" * 64,
+                organization_id=self.organization_id,
+                tenant_id=self.tenant_id,
+                route="/api/auth/keys/operations/confirm",
+            )
+
+        before = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual({row[0]: row[1] for row in before}, {
+            old["key_id"]: 1, replacement_id: 1,
+        })
+
+        kwargs = dict(
+            operation_id=pending["operation_id"],
+            replacement_key_id=replacement_id,
+            replacement_key_hash=SecurityManager.hash_secret(pending["api_key"]),
+            organization_id=self.organization_id,
+            tenant_id=self.tenant_id,
+            route="/api/auth/keys/operations/confirm",
+        )
+        confirmed = self.manager.confirm_api_key_rotation_operation(**kwargs)
+        retried = self.manager.confirm_api_key_rotation_operation(**kwargs)
+        self.assertEqual(confirmed["status"], "ROTATED")
+        self.assertEqual(retried["status"], "ROTATED")
+
+        after = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual({row[0]: row[1] for row in after}, {
+            old["key_id"]: 0, replacement_id: 1,
+        })
+        outcomes = self._admin_rows(
+            "SELECT outcome FROM public.auth_audit_logs WHERE operation_id = %s ORDER BY timestamp",
+            (pending["operation_id"],),
+        )
+        self.assertEqual(
+            [row[0] for row in outcomes],
+            ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
+        )
+
+    def test_runtime_role_cannot_directly_read_operation_or_secret_table(self):
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute("SELECT secret_ciphertext FROM public.auth_key_operations LIMIT 1")
+            conn.rollback()
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
