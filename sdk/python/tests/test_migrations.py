@@ -577,7 +577,7 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (19, "future_schema", 1.0),
+                (20, "future_schema", 1.0),
             )
             conn.commit()
         finally:
