@@ -1121,10 +1121,10 @@ class PGVectorMemoryStore:
             sqlstate = getattr(diagnostic_error, "pgcode", None)
             primary = getattr(diag, "message_primary", None)
             if isinstance(primary, str):
-                primary = re.sub(r"[\\r\\n\\t]+", " ", primary)[:240]
+                primary = re.sub(r"[\r\n\t]+", " ", primary)[:240]
                 primary = re.sub(
-                    r"(?i)(password|token|secret|credential)\\s*[:=]\\s*\\S+",
-                    r"\\1=<redacted>",
+                    r"(?i)(password|token|secret|credential)\s*[:=]\s*\S+",
+                    r"\1=<redacted>",
                     primary,
                 )
             logger.error(
