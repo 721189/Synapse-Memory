@@ -14,14 +14,6 @@ from synapse_memory.core.migrations import run_migrations
 class TestApiValidationLimits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.recovery_patch = patch.dict(
-            os.environ,
-            {
-                "SYNAPSE_API_KEY_RECOVERY_KEY": "44" * 32,
-                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
-            },
-        )
-        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = security_manager.generate_api_key(
             name="Validation Key",
@@ -185,6 +177,14 @@ class TestApiKeyMinting(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "44" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = security_manager.generate_api_key(
             name="Minting Root",
