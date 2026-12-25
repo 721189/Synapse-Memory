@@ -9,6 +9,21 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+class IdempotentTestClient(TestClient):
+    """Inject a fresh idempotency key for legacy route tests unless supplied."""
+
+    def post(self, url, *args, **kwargs):
+        if url in {
+            "/api/auth/keys/create",
+            "/api/auth/keys/revoke",
+            "/api/auth/keys/rotate",
+        }:
+            headers = dict(kwargs.get("headers") or {})
+            headers.setdefault("Idempotency-Key", "test-" + uuid.uuid4().hex)
+            kwargs["headers"] = headers
+        return super().post(url, *args, **kwargs)
+
+
 from synapse_memory.api.fastapi_server import app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
@@ -21,7 +36,7 @@ from synapse_memory.core.auth import (
 class TestGranularAuthzScopes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.client = TestClient(app)
+        cls.client = IdempotentTestClient(app)
 
     def setUp(self):
         self._tokens = []
@@ -257,7 +272,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(prune.status_code, 403, prune.text)
 
     def test_system_principal_needs_explicit_audit_scope(self):
-        token, _ = self.mint(
+        token, principal = self.mint(
             org="org_system",
             project="proj_root",
             tenant="*",
@@ -328,6 +343,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
             older_than_seconds=30 * 86400.0,
             tenant_id=None,
             system_scope=True,
+            actor_key_id=principal.key_id,
+            route="/api/auth/audit/prune",
+            client_ip="testclient",
         )
 
     def test_only_platform_admin_can_delegate_granular_privileged_scopes(self):
