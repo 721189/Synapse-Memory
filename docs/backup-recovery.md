@@ -24,7 +24,7 @@ erasure evidence. Back up these independently from the database dump:
    `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve the corresponding public keys
    and key IDs separately so historical receipts remain verifiable after
    signing-key rotation.
-- **Strict-attribution policy:** `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` must match the mode persisted in `synapse_private.subject_attribution_policy`. The policy table is included in the database backup; restore the exact environment setting before runtime startup. The schema ledger must report v18. When strict mode is enabled, migration v18 refuses to proceed until all pre-existing memory rows have well-formed subject and tombstone references; reconcile legacy rows explicitly before migration rather than fabricating attribution.
+- **Strict-attribution policy:** `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` must match the mode persisted in `synapse_private.subject_attribution_policy`. The policy table is included in the database backup; restore the exact environment setting before runtime startup. The schema ledger must report v18. When strict mode is enabled, migration v18 refuses to proceed until all pre-existing memory rows have well-formed subject and tombstone references; reconcile legacy rows explicitly before migration rather than fabricating attribution. This preflight checks presence and syntax, not historical subject-to-key provenance. Retain every subject-reference key version represented in stored rows; the erasure workflow fails closed if a required version is unavailable.
 
 7. **Schema ledger** — `schema_migrations` rides inside the dump; verify
    `SELECT version FROM schema_migrations;` after restore (expect v18).
