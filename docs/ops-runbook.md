@@ -137,6 +137,15 @@ memory rows. They return HTTP 409 if subject-attributed rows are present; use
 the verified `POST /api/memories/erase-subject` workflow for those subjects.
 No background hard-delete job ships — retention windows are operator policy.
 
+PostgreSQL migration v17 adds a database-level subject-attribution guard. Do not
+disable it, change its owner, alter its fixed `search_path`, or use an owner /
+superuser connection to bypass the supported erasure workflow. The runtime
+role's direct DELETE against an attributed row must fail; operators should
+verify this with `python scripts/provision_db_roles.py --verify-only` and the
+PostgreSQL runtime-role integration suite after every migration or restore.
+If the guard is absent or weakened, keep runtime traffic fenced and repair the
+schema through a reviewed forward migration before reopening traffic.
+
 ### 4d. Rate limiting
 
 `RATE_LIMIT_PER_MIN` (default 120, window `RATE_LIMIT_WINDOW_SECONDS` default
