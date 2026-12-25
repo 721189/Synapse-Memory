@@ -1293,13 +1293,12 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
             admin_conn.commit()
 
-            manager = SecurityManager.__new__(SecurityManager)
-            manager.connection_string = self.app_url
-            manager.fail_closed = True
-            manager._is_postgres = True
-            manager._pool = None
             with self.assertRaisesRegex(RuntimeError, "fixed-search-path"):
-                manager._validate_auth_tables()
+                SecurityManager(
+                    connection_string=self.app_url,
+                    fail_closed=True,
+                    validate_schema_only=True,
+                )
         finally:
             admin_conn.rollback()
             with admin_conn.cursor() as cur:
