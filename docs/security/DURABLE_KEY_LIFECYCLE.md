@@ -37,7 +37,7 @@ Create and rotate generate the credential once. Before the mutation transaction 
 
 The database stores only nonce, ciphertext, and key identifier. The raw token is never placed in the operation result JSON, audit log, application log, or database in plaintext.
 
-A retry of the *same authorized mutation* with the same idempotency key and identical fingerprint may recover the same token while the bounded recovery window is open. An operation-status endpoint returns metadata only and never decrypts or returns the credential. After recovery expiry, the server clears ciphertext; status remains queryable and the caller must explicitly create a new operation/credential. Recovery-key rotation must retain old key versions until all ciphertext encrypted under them expires or is securely rewrapped.
+A retry of the *same authorized mutation* with the same idempotency key and identical fingerprint may recover the same token while the bounded recovery window is open (at most 24 hours, and no longer than the key's own expiry). An operation-status endpoint returns metadata only and never decrypts or returns the credential. After recovery expiry, the server clears ciphertext; status remains queryable and the caller must explicitly create a new operation/credential. Recovery-key rotation must retain old key versions until all ciphertext encrypted under them expires or is securely rewrapped. The current implementation accepts one configured recovery-key version, so do not rotate it while unexpired envelopes exist.
 
 If the recovery key is unavailable or cannot decrypt a committed operation, the key-management endpoint fails closed and never mints a second credential under the same idempotency key.
 
@@ -83,7 +83,7 @@ Rotation is deliberately two-phase. A one-transaction create+revoke would still 
 4. Clear the encrypted one-time secret envelope and append a second linked `API_KEY_ROTATE:ROTATED` audit event.
 5. Commit. Duplicate confirmation is idempotent and returns the already-confirmed result.
 
-An exact retry of the prepare request with the same idempotency key and fingerprint returns the same replacement token during the recovery window. If the response was lost, the old key remains active, so the client can retry preparation and then confirm possession. Expired pending rotations must revoke the unused replacement, clear its recovery envelope, mark the operation `EXPIRED`, append an expiry audit event, and leave the old key active.
+An exact retry of the prepare request with the same idempotency key and fingerprint returns the same replacement token during the recovery window. If the response was lost, the old key remains active, so the client can retry preparation and then confirm possession. The replacement key is initially given a temporary expiry no later than the recovery deadline; confirmation restores the original expiry semantics recorded in the operation metadata. Expired pending rotations must revoke the unused replacement, clear its recovery envelope, mark the operation `EXPIRED`, append an expiry audit event, and leave the old key active.
 
 ## 6. Persistence and database privilege model
 
