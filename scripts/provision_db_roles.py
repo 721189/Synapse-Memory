@@ -1027,7 +1027,8 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     "pg_catalog.acldefault('f', p.proowner))) acl "
                     "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
                     "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
-                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, "
+                    "t.tgqual IS NULL "
                     "FROM pg_catalog.pg_trigger t "
                     "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -1047,6 +1048,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     or strict_trigger[6] != "synapse_require_subject_attribution"
                     or not bool(strict_trigger[7])
                     or strict_trigger[8] != ""
+                    or not bool(strict_trigger[10])
                     or not all(
                         fragment in str(strict_trigger[9])
                         for fragment in (
