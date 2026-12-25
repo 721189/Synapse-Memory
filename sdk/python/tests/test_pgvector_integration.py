@@ -1282,6 +1282,34 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
         self.assertEqual(self.admin.count_memories(), 3)
 
+    def test_auth_startup_rejects_extra_search_path_on_definer_function(self):
+        """A SECURITY DEFINER auth function must not accept an appended writable schema."""
+        admin_conn = psycopg2.connect(self.db_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "ALTER FUNCTION public.synapse_auth_lookup_key(text) "
+                    "SET search_path TO pg_catalog, public"
+                )
+            admin_conn.commit()
+
+            manager = SecurityManager.__new__(SecurityManager)
+            manager.connection_string = self.app_url
+            manager.fail_closed = True
+            manager._is_postgres = True
+            manager._pool = None
+            with self.assertRaisesRegex(RuntimeError, "fixed-search-path"):
+                manager._validate_auth_tables()
+        finally:
+            admin_conn.rollback()
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "ALTER FUNCTION public.synapse_auth_lookup_key(text) "
+                    "SET search_path TO pg_catalog"
+                )
+            admin_conn.commit()
+            admin_conn.close()
+
     def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
         """Raw SQL cannot enumerate API keys, rewrite auth state, or erase audit rows."""
         conn = psycopg2.connect(self.app_url)
