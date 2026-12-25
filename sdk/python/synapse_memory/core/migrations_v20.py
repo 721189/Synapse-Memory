@@ -450,7 +450,8 @@ def _m20_create_operations_postgres(
         BEGIN
             IF p_operation_id IS NULL OR length(p_operation_id) > 128
                OR p_replacement_key_id IS NULL OR length(p_replacement_key_id) > 128
-               OR p_replacement_key_hash IS NULL OR p_replacement_key_hash !~ '^[0-9a-f]{64}
+               OR p_replacement_key_hash IS NULL OR p_replacement_key_hash !~ '^[0-9a-f]{64}$'
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
                OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
                OR p_timestamp IS NULL
                OR p_timestamp::text IN ('NaN', 'Infinity', '-Infinity')
