@@ -666,9 +666,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     # already neutralises owner-bypass, and a non-superuser
                     # operator legitimately cannot move ownership.
                     if label.startswith("transfer"):
-                        advisories.append(label + ": " + str(exc).strip())
+                        advisories.append(label + ": " + safe_database_error(exc))
                         continue
-                    failures.append(label + ": " + str(exc).strip())
+                    failures.append(label + ": " + safe_database_error(exc))
 
         if receipt_function_owners:
             receipt_function_owner_row = _fetchone(
@@ -1385,7 +1385,7 @@ def main(argv=None):
                 runtime_exists=True, admin_exists=True,
                 has_memories_table=True, current_owner=args.runtime_role)
         except IdentifierError as exc:
-            print("FAIL " + str(exc))
+            print("FAIL " + safe_database_error(exc))
             return 1
         print("== SynapseMemory DB role provisioning (dry run) ==")
         print_plan(plan)
