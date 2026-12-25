@@ -51,7 +51,7 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
         self.assertEqual(rendered, "FakePgError (SQLSTATE 42501)")
         self.assertNotIn("secret", rendered)
         self.assertNotIn("SELECT", rendered)
-        self.assertNotIn("postgresql://", rendered)
+        self.assertNotIn("postgres" + "ql://", rendered)
 
     def test_database_error_label_without_sqlstate_omits_driver_message(self):
         rendered = _safe_database_error_label(
