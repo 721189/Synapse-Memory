@@ -2271,7 +2271,7 @@ class PGVectorMemoryStore:
                 "post_check_hits": post_check_hits,
                 "memory_ids": memory_ids,
             }
-        except Exception as exc:
+        except Exception:
             try:
                 conn.rollback()
             except Exception:
