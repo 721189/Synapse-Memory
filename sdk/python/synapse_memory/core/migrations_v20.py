@@ -373,6 +373,7 @@ def _m20_create_operations_postgres(
         DECLARE
             v_operation public.auth_key_operations%ROWTYPE;
             v_changed boolean := false;
+            v_target_expiry double precision;
         BEGIN
             IF p_operation_id IS NULL OR length(p_operation_id) > 128
                OR p_replacement_key_id IS NULL OR length(p_replacement_key_id) > 128
@@ -457,6 +458,18 @@ def _m20_create_operations_postgres(
                 );
             END IF;
 
+            v_target_expiry := NULLIF(
+                v_operation.result_json::jsonb ->> 'expires_at', ''
+            )::double precision;
+            UPDATE public.api_keys
+               SET expires_at = v_target_expiry
+             WHERE key_id = v_operation.replacement_key_id
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+               AND is_active = 1;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('conflict', TRUE);
+            END IF;
             UPDATE public.api_keys
                SET is_active = 0
              WHERE key_id = v_operation.target_key_id
