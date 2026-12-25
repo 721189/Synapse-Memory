@@ -2,12 +2,35 @@
 
 Supported configuration: PostgreSQL + pgvector (prod), SQLite (dev only).
 
-## 1. What to back up (all three, or restore fails)
+## 1. What to back up
+
+A usable restore requires the database plus every key that protects data or
+erasure evidence. Back up these independently from the database dump:
+
 1. **Postgres data** — `pg_dump -Fc` (preferred) or volume snapshot.
 2. **Encryption key** — the exact `SYNAPSE_ENCRYPTION_KEY` (Fernet, urlsafe-base64).
    Without it, `content` ciphertext is unrecoverable. Reads fail safe (`RuntimeError`).
-3. **Schema ledger** — `schema_migrations` table rides inside the dump; verify
-   `SELECT version FROM schema_migrations;` after restore (expect v6).
+3. **Tenant-context HMAC key** — `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (32 random
+   bytes, 64 hex characters). It is required for signed tenant RLS and the v17
+   subject-attribution DELETE capability. The application and migration
+   environment must use the exact same value as the database key store.
+4. **Subject-reference keyring** — `SYNAPSE_SUBJECT_REF_KEYS` and
+   `SYNAPSE_SUBJECT_REF_CURRENT_VERSION`. Preserve every retired key version
+   until all rows and trace evidence derived from it are erased or migrated.
+5. **Stable tombstone key** — `SYNAPSE_SUBJECT_TOMBSTONE_KEY`. This key is
+   independent of every subject-reference key and must remain stable for the
+   lifetime of erasure blocks.
+6. **Receipt signing key** — `SYNAPSE_ERASURE_SIGNING_KEY` and
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve the corresponding public keys
+   and key IDs separately so historical receipts remain verifiable after
+   signing-key rotation.
+7. **Schema ledger** — `schema_migrations` rides inside the dump; verify
+   `SELECT version FROM schema_migrations;` after restore (expect v17).
+
+Never commit these secrets or store them beside the database dump. A data-only
+restore is incomplete if the application cannot decrypt memories, validate
+tenant context, resolve historical subject references, preserve tombstone
+blocks, or continue the signed receipt chain.
 
 ## 2. Backup procedure
 ```bash
@@ -21,6 +44,13 @@ createdb -U synapse_admin synapse_restored
 pg_restore -U synapse_admin -d synapse_restored synapse_YYYY-MM-DD.dump
 export DATABASE_URL=postgresql://synapse_admin:***@host:5432/synapse_restored
 export SYNAPSE_ENCRYPTION_KEY='<restored key>'
+export SYNAPSE_TENANT_CONTEXT_HMAC_KEY='<restored 64-hex key>'
+export SYNAPSE_SUBJECT_REF_KEYS='<restored JSON/base64 key map>'
+export SYNAPSE_SUBJECT_REF_CURRENT_VERSION='<restored current version>'
+export SYNAPSE_SUBJECT_TOMBSTONE_KEY='<restored base64 key>'
+export SYNAPSE_ERASURE_SIGNING_KEY='<restored base64 Ed25519 seed>'
+export SYNAPSE_ERASURE_SIGNING_KEY_ID='<restored signing key ID>'
+# Restore the exact historical key material before serving erasure requests.
 # Engine boots, runs pending migrations, /readiness returns READY,
 # and a spot-check read decrypts correctly.
 ```

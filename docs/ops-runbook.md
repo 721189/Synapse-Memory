@@ -46,9 +46,10 @@ Envelope: successes `{success: true, data, request_id}`; failures
    migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, and runtime-role
    `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
    (`GEMINI_API_KEY` for gemini or `OPENAI_API_KEY` for openai). In Kubernetes,
-   the runtime Secret contains only the API key, encryption key, runtime DB
-   password, optional Redis password and selected provider key. Never put
-   bootstrap/migration credentials in the app Secret.
+   the runtime Secret contains the API key, encryption key, runtime DB password,
+   tenant-context HMAC key, optional DPDP subject/tombstone/receipt-signing keys,
+   optional Redis password, and selected provider key. Never put bootstrap or
+   migration database credentials in the runtime Secret.
 2. **Database.** Provision pgvector PostgreSQL (managed service or `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose uses `POSTGRES_USER=postgres` as bootstrap, `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
    For 3,072-dimensional Gemini embeddings, the PostgreSQL `vector` extension must be **0.7.0 or newer** for halfvec HNSW support; verify with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
 
@@ -59,6 +60,7 @@ Envelope: successes `{success: true, data, request_id}`; failures
    export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+   export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-random-key>"
    export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
    export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
    python scripts/provision_db_roles.py \
@@ -69,12 +71,35 @@ Envelope: successes `{success: true, data, request_id}`; failures
    ```
    The bootstrap connection installs extensions and creates roles, schema DDL
    runs as the non-superuser migration role, and only `synapse_app` serves API
-   traffic. Set `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
+   traffic. The forward-only schema migration v17 installs the subject-attribution
+   INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
+   for attributed inserts and erasure deletes using the existing private
+   `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex characters)
+   identical across the application and migration environment. The trigger also
+   acquires the tenant-inventory and tombstone advisory locks in the same order
+   as the application and erasure service, then checks the append-only tombstone
+   ledger before accepting an attributed insert. After migration, rerun
+   `python scripts/provision_db_roles.py --verify-only` and restart the runtime.
+   Startup fails closed if the migration-owned, fixed-search-path,
+   ALWAYS-enabled trigger or its exact function identity is absent/misconfigured.
+   Raw SQL attributed INSERT/DELETE without the matching transaction-bound
+   capability must fail with SQLSTATE `42501`; arbitrary GUC values are not
+   authorization. Runtime `TRUNCATE` remains revoked. Set
+   `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
 4. **Env parity.** Production must set: `NODE_ENV=production`,
    `SYNAPSE_STORAGE_BACKEND=pgvector`, `SYNAPSE_ALLOW_DB_FALLBACK=false`,
-   `ENABLE_DEMO_ROUTES=false`, `REDIS_URL` (cross-replica limits),
-   `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, `TOKEN_BUDGET_MAX`
-   (default 1500, cap 8000).
+   `ENABLE_DEMO_ROUTES=false`, `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (64 hex
+   characters; shared only through trusted application/migration secret stores,
+   never exposed to untrusted database clients), `REDIS_URL` (cross-replica limits),
+   `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, and
+   `TOKEN_BUDGET_MAX` (default 1500, cap 8000).
+
+   When DPDP subject erasure is enabled, also configure
+   `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`,
+   `SYNAPSE_SUBJECT_REF_KEYS`, `SYNAPSE_SUBJECT_REF_CURRENT_VERSION`,
+   `SYNAPSE_SUBJECT_TOMBSTONE_KEY`, `SYNAPSE_ERASURE_SIGNING_KEY`, and
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve retired reference-key versions
+   and receipt-verification public keys during rotation.
 
 ## 4. Day-2 operations
 
@@ -96,9 +121,12 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+Back up the Postgres data, the schema ledger (inside the dump), and every
+required encryption, tenant-context HMAC, subject-reference, tombstone, and
+receipt-signing key described in `docs/backup-recovery.md`. Keep key material
+in a separate secret-management system, never alongside the database dump.
+After restore, verify `SELECT version FROM schema_migrations;` reports v17
+and complete the clean-environment restore drill before resuming traffic.
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
 `python scripts/backup_restore_drill.py --postgres` (+ client tools).
@@ -108,6 +136,15 @@ pass). Retention: `clear_memories(tenant_id)` / legacy GDPR delete
 memory rows. They return HTTP 409 if subject-attributed rows are present; use
 the verified `POST /api/memories/erase-subject` workflow for those subjects.
 No background hard-delete job ships — retention windows are operator policy.
+
+PostgreSQL migration v17 adds a database-level subject-attribution guard. Do not
+disable it, change its owner, alter its fixed `search_path`, or use an owner /
+superuser connection to bypass the supported erasure workflow. The runtime
+role's direct DELETE against an attributed row must fail; operators should
+verify this with `python scripts/provision_db_roles.py --verify-only` and the
+PostgreSQL runtime-role integration suite after every migration or restore.
+If the guard is absent or weakened, keep runtime traffic fenced and repair the
+schema through a reviewed forward migration before reopening traffic.
 
 ### 4d. Rate limiting
 

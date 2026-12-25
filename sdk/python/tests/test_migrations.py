@@ -30,6 +30,13 @@ class _RecordingMigrationCursor:
 
 
 class TestMigrations(unittest.TestCase):
+    def test_v17_subject_attribution_guard_is_registered_forward_only(self):
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 17)
+        self.assertEqual(MIGRATIONS[-1].version, 17)
+        self.assertEqual(MIGRATIONS[-1].name, "subject_attribution_delete_guard")
+        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -212,7 +219,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-5]
+        migration_module.MIGRATIONS = tuple(migration for migration in original_registry if migration.version < 12)
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -248,7 +255,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 16)
+            self.assertEqual(version, 17)
         finally:
             conn.close()
 
@@ -257,7 +264,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-5]
+        migration_module.MIGRATIONS = tuple(migration for migration in original_registry if migration.version < 12)
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -333,7 +340,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-5]
+        migration_module.MIGRATIONS = tuple(migration for migration in original_registry if migration.version < 12)
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -370,7 +377,7 @@ class TestMigrations(unittest.TestCase):
         from synapse_memory.core import migrations as migration_module
 
         original_registry = migration_module.MIGRATIONS
-        migration_module.MIGRATIONS = original_registry[:-5]
+        migration_module.MIGRATIONS = tuple(migration for migration in original_registry if migration.version < 12)
         try:
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
             conn = self._get_conn()
@@ -497,18 +504,18 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (17, "future_schema", 1.0),
+                (18, "future_schema", 1.0),
             )
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v17"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v18"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 16)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 17)
 
 
 

@@ -455,6 +455,47 @@ class PGVectorMemoryStore:
                         "signed tenant-context RLS policy."
                     )
 
+                # The runtime role must not start against a schema where raw SQL
+                # can remove subject-attributed memories or strip their attribution.
+                cur.execute(
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, "
+                    "pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
+                    "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+                    "ORDER BY a.attname), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid) "
+                    "FROM pg_catalog.pg_trigger t "
+                    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+                    "AND t.tgname = 'trg_synapse_subject_memory_attribution_guard' "
+                    "AND NOT t.tgisinternal"
+                )
+                subject_guard = cur.fetchone()
+                guard_config = subject_guard[4] if subject_guard else None
+                if (
+                    not subject_guard
+                    or subject_guard[0] != "A"
+                    or int(subject_guard[1]) != 31
+                    or not bool(subject_guard[2])
+                    or subject_guard[3] != self.admin_role
+                    or "search_path=pg_catalog" not in str(guard_config)
+                    or set(subject_guard[5] or ()) != {"subject_ref", "tombstone_ref"}
+                    or bool(subject_guard[6])
+                    or subject_guard[7] != "synapse_guard_subject_memory_attribution"
+                    or not bool(subject_guard[8])
+                    or subject_guard[9] != ""
+                ):
+                    raise RuntimeError(
+                        "Security violation: public.memories requires the migration-owned, "
+                        "fixed-search-path, ALWAYS-enabled subject-attribution guard."
+                    )
+
                 # Agent traces and erasure receipt tables are required schema surfaces.
                 # A runtime-role deployment must prove each exists and enforces tenant RLS.
                 for trace_table, trace_policy in (
@@ -1148,6 +1189,119 @@ class PGVectorMemoryStore:
             (tenant_id, signature),
         )
 
+    def _set_subject_erasure_delete_context(
+        self, cur: Any, tenant_id: str, subject_refs: Sequence[str]
+    ) -> None:
+        """Set a transaction-bound HMAC capability for attributed-row DELETE triggers.
+
+        The GUCs are caller-controlled and are not trusted by themselves. The
+        database trigger verifies this domain-separated signature against the
+        private key store, binding it to this login, backend and transaction.
+        """
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id is invalid for subject-erasure authorization")
+        if not subject_refs or any(
+            not isinstance(ref, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", ref) is None
+            for ref in subject_refs
+        ):
+            raise ValueError("subject references are invalid for erasure authorization")
+        canonical_refs = sorted(set(subject_refs))
+        if len(canonical_refs) != len(subject_refs):
+            raise ValueError("subject references must be unique for erasure authorization")
+
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, "
+            "session_user AS session_user, "
+            "current_database() AS database_name, "
+            "pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for subject-erasure authorization")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        refs_text = "\n".join(canonical_refs)
+        fields = (
+            "synapse-memory-subject-erasure-delete-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            tenant_id,
+            refs_text,
+        )
+        message = "".join(
+            f"{len(field.encode('utf-8'))}:{field}" for field in fields
+        ).encode("utf-8")
+        signature = hmac.new(
+            self._tenant_context_hmac_key(), message, hashlib.sha256
+        ).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.subject_erasure_tenant', %s, true), "
+            "set_config('app.subject_erasure_subject_refs', %s, true), "
+            "set_config('app.subject_erasure_signature', %s, true)",
+            (tenant_id, refs_text, signature),
+        )
+
+    def _set_subject_attribution_insert_context(
+        self, cur: Any, tenant_id: str, subject_ref: str, tombstone_ref: str
+    ) -> None:
+        """Authorize one attributed INSERT for this backend and transaction."""
+        if not isinstance(tenant_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError("tenant_id is invalid for subject-attribution authorization")
+        if not isinstance(subject_ref, str) or re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", subject_ref
+        ) is None:
+            raise ValueError("subject_ref is invalid for subject-attribution authorization")
+        if not isinstance(tombstone_ref, str) or re.fullmatch(
+            r"t1:[a-f0-9]{64}", tombstone_ref
+        ) is None:
+            raise ValueError("tombstone_ref is invalid for subject-attribution authorization")
+
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, session_user AS session_user, "
+            "current_database() AS database_name, pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL identity for subject-attribution authorization")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
+        else:
+            backend_pid, session_user, database_name, transaction_id = row
+        fields = (
+            "synapse-memory-subject-attribution-insert-v1",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            tenant_id,
+            subject_ref,
+            tombstone_ref,
+        )
+        message = "".join(
+            f"{len(field.encode('utf-8'))}:{field}" for field in fields
+        ).encode("utf-8")
+        signature = hmac.new(
+            self._tenant_context_hmac_key(), message, hashlib.sha256
+        ).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.subject_attribution_tenant', %s, true), "
+            "set_config('app.subject_attribution_subject_ref', %s, true), "
+            "set_config('app.subject_attribution_tombstone_ref', %s, true), "
+            "set_config('app.subject_attribution_signature', %s, true)",
+            (tenant_id, subject_ref, tombstone_ref, signature),
+        )
+
     @staticmethod
     def _fallback_tenant_matches(memory: Dict[str, Any], tenant_id: Optional[str]) -> bool:
         """Apply the same explicit tenant filter to offline cache operations."""
@@ -1267,6 +1421,12 @@ class PGVectorMemoryStore:
                     )
                     if cur.fetchone() is not None:
                         raise RuntimeError("subject_erased")
+                if subject_ref is not None:
+                    if tombstone_ref is None:
+                        raise ValueError("subject_ref and tombstone_ref must be supplied together")
+                    self._set_subject_attribution_insert_context(
+                        cur, tenant_id, subject_ref, tombstone_ref
+                    )
                 emb = memory.get("embedding", [])
                 if len(emb) != self.dimension:
                     raise RuntimeError(
@@ -2113,7 +2273,7 @@ class PGVectorMemoryStore:
                 "post_check_hits": post_check_hits,
                 "memory_ids": memory_ids,
             }
-        except Exception as exc:
+        except Exception:
             try:
                 conn.rollback()
             except Exception:
