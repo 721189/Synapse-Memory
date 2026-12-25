@@ -367,7 +367,7 @@ def m17_subject_attribution_delete_guard_postgres(
     if (
         not result or result[0] != "A" or int(result[1]) != 31
         or not bool(result[2]) or result[3] != expected_admin
-        or "search_path=pg_catalog" not in str(result[4])
+        or list(result[4] or []) != ["search_path=pg_catalog"]
         or set(result[5] or ()) != {"subject_ref", "tombstone_ref"}
         or bool(result[6])
         or result[7] != "synapse_guard_subject_memory_attribution"
