@@ -1655,10 +1655,19 @@ class SecurityManager:
                 row = cur.fetchone()
                 revoked = bool(row[0]) if row else False
             else:
-                sql = self._format_sql(
-                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ? AND is_active = 1"
-                )
-                cur.execute(sql, (key_id,))
+                if organization_id is not None:
+                    sql = self._format_sql(
+                        "UPDATE api_keys SET is_active = 0 "
+                        "WHERE key_id = ? AND organization_id = ? AND is_active = 1"
+                    )
+                    cur.execute(sql, (key_id, organization_id))
+                else:
+                    # None is retained for trusted internal/global maintenance
+                    # callers; API routes always pass the authorized target org.
+                    sql = self._format_sql(
+                        "UPDATE api_keys SET is_active = 0 WHERE key_id = ? AND is_active = 1"
+                    )
+                    cur.execute(sql, (key_id,))
                 revoked = cur.rowcount > 0
             conn.commit()
             if revoked:
