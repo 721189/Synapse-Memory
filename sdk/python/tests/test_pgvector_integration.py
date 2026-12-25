@@ -1067,6 +1067,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 for table in (
                     "agent_runs", "agent_run_events", "erasure_receipt_heads",
                     "erasure_receipts", "subject_erasure_tombstones",
+                    "subject_ref_key_bindings",
                 ):
                     cur.execute(f"SELECT tenant_id FROM public.{table};")
                     self.assertEqual(cur.fetchall(), [])
