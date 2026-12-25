@@ -47,7 +47,7 @@ class TestMigrations(unittest.TestCase):
     def test_v11_receipt_trigger_requires_exact_fixed_search_path(self):
         cursor = _ReceiptTriggerMigrationCursor(["search_path=pg_catalog"])
         _m11_receipt_head_advance_postgres(cursor)
-        sql = "\\n".join(cursor.statements)
+        sql = "\n".join(cursor.statements)
         self.assertIn("SET search_path = pg_catalog", sql)
         self.assertNotIn("SET search_path = pg_catalog, public", sql)
         self.assertIn("REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC", sql)
