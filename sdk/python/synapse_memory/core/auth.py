@@ -1770,6 +1770,164 @@ class SecurityManager:
         finally:
             self._return_connection(conn)
 
+
+    def confirm_api_key_rotation_operation(
+        self, *, operation_id: str, replacement_key_id: str,
+        replacement_key_hash: str, organization_id: str, tenant_id: str,
+        route: str, client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Confirm rotation only when the replacement credential proves possession."""
+        if not re.fullmatch(r"op_[0-9a-f]{32}", operation_id or ""):
+            raise ValueError("Invalid API-key rotation operation identifier.")
+        if not re.fullmatch(r"[0-9a-f]{64}", replacement_key_hash or ""):
+            raise ValueError("Invalid replacement credential proof.")
+        if not organization_id or not tenant_id:
+            raise ValueError("Organization and tenant context are required.")
+        timestamp = time.time()
+        conn = self._get_connection()
+        old_key_id: Optional[str] = None
+        try:
+            cur = conn.cursor()
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_confirm_key_rotation("
+                    "%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        operation_id, replacement_key_id, replacement_key_hash,
+                        organization_id, tenant_id, timestamp, route, client_ip,
+                    ),
+                )
+                row = cur.fetchone()
+                if not row or row[0] is None:
+                    raise RuntimeError("Database rejected the rotation confirmation.")
+                result = self._decode_operation_json(row[0])
+                if result.get("denied"):
+                    raise PermissionError("Replacement credential does not prove possession.")
+                if result.get("not_found"):
+                    raise KeyError("Rotation operation was not found in this organization.")
+                if result.get("conflict"):
+                    raise APIKeyOperationConflict(
+                        "The original API key changed before rotation confirmation."
+                    )
+                status_value = result.get("status")
+                old_key_id = result.get("old_key_id")
+                if status_value not in ("ROTATED", "EXPIRED", "PENDING_CONFIRMATION"):
+                    raise RuntimeError("Database returned an unknown rotation state.")
+                conn.commit()
+                return result
+
+            cur.execute("BEGIN IMMEDIATE")
+            row = cur.execute(
+                "SELECT * FROM auth_key_operations WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Rotation operation was not found.")
+            operation = dict(row)
+            if (
+                operation.get("action") != "API_KEY_ROTATE"
+                or operation.get("organization_id") != organization_id
+                or operation.get("tenant_id") != tenant_id
+                or operation.get("replacement_key_id") != replacement_key_id
+            ):
+                raise PermissionError("Rotation operation is outside the replacement credential scope.")
+            replacement = cur.execute(
+                "SELECT key_hash, is_active FROM api_keys "
+                "WHERE key_id = ? AND organization_id = ? AND tenant_id = ?",
+                (replacement_key_id, organization_id, tenant_id),
+            ).fetchone()
+            if (
+                replacement is None
+                or not bool(replacement["is_active"])
+                or not hmac.compare_digest(str(replacement["key_hash"]), replacement_key_hash)
+            ):
+                raise PermissionError("Replacement credential does not prove possession.")
+            old_key_id = str(operation["target_key_id"])
+            current_status = operation.get("outcome")
+            if current_status == "ROTATED":
+                conn.commit()
+                return {
+                    "status": "ROTATED", "operation_id": operation_id,
+                    "old_key_id": old_key_id, "replacement_key_id": replacement_key_id,
+                }
+            if current_status != "PENDING_CONFIRMATION":
+                conn.commit()
+                return {
+                    "status": current_status, "operation_id": operation_id,
+                    "old_key_id": old_key_id, "replacement_key_id": replacement_key_id,
+                }
+
+            expired_at = operation.get("secret_expires_at")
+            final_status = "ROTATED"
+            if expired_at is None or timestamp >= float(expired_at):
+                final_status = "EXPIRED"
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
+                    "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    (replacement_key_id, organization_id, tenant_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
+                    "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    (old_key_id, organization_id, tenant_id),
+                )
+                if cur.rowcount != 1:
+                    raise APIKeyOperationConflict(
+                        "The original API key changed before rotation confirmation."
+                    )
+                with self._auth_lock:
+                    self._auth_cache_epoch += 1
+            cur.execute(
+                "UPDATE auth_key_operations SET outcome = ?, secret_key_id = NULL, "
+                "secret_nonce = NULL, secret_ciphertext = NULL, secret_expires_at = NULL, "
+                "updated_at = ? WHERE operation_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (final_status, timestamp, operation_id),
+            )
+            if cur.rowcount != 1:
+                raise APIKeyOperationConflict("Rotation operation changed concurrently.")
+            metadata = json.dumps(
+                {
+                    "operation_id": operation_id,
+                    "target_key_id": old_key_id,
+                    "replacement_key_id": replacement_key_id,
+                },
+                sort_keys=True, separators=(",", ":"),
+            )
+            audit_id = "audit_" + operation_id + ("_expired" if final_status == "EXPIRED" else "_confirmed")
+            cur.execute(
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                "client_ip, metadata_json, operation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    audit_id, timestamp, replacement_key_id, tenant_id, route,
+                    "API_KEY_ROTATE", "API_KEY_ROTATE:" + final_status,
+                    client_ip, metadata, operation_id,
+                ),
+            )
+            conn.commit()
+            if final_status == "ROTATED" and old_key_id:
+                self._evict_cached_key(old_key_id)
+            if final_status == "EXPIRED":
+                return {
+                    "status": "EXPIRED", "operation_id": operation_id,
+                    "old_key_id": old_key_id, "replacement_key_id": replacement_key_id,
+                }
+            return {
+                "status": "ROTATED", "operation_id": operation_id,
+                "old_key_id": old_key_id, "replacement_key_id": replacement_key_id,
+            }
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
+
     def generate_api_key(
         self,
         name: str,
