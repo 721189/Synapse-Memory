@@ -3135,15 +3135,17 @@ class SecurityManager:
 
     def prune_audit_logs(
         self, older_than_seconds: float = 90 * 86400, tenant_id: Optional[str] = None,
-        *, system_scope: bool = False,
+        *, system_scope: bool = False, actor_key_id: Optional[str] = None,
+        route: str = "/internal/auth/audit/prune",
+        client_ip: Optional[str] = None,
     ) -> int:
         """Delete audit records older than the retention window.
 
-        Default 90 days. Returns the deleted row count so the gateway can
-        confirm and log the retention pass. Always logged as an audit event.
+        Default 90 days. When actor_key_id is supplied, the deletion and
+        its AUDIT_RETENTION_PRUNE event are committed in the same transaction.
         P1.1: pass tenant_id to scope the retention pass to one tenant —
-        tenant-bound admins must not be able to destroy other tenants'
-        audit evidence. None (system principals only) prunes globally.
+        tenant-bound admins must not destroy other tenants' audit evidence.
+        A global pass requires an explicit signed system_scope.
         """
         if isinstance(older_than_seconds, bool):
             raise ValueError("older_than_seconds must be a number, not a boolean")
@@ -3174,6 +3176,35 @@ class SecurityManager:
                 sql = self._format_sql("DELETE FROM auth_audit_logs WHERE timestamp < ?")
                 cur.execute(sql, (cutoff,))
                 deleted = cur.rowcount if cur.rowcount is not None else 0
+
+            if actor_key_id is not None:
+                audit_tenant = "*" if system_scope else tenant_id
+                if not isinstance(audit_tenant, str) or not audit_tenant:
+                    raise ValueError("Tenant-attributed audit pruning requires a concrete tenant.")
+                if not isinstance(route, str) or not route or len(route) > 256:
+                    raise ValueError("Audit-prune route must be non-empty and at most 256 characters.")
+                metadata_json = json.dumps(
+                    {
+                        "deleted_count": int(deleted),
+                        "older_than_seconds": retention_seconds,
+                        "cutoff": cutoff,
+                    },
+                    sort_keys=True, separators=(",", ":"), allow_nan=False,
+                )
+                audit_id = "audit_" + secrets.token_hex(16)
+                cur.execute(
+                    self._format_sql(
+                        "INSERT INTO auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                        "client_ip, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    ),
+                    (
+                        audit_id, time.time(), actor_key_id, audit_tenant, route,
+                        "AUDIT_RETENTION_PRUNE", "SUCCESS",
+                        client_ip[:64] if isinstance(client_ip, str) else None,
+                        metadata_json,
+                    ),
+                )
             conn.commit()
             return int(deleted)
         finally:
