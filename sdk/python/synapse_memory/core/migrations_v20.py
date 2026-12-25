@@ -431,7 +431,6 @@ def _m20_create_operations_postgres(
         $synapse_auth_operation_record$;
     """)
 
-
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.synapse_auth_confirm_key_rotation(
             p_operation_id text, p_replacement_key_id text,
@@ -583,7 +582,6 @@ def _m20_create_operations_postgres(
         END;
         $synapse_auth_rotation_confirm$;
     """)
-
 
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.synapse_auth_expire_pending_key_rotation(
