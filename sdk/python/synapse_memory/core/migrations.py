@@ -559,6 +559,11 @@ def _m11_receipt_head_advance_sqlite(cur: Any) -> None:
 
 def _m11_receipt_head_advance_postgres(cur: Any) -> None:
     """v11: Move receipt-head mutation into an owner-controlled insert trigger."""
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not isinstance(migration_role, str) or not migration_role:
+        raise RuntimeError("v11 cannot resolve the receipt trigger migration owner")
     cur.execute(
         """
         CREATE OR REPLACE FUNCTION public.advance_erasure_receipt_head()
