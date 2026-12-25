@@ -2314,6 +2314,31 @@ def rotate_api_key(
                 principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
             )
             raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
+    original_expiry = old.get("expires_at")
+    if original_expiry is not None:
+        try:
+            expiry_timestamp = float(original_expiry)
+            if not math.isfinite(expiry_timestamp):
+                raise ValueError("expiry must be finite")
+        except (TypeError, ValueError, OverflowError):
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY",
+                payload.key_id, tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="The target key has an invalid expiry and cannot be rotated.",
+            ) from None
+        if expiry_timestamp <= time.time():
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "EXPIRED",
+                payload.key_id, tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="An expired API key cannot be rotated.",
+            )
+
     try:
         operation = security_manager.rotate_api_key_operation(
             old=old,
