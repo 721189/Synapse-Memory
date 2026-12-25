@@ -398,6 +398,18 @@ class TestVerificationLogic(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = load_module()
 
+    def test_v20_operation_ledger_verification_is_fail_closed(self):
+        with open(SCRIPT, encoding="utf-8") as source_file:
+            source = source_file.read()
+        self.assertIn("c.relforcerowsecurity", source)
+        self.assertIn("public.auth_key_operations", source)
+        self.assertIn("synapse_auth_lookup_key_operation", source)
+        self.assertIn("synapse_auth_record_key_operation", source)
+        self.assertIn("synapse_auth_confirm_key_rotation", source)
+        self.assertIn("synapse_auth_expire_pending_key_rotation", source)
+        self.assertIn('["search_path=pg_catalog"]', source)
+        self.assertIn("not PUBLIC-executable", source)
+
     def test_evaluate_role_row_flags_superuser_and_bypassrls(self):
         clean = (False, False, False, False, True, False, False)
         self.assertEqual(self.mod.evaluate_role_row(RUNTIME, clean), [])
