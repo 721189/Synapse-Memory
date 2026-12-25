@@ -1042,7 +1042,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     or int(strict_trigger[1]) != 7
                     or not bool(strict_trigger[2])
                     or strict_trigger[3] != admin_role
-                    or "search_path=pg_catalog" not in str(strict_trigger[4])
+                    or list(strict_trigger[4] or []) != ["search_path=pg_catalog"]
                     or bool(strict_trigger[5])
                     or strict_trigger[6] != "synapse_require_subject_attribution"
                     or not bool(strict_trigger[7])
