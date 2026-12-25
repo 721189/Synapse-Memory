@@ -1561,6 +1561,37 @@ class SecurityManager:
             )
         return response
 
+
+    def _find_existing_key_operation(
+        self, actor_key_id: str, idempotency_hash: str,
+        organization_id: str, tenant_id: str, *,
+        system_scope: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Preflight idempotency lookup before generating any new secret material."""
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if not self._is_postgres:
+                cur.execute("BEGIN IMMEDIATE")
+            else:
+                self._set_auth_context(
+                    cur, None if system_scope else organization_id,
+                    system_scope=system_scope,
+                )
+            operation = self._lookup_key_operation(
+                cur, actor_key_id, idempotency_hash, organization_id, tenant_id
+            )
+            conn.commit()
+            return operation
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
+
     def create_api_key_operation(
         self, *, name: str, organization_id: str, project_id: str,
         tenant_id: str, scopes: Optional[List[str]], role: str,
@@ -1578,6 +1609,20 @@ class SecurityManager:
             "owner_id": owner_id,
         }
         request_hash = self._operation_request_hash(request)
+        system_scope = (
+            tenant_id == "*" or canonicalize_role(role) == "platform_admin"
+            or bool(_ADMIN_ONLY_SCOPES.intersection(canonicalize_scopes(scopes)))
+        )
+        existing = self._find_existing_key_operation(
+            actor_key_id, idem_hash, organization_id, tenant_id,
+            system_scope=system_scope,
+        )
+        if existing:
+            if existing.get("request_hash") != request_hash:
+                raise APIKeyOperationConflict(
+                    "This Idempotency-Key was already used with a different request."
+                )
+            return self._operation_response(existing, replayed=True, include_secret=True)
         operation_id = "op_" + secrets.token_hex(16)
         token, record = self._new_api_key_material(
             name, organization_id, project_id, tenant_id, scopes, role, ttl_days, owner_id
@@ -1605,7 +1650,9 @@ class SecurityManager:
             "target_key_id": record.key_id, "replacement_key_id": None,
             "result_json": result_json, "secret_key_id": secret_key_id,
             "secret_nonce": secret_nonce, "secret_ciphertext": secret_ciphertext,
-            "secret_expires_at": now + 86400.0, "route": route,
+            "secret_expires_at": min(record.expires_at, now + 86400.0)
+            if record.expires_at is not None else now + 86400.0,
+            "route": route,
             "client_ip": client_ip, "timestamp": now,
         }
         conn = self._get_connection()
@@ -1755,15 +1802,33 @@ class SecurityManager:
              "tenant_id": tenant_id, "scopes": old.get("scopes"),
              "role": old.get("role"), "expires_at": old.get("expires_at")}
         )
+        system_scope = (
+            tenant_id == "*" or str(old.get("role")) == "platform_admin"
+            or bool(_ADMIN_ONLY_SCOPES.intersection(list(old.get("scopes") or [])))
+        )
+        existing = self._find_existing_key_operation(
+            actor_key_id, idem_hash, organization_id, tenant_id,
+            system_scope=system_scope,
+        )
+        if existing:
+            if existing.get("request_hash") != request_hash:
+                raise APIKeyOperationConflict(
+                    "This Idempotency-Key was already used with a different request."
+                )
+            return self._operation_response(existing, replayed=True, include_secret=True)
         operation_id = "op_" + secrets.token_hex(16)
         now = time.time()
         original_expiry = old.get("expires_at")
-        ttl_days: Optional[float] = None
+        target_expiry: Optional[float] = None
         if original_expiry is not None:
-            remaining = float(original_expiry) - now - 1.0
-            if not math.isfinite(remaining) or remaining <= 0:
+            target_expiry = float(original_expiry)
+            if not math.isfinite(target_expiry) or target_expiry <= now:
                 raise ValueError("An expired or invalid API key cannot be rotated.")
-            ttl_days = remaining / 86400.0
+        recovery_expiry = now + 86400.0
+        pending_expiry = min(target_expiry, recovery_expiry) if target_expiry is not None else recovery_expiry
+        ttl_days = (pending_expiry - now) / 86400.0
+        if ttl_days <= 0:
+            raise ValueError("The target key expires too soon to complete rotation safely.")
         token, replacement = self._new_api_key_material(
             str(old.get("name") or "rotated"), organization_id,
             str(old.get("project_id") or "proj_default"), tenant_id,
@@ -1779,7 +1844,8 @@ class SecurityManager:
                 "name": replacement.name, "organization_id": replacement.organization_id,
                 "project_id": replacement.project_id, "tenant_id": replacement.tenant_id,
                 "scopes": replacement.scopes, "role": replacement.role,
-                "expires_at": replacement.expires_at, "created_at": replacement.created_at,
+                "expires_at": target_expiry, "recovery_expires_at": pending_expiry,
+                "created_at": replacement.created_at,
                 "owner_id": replacement.owner_id,
             },
             sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -1793,7 +1859,7 @@ class SecurityManager:
             "replacement_key_id": replacement.key_id,
             "result_json": result_json, "secret_key_id": secret_key_id,
             "secret_nonce": secret_nonce, "secret_ciphertext": secret_ciphertext,
-            "secret_expires_at": now + 86400.0, "route": route,
+            "secret_expires_at": pending_expiry, "route": route,
             "client_ip": client_ip, "timestamp": now,
         }
         conn = self._get_connection()
