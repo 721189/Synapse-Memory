@@ -330,6 +330,11 @@ def _m20_create_operations_postgres(
                     OR p_secret_expires_at <= p_timestamp
                     OR p_secret_expires_at > p_timestamp + 86400
                     OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}$'
+                    OR length(p_secret_ciphertext) < 16
+                    OR length(p_secret_ciphertext) > 4096
+                    OR p_secret_ciphertext !~ '^[A-Za-z0-9_=-]+$'
+                    OR p_secret_key_id !~ '^[A-Za-z0-9_.-]{1,64}$'
+               )) THEN
                 RETURN pg_catalog.jsonb_build_object('denied', TRUE);
             END IF;
 
@@ -886,12 +891,6 @@ def _m20_create_operations_postgres(
     if not table_state or not bool(table_state[0]) or not bool(table_state[1]) or not bool(table_state[2]):
         raise RuntimeError("v20 operation table owner or RLS configuration is invalid")
 
-                    OR length(p_secret_ciphertext) < 16
-                    OR length(p_secret_ciphertext) > 4096
-                    OR p_secret_ciphertext !~ '^[A-Za-z0-9_=-]+
-               )) THEN
-                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
-            END IF;
 
             -- Ensure the affected key rows really belong to the signed org and
             -- the exact tenant being attributed. This rejects mismatched
