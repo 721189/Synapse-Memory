@@ -2030,7 +2030,7 @@ def create_api_key(
     except (RuntimeError, ValueError):
         raise HTTPException(
             status_code=503,
-            detail="Durable API-key creation is unavailable; no credential was returned.",
+            detail="API-key creation outcome may be unknown; retry with the same Idempotency-Key to recover the original result.",
         ) from None
 
     result = operation["result"]
@@ -2117,7 +2117,7 @@ def revoke_api_key(
     except (RuntimeError, ValueError, PermissionError):
         raise HTTPException(
             status_code=503,
-            detail="Durable API-key revocation is unavailable; operation outcome must be checked before retrying.",
+            detail="API-key revocation outcome may be unknown; retry with the same Idempotency-Key to resolve it.",
         ) from None
     result = operation["result"]
     return envelope(
@@ -2333,7 +2333,7 @@ def rotate_api_key(
     except (RuntimeError, ValueError):
         raise HTTPException(
             status_code=503,
-            detail="Durable API-key rotation is unavailable; operation outcome must be checked before retrying.",
+            detail="API-key rotation outcome may be unknown; retry with the same Idempotency-Key to recover the same replacement credential.",
         ) from None
     result = operation["result"]
     return envelope(
