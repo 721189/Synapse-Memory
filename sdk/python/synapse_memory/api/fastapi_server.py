@@ -459,7 +459,7 @@ async def request_validation_exception_handler(
     request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
     safe_errors = []
     for error in exc.errors():
-        safe_location = []
+        safe_location: list[int | str] = []
         for part in error.get("loc", ())[:8]:
             if isinstance(part, int) and not isinstance(part, bool):
                 safe_location.append(part)
