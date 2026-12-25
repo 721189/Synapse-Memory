@@ -1,0 +1,150 @@
+# Durable API-Key Lifecycle Audit Protocol
+
+Status: design baseline for security implementation work  
+Scope: API-key create, revoke, and rotate operations on SQLite and PostgreSQL  
+Schema target: v20 (v19 is the current registered migration on the implementation branch)
+
+## 1. Security objective
+
+A successful API-key mutation must have one durable, tenant-attributed operation record and one corresponding audit event committed in the same database transaction as the key-state mutation. A client retry after a lost response must resolve to the same operation, not silently create a second key or repeat a revoke/rotation.
+
+The protocol must not persist plaintext API tokens, include credential material in audit metadata, or expose encrypted recovery material through operation-status APIs.
+
+## 2. Why the existing approach is insufficient
+
+The current route performs a key mutation and then queues its lifecycle audit event in a separate in-memory buffer. The lifecycle helper's boolean result is not enforced by create/revoke/rotate routes. Consequently, a process crash can leave a key mutation without durable audit evidence. For create and rotate, a crash after commit but before response delivery can also strand a one-time secret that cannot be retrieved.
+
+A simple synchronous flush after mutation is not an adequate fix: it still creates two transactions and can make the client observe an error after the credential mutation already committed.
+
+## 3. Operation identity and idempotency
+
+Every create, revoke, and rotate request must carry a caller-generated `Idempotency-Key` header (opaque, bounded length, high entropy). The service derives a one-way idempotency digest; it does not store the raw header.
+
+The unique operation identity is scoped to the authenticated actor. An operation row records:
+- operation ID;
+- actor key ID, target organization and tenant;
+- action and target/replacement key IDs;
+- idempotency-key digest;
+- canonical request fingerprint;
+- committed result and timestamps;
+- optional encrypted one-time secret, key version, and recovery expiry.
+
+The canonical fingerprint covers action, target key ID where applicable, and all effective key metadata (organization, project, tenant, scopes, role, and expiry). Reusing an idempotency key with a different fingerprint returns HTTP 409 and does not mutate state.
+
+## 4. Secret recovery without plaintext persistence
+
+Create and rotate generate the credential once. Before the mutation transaction commits, the service encrypts the token with AES-256-GCM using a dedicated recovery key held outside the database (initial deployment contract: a 32-byte key supplied via secret manager/environment, with a key identifier persisted alongside ciphertext). Associated authenticated data binds ciphertext to operation ID, actor, tenant, action, and request fingerprint.
+
+The database stores only nonce, ciphertext, and key identifier. The raw token is never placed in the operation result JSON, audit log, application log, or database in plaintext.
+
+A retry of the *same authorized mutation* with the same idempotency key and identical fingerprint may recover the same token while the bounded recovery window is open. An operation-status endpoint returns metadata only and never decrypts or returns the credential. After recovery expiry, the server clears ciphertext; status remains queryable and the caller must explicitly create a new operation/credential. Recovery-key rotation must retain old key versions until all ciphertext encrypted under them expires or is securely rewrapped.
+
+If the recovery key is unavailable or cannot decrypt a committed operation, the key-management endpoint fails closed and never mints a second credential under the same idempotency key.
+
+## 5. Transaction boundaries
+
+### Create
+
+Within one transaction:
+1. Resolve the idempotency key under the authenticated actor and lock/check any existing operation.
+2. Reject fingerprint mismatch; return the already-committed operation on exact retry.
+3. Generate key ID, secret, and hash; encrypt the secret before persistence.
+4. Insert the API-key row.
+5. Insert the committed operation row with result metadata and encrypted secret envelope.
+6. Insert exactly one `API_KEY_CREATE` audit event linked to the operation ID.
+7. Commit, then return the token and operation metadata.
+
+### Revoke
+
+Within one transaction:
+1. Resolve/lock the idempotency key and compare the request fingerprint.
+2. On a new operation, update only the target key within the authorized organization and record whether it changed state.
+3. Insert operation result and one linked `API_KEY_REVOKE` event.
+4. Commit and return the stable operation result.
+
+A retry returns the original result. It does not reinterpret an earlier successful revoke as a new mutation.
+
+### Rotate
+
+Within one transaction:
+1. Resolve/lock the idempotency key and compare request fingerprint.
+2. For a new operation, lock/check the target key in the authorized organization.
+3. Insert the replacement key and its encrypted token envelope.
+4. Revoke the old key using the same transaction/connection.
+5. Insert the operation result and one linked `API_KEY_ROTATE` audit event.
+6. Commit and return the replacement token.
+
+The old-key revocation and replacement-key creation are atomic. A failure at any point before commit rolls both back. Exact retry returns the same committed replacement token during the recovery window.
+
+## 6. Persistence and database privilege model
+
+Schema v20 introduces an operation table and links lifecycle audit rows to operation IDs. The operation record must be immutable in its identity/fingerprint/action fields; only the encrypted-secret fields may be cleared by the retention procedure.
+
+SQLite uses a single `BEGIN IMMEDIATE` transaction for mutation, operation and audit inserts. Concurrency tests must cover competing idempotency keys and duplicate retries.
+
+PostgreSQL must preserve the existing runtime/admin split:
+- runtime must not receive table ownership, superuser, BYPASSRLS or broad DDL rights;
+- the operation table is admin-owned, RLS-enabled and FORCE ROW LEVEL SECURITY;
+- RLS uses the existing signed transaction-bound organization/tenant context;
+- narrowly scoped SECURITY DEFINER functions (migration-owned, `search_path=pg_catalog`, no PUBLIC EXECUTE) perform atomic key + operation + audit writes;
+- function arguments are validated and all tenant/org checks are performed inside the database boundary;
+- operation lookup and recovery are similarly tenant-scoped and actor-bound;
+- startup validation checks table owner, RLS flags, policy expression, function owner/path/ACL, and exact runtime privileges.
+
+Do not grant runtime direct read access to encrypted-secret columns. Prefer dedicated functions that return only metadata or the encrypted envelope to the same actor after validating the signed context; plaintext decryption remains in the application process.
+
+## 7. Failure and recovery semantics
+
+| Failure point | Required state |
+|---|---|
+| Before transaction | No operation, key mutation or audit row |
+| During key insert/update | Full rollback |
+| During operation insert | Full rollback |
+| During audit insert | Full rollback |
+| During commit with confirmed rollback | No mutation; retry may execute |
+| Commit outcome uncertain | Resolve by actor + idempotency digest before retry; never create a second operation |
+| After commit, before HTTP response | Exact retry returns the committed result and same token within recovery window |
+| Recovery key missing/invalid | No new mutation; fail closed |
+| Secret recovery window expired | Metadata-only result; never regenerate under same idempotency key |
+
+Each write path must distinguish a verified rollback from an unknown commit outcome. Connection loss during commit must be resolved by a fresh connection and idempotency lookup before reporting failure or retrying the mutation.
+
+## 8. Test matrix
+
+Both backends must cover:
+- same idempotency key + same request returns one operation and one key;
+- same idempotency key + changed payload returns 409 with no mutation;
+- concurrent duplicate requests create exactly one operation/key and one audit event;
+- cross-organization reuse cannot inspect or mutate another actor's operation;
+- create/revoke/rotate mutation and audit event commit or roll back together;
+- injected failures before/after each insert/update and at commit;
+- simulated process restart followed by exact retry;
+- encrypted token round-trip; ciphertext tamper, wrong AAD, missing key and expired recovery all fail closed;
+- status lookup never returns token, nonce, ciphertext or recovery key material;
+- audit rows contain no token, token hash, encryption key or ciphertext;
+- rotation never leaves both old and replacement keys active after commit, nor revokes the old key if replacement creation rolls back;
+- retention clears ciphertext but preserves immutable operation/audit metadata.
+
+PostgreSQL tests must additionally exercise RLS under forged GUC, wrong tenant/org, runtime-role direct table access, SECURITY DEFINER owner/search-path/PUBLIC EXECUTE checks, and admin-role maintenance operations.
+
+## 9. Administrative and maintenance-path audit
+
+Before release, inspect and test:
+- root/bootstrap key creation and environment master-key validation/revocation;
+- direct `SecurityManager.generate_api_key`, `revoke_api_key`, and `list_api_keys` call sites;
+- audit read/export/prune authorization and actor/tenant attribution;
+- migrations, retention jobs, cleanup, bulk revocation and support tooling;
+- runtime/admin role membership and privileges on all key/operation/audit tables;
+- operation-secret retention and key-version rotation.
+
+Maintenance mutation must either use the same operation/audit transaction protocol or be explicitly recorded as a privileged system operation with a durable audit row.
+
+## 10. Rollout and release gates
+
+1. Apply schema v20 using the configured migration/admin identity; runtime startup fails closed if v20 is absent or its ACL/RLS/function validation fails.
+2. Provision the recovery-key secret before enabling create/rotate recovery.
+3. Deploy code in compatibility mode only after migrations are present; mutation routes must not fall back to the old buffered lifecycle audit path.
+4. Verify SQLite and PostgreSQL crash/retry suites plus the full CI matrix.
+5. Obtain an independent security review from a reviewer who did not author this implementation. Do not merge or release on the basis of author self-review alone.
+
+This document is the design contract. Any deviation must be recorded explicitly with threat analysis and updated tests before implementation is considered complete.
