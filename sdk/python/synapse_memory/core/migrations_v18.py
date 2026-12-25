@@ -280,7 +280,7 @@ def m18_subject_attribution_policy_postgres(
     helper = cur.fetchone()
     if (
         not helper or not bool(helper[0]) or helper[1] != expected_admin
-        or "search_path=pg_catalog" not in str(helper[2])
+        or list(helper[2] or []) != ["search_path=pg_catalog"]
         or not bool(helper[3]) or bool(helper[4])
     ):
         raise RuntimeError("v18 subject-attribution policy verifier invariant failed")
