@@ -1422,6 +1422,8 @@ class PGVectorMemoryStore:
                     if cur.fetchone() is not None:
                         raise RuntimeError("subject_erased")
                 if subject_ref is not None:
+                    if tombstone_ref is None:
+                        raise ValueError("subject_ref and tombstone_ref must be supplied together")
                     self._set_subject_attribution_insert_context(
                         cur, tenant_id, subject_ref, tombstone_ref
                     )
