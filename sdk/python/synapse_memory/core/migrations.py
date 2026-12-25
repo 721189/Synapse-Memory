@@ -565,7 +565,7 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
         RETURNS trigger
         LANGUAGE plpgsql
         SECURITY DEFINER
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog
         AS $receipt_head$
         BEGIN
             UPDATE public.erasure_receipt_heads
@@ -583,6 +583,26 @@ def _m11_receipt_head_advance_postgres(cur: Any) -> None:
     cur.execute(
         "REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC;"
     )
+    cur.execute(
+        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+        "pg_catalog.acldefault('f', p.proowner))) acl "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+        "FROM pg_catalog.pg_proc p "
+        "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+    )
+    receipt_function = cur.fetchone()
+    if (
+        not receipt_function
+        or not bool(receipt_function[0])
+        or receipt_function[1] != migration_role
+        or list(receipt_function[2] or []) != ["search_path=pg_catalog"]
+        or bool(receipt_function[3])
+    ):
+        raise RuntimeError(
+            "v11 receipt-head trigger function ownership, fixed search_path, "
+            "or PUBLIC execute invariant failed"
+        )
     cur.execute(
         "DROP TRIGGER IF EXISTS trg_erasure_receipts_advance_head ON public.erasure_receipts;"
     )
