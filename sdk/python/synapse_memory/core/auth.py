@@ -1827,7 +1827,7 @@ class SecurityManager:
                 request_hash=request_hash, system_scope=False,
                 include_secret=False,
             )
-            if changed and resolved is None:
+            if changed:
                 with self._auth_lock:
                     self._auth_cache_epoch += 1
                 self._evict_cached_key(key_id)
@@ -2028,6 +2028,12 @@ class SecurityManager:
                 if status_value not in ("ROTATED", "EXPIRED", "PENDING_CONFIRMATION"):
                     raise RuntimeError("Database returned an unknown rotation state.")
                 conn.commit()
+                if result.get("status") == "ROTATED" and result.get("old_key_id"):
+                    with self._auth_lock:
+                        self._auth_cache_epoch += 1
+                    self._evict_cached_key(str(result["old_key_id"]))
+                elif result.get("status") == "EXPIRED":
+                    self._evict_cached_key(replacement_key_id)
                 return result
 
             cur.execute("BEGIN IMMEDIATE")
@@ -2135,7 +2141,11 @@ class SecurityManager:
             )
             conn.commit()
             if final_status == "ROTATED" and old_key_id:
+                with self._auth_lock:
+                    self._auth_cache_epoch += 1
                 self._evict_cached_key(old_key_id)
+            elif final_status == "EXPIRED":
+                self._evict_cached_key(replacement_key_id)
             if final_status == "EXPIRED":
                 return {
                     "status": "EXPIRED", "operation_id": operation_id,
