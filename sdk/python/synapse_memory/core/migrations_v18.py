@@ -101,6 +101,17 @@ def m18_subject_attribution_policy_postgres(
         """
     )
     cur.execute(
+        "SELECT strict_required FROM synapse_private.subject_attribution_policy "
+        "WHERE singleton = TRUE FOR UPDATE"
+    )
+    existing_policy = cur.fetchone()
+    if existing_policy and existing_policy[0] is True and not strict_mode:
+        raise RuntimeError(
+            "migration v18 cannot downgrade an enabled strict subject-attribution policy; "
+            "use a separately reviewed forward migration"
+        )
+
+    cur.execute(
         """
         INSERT INTO synapse_private.subject_attribution_policy
             (singleton, strict_required, updated_at)
