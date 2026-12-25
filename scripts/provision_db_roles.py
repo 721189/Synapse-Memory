@@ -738,6 +738,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 verifier = _fetchone(
                     cur,
                     "SELECT p.prosecdef, pg_get_userbyid(p.proowner), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
                     "has_function_privilege(%s, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                     "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
@@ -746,7 +749,8 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 )
                 if (
                     not verifier or not bool(verifier[0])
-                    or verifier[1] != admin_role or not bool(verifier[2])
+                    or verifier[1] != admin_role or bool(verifier[2])
+                    or not bool(verifier[3])
                 ):
                     failures.append(
                         "public.synapse_tenant_context_valid(text) must be SECURITY DEFINER "
