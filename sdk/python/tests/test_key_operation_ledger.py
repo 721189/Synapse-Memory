@@ -366,7 +366,7 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(
             self._rows(
                 "SELECT is_active FROM api_keys WHERE key_id = ?",
-                (first["replacement_key_id"],),
+                (first["result"]["key_id"],),
             )[0][0],
             0,
         )
