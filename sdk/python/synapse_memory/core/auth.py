@@ -2017,6 +2017,19 @@ class SecurityManager:
                     (replacement_key_id, organization_id, tenant_id),
                 )
             else:
+                target_result = self._decode_operation_json(operation.get("result_json", "{}"))
+                cur.execute(
+                    "UPDATE api_keys SET expires_at = ? "
+                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    (
+                        target_result.get("expires_at"), replacement_key_id,
+                        organization_id, tenant_id,
+                    ),
+                )
+                if cur.rowcount != 1:
+                    raise APIKeyOperationConflict(
+                        "The replacement API key is no longer active."
+                    )
                 cur.execute(
                     "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
                     "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
