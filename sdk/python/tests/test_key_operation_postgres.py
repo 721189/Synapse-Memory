@@ -372,6 +372,48 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
         )
 
+    def test_only_one_pending_rotation_can_be_created_for_a_target(self):
+        created = self._create("postgres-create-before-competing-rotate-0001")
+        result = created["result"]
+        old = {
+            "key_id": result["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": result["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "role": result["role"],
+            "is_active": True,
+            "expires_at": result["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-rotate-unique-target-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with self.assertRaises(Exception):
+            self.manager.rotate_api_key_operation(
+                old=old,
+                actor_key_id="other_actor_" + uuid.uuid4().hex,
+                idempotency_key="postgres-rotate-unique-target-0002",
+                route="/api/auth/keys/rotate",
+            )
+        pending = self._admin_rows(
+            "SELECT count(*) FROM public.auth_key_operations "
+            "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION' "
+            "AND target_key_id = %s",
+            (old["key_id"],),
+        )[0][0]
+        self.assertEqual(pending, 1)
+        key_count = self._admin_rows(
+            "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+            (self.organization_id,),
+        )[0][0]
+        self.assertEqual(key_count, 2)
+        self.assertEqual(first["status"], "PENDING_CONFIRMATION")
+
     def test_runtime_role_cannot_directly_read_operation_or_secret_table(self):
         conn = psycopg2.connect(self.runtime_url)
         try:
