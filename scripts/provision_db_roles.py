@@ -198,7 +198,7 @@ def membership_revocation_statements(runtime_role, memberships):
         if granted_role == runtime_role:
             continue
         statements.append((
-            "runtime: revoke unexpected membership in " + granted_role,
+            "role: revoke unexpected membership in " + granted_role,
             "REVOKE " + quote_ident(granted_role) + " FROM " + rt,
             (),
         ))
@@ -650,6 +650,12 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         memberships = [row[0] for row in cur.fetchall()]
         plan += membership_revocation_statements(runtime_role, memberships)
 
+        # NOINHERIT does not prevent SET ROLE. The migration role must not be
+        # able to assume any additional role, especially a provider/DBA role.
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (admin_role,))
+        admin_memberships = [row[0] for row in cur.fetchall()]
+        plan += membership_revocation_statements(admin_role, admin_memberships)
+
         if not verify_only:
             for label, sql, params in plan:
                 try:
@@ -845,6 +851,14 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         remaining_memberships = [row[0] for row in cur.fetchall()]
         for granted_role in remaining_memberships:
             failures.append(runtime_role + ": retains unexpected membership in " + granted_role)
+
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (admin_role,))
+        admin_remaining_memberships = [row[0] for row in cur.fetchall()]
+        for granted_role in admin_remaining_memberships:
+            failures.append(
+                admin_role + ": retains unexpected membership in " + granted_role
+                + " (SET ROLE escalation path)"
+            )
 
         if has_table:
             privs = _fetchone(cur, VERIFY_TABLE_PRIVS_SQL, tuple([runtime_role] * 7))
