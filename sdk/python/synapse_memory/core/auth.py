@@ -667,6 +667,39 @@ class SecurityManager:
                         metadata_json TEXT
                     )
                 """)
+                audit_columns = {
+                    row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()
+                }
+                if "operation_id" not in audit_columns:
+                    cur.execute("ALTER TABLE auth_audit_logs ADD COLUMN operation_id TEXT")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS auth_key_operations (
+                        operation_id TEXT PRIMARY KEY,
+                        actor_key_id TEXT NOT NULL,
+                        organization_id TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        idempotency_hash TEXT NOT NULL,
+                        request_hash TEXT NOT NULL,
+                        action TEXT NOT NULL CHECK (
+                            action IN ('API_KEY_CREATE', 'API_KEY_REVOKE', 'API_KEY_ROTATE')
+                        ),
+                        outcome TEXT NOT NULL,
+                        target_key_id TEXT,
+                        replacement_key_id TEXT,
+                        result_json TEXT NOT NULL,
+                        secret_key_id TEXT,
+                        secret_nonce TEXT,
+                        secret_ciphertext TEXT,
+                        secret_expires_at REAL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        UNIQUE(actor_key_id, idempotency_hash)
+                    )
+                """)
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
+                            "ON auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
+                            "ON auth_key_operations(tenant_id, created_at DESC)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_tenant ON api_keys(tenant_id)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON auth_audit_logs(timestamp DESC)")
