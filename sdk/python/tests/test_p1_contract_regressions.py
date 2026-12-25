@@ -197,7 +197,7 @@ class TestApiKeyMinting(unittest.TestCase):
                 "tenant_id": "tenant_root",
                 "role": "developer",
             },
-            headers=self.headers,
+            headers={**self.headers, "Idempotency-Key": "test-p1-mint-key-operation-0001"},
         )
         self.assertNotEqual(resp.status_code, 500, resp.text)
         self.assertIn(resp.status_code, (200, 201), resp.text)
