@@ -1079,6 +1079,10 @@ class SecurityManager:
             logger.info("Auth schema validation passed: v15 auth/RLS/function boundaries are intact.")
         except Exception as e:
             if self.fail_closed:
+                logger.warning(
+                    "Auth schema validation failed (error_type=%s).",
+                    _safe_error_type(e),
+                )
                 raise RuntimeError("Auth schema validation failed.") from None
             logger.warning(
                 "Auth schema validation warning (non-fail-closed, error_type=%s).",
