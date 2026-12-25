@@ -697,7 +697,6 @@ class SecurityManager:
                     )
                 """)
                 cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
-                cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
                             "ON auth_audit_logs(operation_id, action, outcome) "
                             "WHERE operation_id IS NOT NULL")
@@ -916,7 +915,6 @@ class SecurityManager:
                     "public.synapse_auth_lookup_key_operation(text,text,text,text)",
                     "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
                     "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
-                "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
                     "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
                 )
                 for signature in expected_functions:
