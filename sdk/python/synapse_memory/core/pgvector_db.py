@@ -726,6 +726,9 @@ class PGVectorMemoryStore:
                 self._tenant_context_hmac_key()
                 cur.execute(
                     "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
                     "pg_catalog.has_schema_privilege(current_user, private_ns.oid, 'USAGE'), "
                     "pg_catalog.has_table_privilege(current_user, key_table.oid, 'SELECT'), "
                     "pg_catalog.has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
@@ -743,7 +746,7 @@ class PGVectorMemoryStore:
                     not verifier or not bool(verifier[0])
                     or verifier[1] != self.admin_role
                     or list(verifier_config or []) != ["search_path=pg_catalog"]
-                    or bool(verifier[3]) or bool(verifier[4])
+                    or bool(verifier[3]) or bool(verifier[4]) or not bool(verifier[6])
                     or not bool(verifier[5])
                 ):
                     raise RuntimeError(
