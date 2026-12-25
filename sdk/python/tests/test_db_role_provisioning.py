@@ -375,7 +375,7 @@ class TestProvisioningContract(unittest.TestCase):
             pass
 
         rendered = self.mod.safe_database_error(
-            FakeDatabaseError("postgresql://user:password@host/db")
+            FakeDatabaseError("connection credentials must not appear in logs")
         )
         self.assertEqual(rendered, "FakeDatabaseError")
         self.assertNotIn("password", rendered)
