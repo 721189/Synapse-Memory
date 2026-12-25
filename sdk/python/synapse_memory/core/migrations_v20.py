@@ -346,6 +346,16 @@ def _m20_create_operations_postgres(
                     RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
                 END IF;
             ELSE
+                PERFORM 1
+                  FROM public.api_keys k
+                 WHERE k.key_id = p_target_key_id
+                   AND k.organization_id = p_organization_id
+                   AND k.tenant_id = p_tenant_id
+                   AND k.is_active = 1
+                 FOR UPDATE;
+                IF NOT FOUND THEN
+                    RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
+                END IF;
                 SELECT * INTO v_existing
                   FROM public.auth_key_operations
                  WHERE action = 'API_KEY_ROTATE'
