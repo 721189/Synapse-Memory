@@ -528,6 +528,9 @@ class PGVectorMemoryStore:
                     "SELECT pg_catalog.pg_get_userbyid(c.relowner), "
                     "pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE'), "
                     "pg_catalog.has_table_privilege(%s, c.oid, 'SELECT'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['INSERT','UPDATE',"
+                    "'DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
+                    "WHERE pg_catalog.has_table_privilege(%s, c.oid, requested.privilege)), "
                     "p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
                     "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
                     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
@@ -542,7 +545,12 @@ class PGVectorMemoryStore:
                     "AND pn.nspname = 'public' "
                     "AND p.proname = 'synapse_subject_attribution_required' "
                     "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''",
-                    (self.runtime_role, self.runtime_role, self.runtime_role),
+                    (
+                        self.runtime_role,
+                        self.runtime_role,
+                        self.runtime_role,
+                        self.runtime_role,
+                    ),
                 )
                 policy_security = cur.fetchone()
                 policy_config = policy_security[5] if policy_security else None
@@ -551,11 +559,12 @@ class PGVectorMemoryStore:
                     or policy_security[0] != self.admin_role
                     or bool(policy_security[1])
                     or bool(policy_security[2])
-                    or not bool(policy_security[3])
-                    or policy_security[4] != self.admin_role
+                    or bool(policy_security[3])
+                    or not bool(policy_security[4])
+                    or policy_security[5] != self.admin_role
                     or "search_path=pg_catalog" not in str(policy_config)
-                    or not bool(policy_security[6])
-                    or bool(policy_security[7])
+                    or not bool(policy_security[7])
+                    or bool(policy_security[8])
                 ):
                     raise RuntimeError(
                         "Security violation: subject-attribution policy must be private, "
