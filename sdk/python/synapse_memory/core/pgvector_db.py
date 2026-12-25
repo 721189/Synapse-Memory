@@ -24,6 +24,23 @@ from synapse_memory.core.encryption import (
 logger = logging.getLogger("PGVectorMemoryStore")
 
 
+def _safe_database_error_label(error: BaseException) -> str:
+    """Describe a database failure without exposing driver messages or DSNs."""
+    current: Optional[BaseException] = error
+    seen = set()
+    while current is not None and current.__cause__ is not None and id(current) not in seen:
+        seen.add(id(current))
+        current = current.__cause__
+    diagnostic = current or error
+    error_type = type(diagnostic).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+        error_type = "DatabaseError"
+    sqlstate = getattr(diagnostic, "pgcode", None) or getattr(diagnostic, "sqlstate", None)
+    if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+        return error_type + " (SQLSTATE " + sqlstate + ")"
+    return error_type
+
+
 try:
     import psycopg2
     from psycopg2 import pool
@@ -1075,7 +1092,7 @@ class PGVectorMemoryStore:
                         ON memories USING GIN(search_vector);
                     """)
                 except Exception as fts_err:
-                    logger.warning(f"Full-Text Search column initialization deferred: {fts_err}")
+                    logger.warning("Full-Text Search column initialization deferred error=%s", _safe_database_error_label(fts_err))
 
                 # 6. Private tenant-context HMAC key store. The forward
                 # migration v13 installs the SECURITY DEFINER verifier and
@@ -1086,10 +1103,11 @@ class PGVectorMemoryStore:
             conn.rollback()
             if self.fail_closed:
                 raise RuntimeError(
-                    f"PostgreSQL/pgvector initialization failed: {e}"
-                ) from e
+                    "PostgreSQL/pgvector initialization failed; inspect sanitized server logs."
+                ) from None
             logger.warning(
-                f"PostgreSQL initialization failed; using fallback mode: {e}"
+                "PostgreSQL initialization failed; using fallback mode error=%s",
+                _safe_database_error_label(e),
             )
         finally:
             self._return_connection(conn)
@@ -1107,7 +1125,8 @@ class PGVectorMemoryStore:
                 runtime_role=self.runtime_role,
             )
         except Exception as mig_err:
-            error_type = type(mig_err).__name__
+            error_label = _safe_database_error_label(mig_err)
+            logger.error("Schema migration failed error=%s", error_label)
             if self.fail_closed:
                 # Never surface migration-driver details: they may contain DSNs,
                 # SQL, schema data, or credentials.
@@ -1115,7 +1134,7 @@ class PGVectorMemoryStore:
                     "Schema migrations failed; inspect sanitized server logs."
                 ) from None
             logger.warning(
-                "Schema migrations deferred error_type=%s", error_type
+                "Schema migrations deferred error=%s", error_label
             )
 
     def _handle_db_error(self, operation: str, error: Exception) -> None:
