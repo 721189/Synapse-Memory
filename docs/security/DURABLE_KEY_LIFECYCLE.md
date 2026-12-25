@@ -78,10 +78,12 @@ Rotation is deliberately two-phase. A one-transaction create+revoke would still 
 
 **Confirmation transaction**
 1. Authenticate the request using the replacement token. The manager additionally requires the authenticated key ID to equal the operation's replacement key ID.
-2. Lock the operation, verify it belongs to the expected organization/tenant and is pending.
+2. Lock the original key first, then the operation; verify the expected organization/tenant and pending state.
 3. Revoke the old key and transition the operation to `ROTATED`.
 4. Clear the encrypted one-time secret envelope and append a second linked `API_KEY_ROTATE:ROTATED` audit event.
 5. Commit. Duplicate confirmation is idempotent and returns the already-confirmed result.
+
+If the original key was revoked by another actor before confirmation, the transaction deactivates the replacement, marks the operation `ABORTED`, clears the recovery envelope, and appends `API_KEY_ROTATE:ABORTED`. The API returns a conflict; the revoked original key is not restored.
 
 An exact retry of the prepare request with the same idempotency key and fingerprint returns the same replacement token during the recovery window. If the response was lost, the old key remains active, so the client can retry preparation and then confirm possession. The replacement key is initially given a temporary expiry no later than the recovery deadline; confirmation restores the original expiry semantics recorded in the operation metadata. A new rotation request first locks and inspects any pending rotation for the same target: an unexpired pending operation returns a conflict without creating another replacement; an expired one is revoked, its envelope is cleared, the operation is marked `EXPIRED`, and an expiry audit event is committed before the new prepare. The old key remains active.
 
