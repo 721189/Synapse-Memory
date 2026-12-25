@@ -1,7 +1,7 @@
 """Unit tests for PostgreSQL connection-pool security cleanup."""
 import unittest
 
-from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore, _safe_database_error_label
 
 
 class FakeConnection:
@@ -37,6 +37,29 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
         store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
         store._pool = pool
         return store
+
+    def test_database_error_label_uses_safe_root_cause_and_sqlstate(self):
+        class FakePgError(Exception):
+            pgcode = "42501"
+
+        cause = FakePgError("password=secret; SQL: SELECT * FROM private_data")
+        outer = RuntimeError("postgresql://user:password@host/db")
+        outer.__cause__ = cause
+
+        rendered = _safe_database_error_label(outer)
+
+        self.assertEqual(rendered, "FakePgError (SQLSTATE 42501)")
+        self.assertNotIn("secret", rendered)
+        self.assertNotIn("SELECT", rendered)
+        self.assertNotIn("postgresql://", rendered)
+
+    def test_database_error_label_without_sqlstate_omits_driver_message(self):
+        rendered = _safe_database_error_label(
+            RuntimeError("token=secret; connection string must not leak")
+        )
+        self.assertEqual(rendered, "RuntimeError")
+        self.assertNotIn("secret", rendered)
+        self.assertNotIn("connection string", rendered)
 
     def test_connection_is_discarded_when_rollback_fails(self):
         pool = FakePool()
