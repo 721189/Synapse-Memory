@@ -1107,15 +1107,38 @@ class PGVectorMemoryStore:
                 runtime_role=self.runtime_role,
             )
         except Exception as mig_err:
-            error_type = type(mig_err).__name__
+            # Preserve useful database diagnostics without logging the SQL text,
+            # DSN, bound parameters, or arbitrary exception message. The driver
+            # diagnostic's primary message identifies PostgreSQL's failure class
+            # (for example, a missing privilege or invalid owner) without values.
+            cause = mig_err
+            seen = set()
+            while getattr(cause, "__cause__", None) is not None and id(cause) not in seen:
+                seen.add(id(cause))
+                cause = cause.__cause__
+            diag = getattr(cause, "diag", None)
+            sqlstate = getattr(cause, "pgcode", None)
+            primary = getattr(diag, "message_primary", None)
+            if isinstance(primary, str):
+                primary = re.sub(r"[\\r\\n\\t]+", " ", primary)[:240]
+                primary = re.sub(
+                    r"(?i)(password|token|secret|credential)\\s*[:=]\\s*\\S+",
+                    r"\\1=<redacted>",
+                    primary,
+                )
+            logger.error(
+                "Schema migration failed error_type=%s sqlstate=%s detail=%s",
+                type(cause).__name__,
+                sqlstate if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate) else "unknown",
+                primary if isinstance(primary, str) else "unavailable",
+            )
             if self.fail_closed:
-                # Never surface migration-driver details: they may contain DSNs,
-                # SQL, schema data, or credentials.
+                # Never surface database diagnostics to the application caller.
                 raise RuntimeError(
                     "Schema migrations failed; inspect sanitized server logs."
                 ) from None
             logger.warning(
-                "Schema migrations deferred error_type=%s", error_type
+                "Schema migrations deferred error_type=%s", type(mig_err).__name__
             )
 
     def _handle_db_error(self, operation: str, error: Exception) -> None:
