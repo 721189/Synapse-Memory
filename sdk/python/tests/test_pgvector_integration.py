@@ -22,6 +22,7 @@ except ImportError:
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.migrations import _m19_receipt_trigger_search_path_postgres
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
     RunTraceError,
@@ -1308,6 +1309,51 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     "SET search_path TO pg_catalog"
                 )
             admin_conn.commit()
+            admin_conn.close()
+
+    def test_v19_repairs_legacy_receipt_trigger_search_path_on_postgres(self):
+        """Exercise the forward migration against a real v18-style function configuration."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute("SELECT current_user")
+                migration_role = cur.fetchone()[0]
+                cur.execute(
+                    "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+                )
+                before = cur.fetchone()
+                self.assertIsNotNone(before)
+                self.assertEqual(before[0], migration_role)
+                self.assertTrue(before[1])
+
+                # Recreate the vulnerable setting left by an installation that
+                # applied the old v11 migration before v19 existed.
+                cur.execute(
+                    "ALTER FUNCTION public.advance_erasure_receipt_head() "
+                    "SET search_path TO pg_catalog, public"
+                )
+                _m19_receipt_trigger_search_path_postgres(cur)
+
+                cur.execute(
+                    "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig, "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+                )
+                after = cur.fetchone()
+                self.assertEqual(after[0], migration_role)
+                self.assertTrue(after[1])
+                self.assertEqual(list(after[2] or []), ["search_path=pg_catalog"])
+                self.assertFalse(after[3])
+            admin_conn.commit()
+        except Exception:
+            admin_conn.rollback()
+            raise
+        finally:
             admin_conn.close()
 
     def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
