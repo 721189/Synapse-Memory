@@ -771,13 +771,21 @@ class SecurityManager:
                 relations = {row[0]: row for row in cur.fetchall()}
                 for table in required_tables:
                     row = relations.get(table)
+                    # The v20 operation ledger is FORCE RLS because its migration
+                    # owner also executes SECURITY DEFINER lifecycle functions.
+                    # Legacy auth tables retain ordinary RLS semantics.
+                    expected_force_rls = table == "auth_key_operations"
                     if (
-                        not row or not bool(row[1]) or bool(row[2])
+                        not row or not bool(row[1])
+                        or bool(row[2]) != expected_force_rls
                         or row[3] != expected_owner
                     ):
+                        force_requirement = (
+                            "FORCE RLS" if expected_force_rls else "NO FORCE RLS"
+                        )
                         raise RuntimeError(
                             f"Security violation: public.{table} must have RLS enabled, "
-                            f"NO FORCE RLS, and be owned by {expected_owner}."
+                            f"{force_requirement}, and be owned by {expected_owner}."
                         )
 
                 cur.execute(
