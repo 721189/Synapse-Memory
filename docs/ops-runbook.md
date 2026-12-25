@@ -103,11 +103,28 @@ Envelope: successes `{success: true, data, request_id}`; failures
 
 ## 4. Day-2 operations
 
-### 4a. API key rotation (zero downtime)
+### 4a. API key rotation (prepare / confirm)
 
-`POST /api/auth/keys/rotate {key_id}` (scope `admin`): issues a new key with
-the same metadata, then revokes the old. Revocation is immediate. List keys via
-`GET /api/auth/keys` (hashes only, never plaintext).
+Key create, revoke and rotate requests require an `Idempotency-Key` header
+(16–200 printable characters). Reuse the same value after a timeout or 503;
+never retry an uncertain mutation with a fresh idempotency value.
+
+`POST /api/auth/keys/rotate` (scope `auth:keys:rotate`) prepares a replacement
+credential and returns an `operation_id`. The old key remains active at this
+stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEY` (32 random bytes, 64 hex
+characters) and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` before using key creation or
+rotation; it protects the one-time response envelope with AES-256-GCM.
+
+After securely receiving the replacement secret, authenticate with that
+replacement and call
+`POST /api/auth/keys/operations/{operation_id}/confirm`. Only that exact
+replacement credential may confirm. The confirmation transaction revokes the
+old key and writes its audit event. If the prepare response is lost, retry the
+same request with the same idempotency key to recover the same replacement
+secret for up to 24 hours. An unconfirmed replacement is short-lived and is
+revoked after its recovery deadline; the old key remains active.
+
+List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
 ### 4b. Encryption key rotation (no silent re-encryption)
 
