@@ -347,6 +347,14 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn('REVOKE "ops_operator" FROM "synapse_app"', sql)
         self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', sql)
 
+    def test_migration_role_membership_revocation_blocks_set_role_escalation(self):
+        statements = self.mod.membership_revocation_statements(
+            ADMIN, ("pg_read_all_data", "pg_monitor")
+        )
+        sql = [item[1] for item in statements]
+        self.assertIn('REVOKE "pg_read_all_data" FROM "synapse_admin"', sql)
+        self.assertIn('REVOKE "pg_monitor" FROM "synapse_admin"', sql)
+
     def test_membership_verification_checks_all_direct_grants(self):
         self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
         self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
