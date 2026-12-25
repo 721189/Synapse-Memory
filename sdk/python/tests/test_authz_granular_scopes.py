@@ -1215,7 +1215,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
             ]),
             1,
         )
-
+        security_manager.revoke_api_key(
+            rotation_data["key_id"], organization_id=target.organization_id
+        )
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
         _, target = self.mint(
@@ -1275,6 +1277,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             if key["key_id"] == replacement_id
         )
         self.assertAlmostEqual(replacement["expires_at"], target.expires_at, delta=0.01)
+        security_manager.revoke_api_key(replacement_id, organization_id=target.organization_id)
 
     def test_rotation_preserves_unbounded_expiry_and_owner(self):
         _, target = self.mint(
@@ -1299,6 +1302,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertIsNone(replacement["expires_at"])
         self.assertEqual(replacement["owner_id"], caller.key_id)
+        security_manager.revoke_api_key(replacement_id, organization_id=target.organization_id)
 
     def test_rotation_preserves_original_owner_lineage(self):
         _, target = self.mint(
@@ -1322,7 +1326,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             if key["key_id"] == replacement_id
         )
         self.assertEqual(replacement["owner_id"], "original-creator-identity")
-
+        security_manager.revoke_api_key(replacement_id, organization_id=target.organization_id)
 
     def test_rotation_rejects_non_finite_expiry(self):
         _, target = self.mint(
