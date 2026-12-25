@@ -553,7 +553,7 @@ class PGVectorMemoryStore:
                     ),
                 )
                 policy_security = cur.fetchone()
-                policy_config = policy_security[5] if policy_security else None
+                policy_config = policy_security[6] if policy_security else None
                 if (
                     not policy_security
                     or policy_security[0] != self.admin_role
