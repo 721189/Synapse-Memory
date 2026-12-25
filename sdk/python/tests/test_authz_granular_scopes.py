@@ -304,7 +304,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
     def test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune(self):
-        token, _ = self.mint(
+        token, principal = self.mint(
             org="org_system",
             project="proj_root",
             tenant="*",
@@ -1216,7 +1216,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             1,
         )
         security_manager.revoke_api_key(
-            rotation_data["key_id"], organization_id=target.organization_id
+            data["key_id"], organization_id=target.organization_id
         )
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
