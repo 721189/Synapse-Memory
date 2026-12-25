@@ -959,7 +959,10 @@ def _record_api_key_lifecycle_event(
     resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
     audit_tenant = tenant_id or principal.tenant_id or "default"
     if audit_tenant == "*" and not security_manager.is_system_principal(principal):
-        return False
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unscoped API-key lifecycle audit attribution is restricted to system principals.",
+        )
     recorded = security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=audit_tenant,
