@@ -2350,6 +2350,60 @@ def rotate_api_key(
     )
 
 
+@app.post("/api/auth/keys/operations/{operation_id}/confirm", tags=["Enterprise Security"])
+def confirm_api_key_rotation(
+    request: Request,
+    operation_id: str = Path(
+        ..., min_length=35, max_length=35, pattern=r"^op_[0-9a-f]{32}$"
+    ),
+    principal: APIKeyRecord = Depends(require_scope("")),
+):
+    """Confirm rotation using the replacement key itself as proof of possession.
+
+    No extra scope is required: confirmation is bound to the exact replacement
+    key ID and hash, organization and tenant stored in the pending operation.
+    """
+    try:
+        result = security_manager.confirm_api_key_rotation_operation(
+            operation_id=operation_id,
+            replacement_key_id=principal.key_id,
+            replacement_key_hash=principal.key_hash,
+            organization_id=principal.organization_id,
+            tenant_id=principal.tenant_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Rotation operation not found.") from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="The authenticated key is not the pending replacement credential.",
+        ) from None
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (RuntimeError, ValueError):
+        raise HTTPException(
+            status_code=503,
+            detail="Rotation confirmation is unavailable; retry the same operation.",
+        ) from None
+
+    if result.get("status") == "EXPIRED":
+        raise HTTPException(
+            status_code=410,
+            detail="The replacement recovery window expired; the original key remains active.",
+        )
+    return envelope(
+        {
+            "status": result["status"],
+            "operation_id": result["operation_id"],
+            "old_key_id": result["old_key_id"],
+            "key_id": result["replacement_key_id"],
+        },
+        request,
+    )
+
+
 class BulkIngestItem(SynapseAPIModel):
     content: str = Field(..., min_length=1, max_length=32000)
     category: str = Field("interaction", min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$")
