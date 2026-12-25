@@ -17,6 +17,7 @@ import os
 import tempfile
 import time
 import unittest
+import secrets
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -62,7 +63,9 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
             "tenant_id": "tenant_ws1",
         }
         body.update(payload)
-        return self.client.post("/api/auth/keys/create", json=body, headers=self.headers)
+        headers = dict(self.headers)
+        headers["Idempotency-Key"] = "test-f01-" + secrets.token_hex(16)
+        return self.client.post("/api/auth/keys/create", json=body, headers=headers)
 
     def test_cannot_mint_legacy_admin_role(self):
         resp = self._create(role="admin")
