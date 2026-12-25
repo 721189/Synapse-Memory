@@ -36,7 +36,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             raise unittest.SkipTest("SYNAPSE_APP_DATABASE_URL is required for PostgreSQL lifecycle tests.")
         try:
             key = os.environ.get("SYNAPSE_ENCRYPTION_KEY") or (
-                "V3JpdGluZ0FfVGVzdF9LZXlfRm9yX1Bvc3RncmVzX0ludGVncmF0aW9u"
+                "3pQ8Zm1vT4yW7cR2nB5kL9xJ6hG0dS8aF1uE4iO7pM2="
             )
             cls.provider = FernetEncryptionProvider(key)
         except Exception as exc:  # pragma: no cover - malformed integration configuration
