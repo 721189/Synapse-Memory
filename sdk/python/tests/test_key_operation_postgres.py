@@ -1,6 +1,7 @@
 """PostgreSQL runtime-role integration tests for durable API-key lifecycle operations."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
 import uuid
@@ -401,6 +402,48 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             (first["operation_id"],),
         )[0][0]
         self.assertEqual(audit_count, 1)
+
+    def test_concurrent_rotations_create_only_one_pending_replacement(self):
+        created = self._create("postgres-create-before-concurrent-rotate-0001")
+        result = created["result"]
+        old = {
+            "key_id": result["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": result["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "role": result["role"],
+            "is_active": True,
+            "expires_at": result["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+
+        def rotate(index):
+            try:
+                return self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id=self.actor_key_id,
+                    idempotency_key=f"postgres-concurrent-rotation-{index:016d}",
+                    route="/api/auth/keys/rotate",
+                )
+            except APIKeyOperationConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(rotate, (1, 2)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        pending = self._admin_rows(
+            "SELECT count(*) FROM public.auth_key_operations "
+            "WHERE target_key_id = %s AND outcome = 'PENDING_CONFIRMATION'",
+            (old["key_id"],),
+        )[0][0]
+        self.assertEqual(pending, 1)
+        keys = self._admin_rows(
+            "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+            (self.organization_id,),
+        )[0][0]
+        self.assertEqual(keys, 2)
 
     def test_new_rotation_expires_stale_pending_replacement_first(self):
         created = self._create("postgres-create-before-stale-rotate-0001")
