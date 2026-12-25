@@ -33,6 +33,15 @@ class _RecordingMigrationCursor:
         return self.rows.pop(0)
 
 
+class _V14AuthFunctionVerificationCursor(_RecordingMigrationCursor):
+    def fetchone(self):
+        if self.rows:
+            return self.rows.pop(0)
+        # SECURITY DEFINER, migration-owned, fixed search_path, runtime
+        # executable, and no PUBLIC EXECUTE grant.
+        return (True, "synapse_admin", ["search_path=pg_catalog"], True, False)
+
+
 class _ReceiptTriggerMigrationCursor:
     def __init__(self, config):
         self.config = config
@@ -158,7 +167,7 @@ class TestMigrations(unittest.TestCase):
             conn.close()
 
     def test_v14_audit_prune_function_rejects_non_finite_cutoffs(self):
-        cursor = _RecordingMigrationCursor()
+        cursor = _V14AuthFunctionVerificationCursor()
         with patch.dict(os.environ, {
             "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
             "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
@@ -166,6 +175,12 @@ class TestMigrations(unittest.TestCase):
             m14_auth_table_isolation_postgres(cursor)
 
         generated_sql = "\\n".join(cursor.statements)
+        self.assertEqual(
+            sum("pg_catalog.to_regprocedure(%s)" in statement for statement in cursor.statements),
+            9,
+        )
+        self.assertIn("pg_catalog.aclexplode", generated_sql)
+        self.assertIn("has_function_privilege", generated_sql)
         self.assertIn(
             "IF p_before IS NULL OR p_before::text IN ('NaN', 'Infinity', '-Infinity')",
             generated_sql,
