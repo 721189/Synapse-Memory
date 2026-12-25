@@ -1293,7 +1293,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 )
             admin_conn.commit()
 
-            with self.assertRaisesRegex(RuntimeError, "fixed-search-path"):
+            with self.assertRaisesRegex(RuntimeError, "Auth schema validation failed"):
                 SecurityManager(
                     connection_string=self.app_url,
                     fail_closed=True,
