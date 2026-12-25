@@ -485,7 +485,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             idempotency_key="postgres-rotate-unique-target-0001",
             route="/api/auth/keys/rotate",
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(APIKeyOperationConflict):
             self.manager.rotate_api_key_operation(
                 old=old,
                 actor_key_id="other_actor_" + uuid.uuid4().hex,
