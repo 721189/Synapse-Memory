@@ -1284,7 +1284,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
     def test_auth_startup_rejects_extra_search_path_on_definer_function(self):
         """A SECURITY DEFINER auth function must not accept an appended writable schema."""
-        admin_conn = psycopg2.connect(self.db_url)
+        admin_conn = psycopg2.connect(self.admin_url)
         try:
             with admin_conn.cursor() as cur:
                 cur.execute(
