@@ -762,7 +762,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 or int(subject_guard[1]) != 31
                 or not bool(subject_guard[2])
                 or subject_guard[3] != admin_role
-                or "search_path=pg_catalog" not in str(subject_guard[4])
+                or list(subject_guard[4] or []) != ["search_path=pg_catalog"]
                 or update_columns != {"subject_ref", "tombstone_ref"}
                 or bool(subject_guard[6])
                 or subject_guard[7] != "synapse_guard_subject_memory_attribution"
