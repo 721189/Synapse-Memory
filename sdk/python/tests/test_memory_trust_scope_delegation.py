@@ -35,7 +35,7 @@ def test_workspace_admin_cannot_delegate_memories_trust_scope():
             "role": "developer",
             "scopes": ["memories:read", "memories:write", "memories:trust"],
         },
-        headers=headers,
+        headers={**headers, "Idempotency-Key": "trust-scope-denied-operation-0001"},
     )
 
     assert response.status_code == 403, response.text
