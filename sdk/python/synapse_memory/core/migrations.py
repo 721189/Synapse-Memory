@@ -41,12 +41,16 @@ from .migrations_v18 import (
     m18_subject_attribution_policy_postgres,
     m18_subject_attribution_policy_sqlite,
 )
+from .migrations_v20 import (
+    m20_atomic_key_rotation_postgres,
+    m20_atomic_key_rotation_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 19
+CURRENT_SCHEMA_VERSION = 20
 
 
 @dataclass
@@ -1154,6 +1158,7 @@ MIGRATIONS: List[Migration] = [
     Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
     Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
     Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
+    Migration(20, "atomic_api_key_rotation", m20_atomic_key_rotation_sqlite, m20_atomic_key_rotation_postgres),
 ]
 
 
@@ -1253,7 +1258,7 @@ def run_migrations(
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version == 17:
                     fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version == 18:
+                elif is_postgres and migration.version in (18, 20):
                     fn(
                         cur,
                         expected_admin_role=admin_role,
