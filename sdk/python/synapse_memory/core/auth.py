@@ -696,8 +696,10 @@ class SecurityManager:
                         UNIQUE(actor_key_id, idempotency_hash)
                     )
                 """)
+                cur.execute("DROP INDEX IF EXISTS idx_auth_audit_operation_id_unique")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
-                            "ON auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL")
+                            "ON auth_audit_logs(operation_id, action, outcome) "
+                            "WHERE operation_id IS NOT NULL")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
                             "ON auth_key_operations(tenant_id, created_at DESC)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash)")
@@ -912,6 +914,7 @@ class SecurityManager:
                     "public.synapse_auth_prune_audit_logs(text,double precision)",
                     "public.synapse_auth_lookup_key_operation(text,text,text,text)",
                     "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
+                    "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
                 )
                 for signature in expected_functions:
                     cur.execute(
@@ -937,6 +940,29 @@ class SecurityManager:
                             f"Security violation: {signature} must be SECURITY DEFINER, "
                             "owned by the migration role, fixed-search-path, and executable "
                             "by the runtime role."
+                        )
+
+                if not self._is_postgres:
+                    audit_columns = {
+                        row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()
+                    }
+                    if "operation_id" not in audit_columns:
+                        raise RuntimeError(
+                            "Security violation: auth_audit_logs.operation_id is missing; apply schema migration v20."
+                        )
+                    operation_columns = {
+                        row[1] for row in cur.execute("PRAGMA table_info(auth_key_operations)").fetchall()
+                    }
+                    required_operation_columns = {
+                        "operation_id", "actor_key_id", "organization_id", "tenant_id",
+                        "idempotency_hash", "request_hash", "action", "outcome",
+                        "target_key_id", "replacement_key_id", "result_json",
+                        "secret_key_id", "secret_nonce", "secret_ciphertext",
+                        "secret_expires_at", "created_at", "updated_at",
+                    }
+                    if not required_operation_columns.issubset(operation_columns):
+                        raise RuntimeError(
+                            "Security violation: auth_key_operations schema is incomplete; apply migration v20."
                         )
 
                 # Schema v20 is accepted only when the runtime can invoke the two
