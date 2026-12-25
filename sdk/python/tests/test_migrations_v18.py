@@ -131,6 +131,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
                 "BEGIN RETURN NEW; END;",
+                True,
             ),
         ])
         with patch.dict(os.environ, {
