@@ -676,3 +676,9 @@ def _m20_create_operations_postgres(
         "SELECT c.relowner = r.oid, c.relrowsecurity, c.relforcerowsecurity "
         "FROM pg_catalog.pg_class c "
         "JOIN pg_catalog.pg_roles r ON r.rolname = %s "
+        "WHERE c.oid = 'public.auth_key_operations'::pg_catalog.regclass",
+        (migration_role,),
+    )
+    table_state = cur.fetchone()
+    if not table_state or not bool(table_state[0]) or not bool(table_state[1]) or bool(table_state[2]):
+        raise RuntimeError("v20 operation table owner or RLS configuration is invalid")
