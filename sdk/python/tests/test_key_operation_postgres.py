@@ -1,6 +1,7 @@
 """PostgreSQL runtime-role integration tests for durable API-key lifecycle operations."""
 
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
