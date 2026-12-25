@@ -224,7 +224,7 @@ def m18_subject_attribution_policy_postgres(
     if (
         not guard or guard[0] != "A" or int(guard[1]) != 7
         or not bool(guard[2]) or guard[3] != expected_admin
-        or "search_path=pg_catalog" not in str(guard[4])
+        or list(guard[4] or []) != ["search_path=pg_catalog"]
         or bool(guard[5]) or guard[6] != "synapse_require_subject_attribution"
         or not bool(guard[7]) or guard[8] != ""
         or " ".join(str(guard[9]).split())
