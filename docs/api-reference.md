@@ -38,13 +38,14 @@ compatibility shims returning identical envelopes.
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
 | `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
-| `POST /api/auth/keys/create` | `auth:keys:create` | Secret returned once; omitted org/project/tenant bindings inherit the caller boundary |
+| `POST /api/auth/keys/create` | `auth:keys:create` | Requires `Idempotency-Key`; durable operation/audit; same-key retry recovers the same one-time secret for up to 24 hours |
 | `GET /api/auth/keys` | `auth:keys:list` | Never exposes secrets; workspace admins see their project+tenant, organization admins see their organization, platform admins see deployment-wide keys |
-| `POST /api/auth/keys/revoke` | `auth:keys:revoke` | One-time revocation; target must be within caller visibility and delegation ceiling |
-| `POST /api/auth/keys/rotate` | `auth:keys:rotate` | Revoke old + issue replacement; preserves target scope/role/binding and expiry semantics |
+| `POST /api/auth/keys/revoke` | `auth:keys:revoke` | Requires `Idempotency-Key`; mutation and audit are atomic; target must be within caller visibility/delegation ceiling |
+| `POST /api/auth/keys/rotate` | `auth:keys:rotate` | Requires `Idempotency-Key`; prepares a replacement and leaves old key active until proof-of-possession confirmation |
+| `POST /api/auth/keys/operations/{operation_id}/confirm` | Authenticated replacement key | Confirms rotation; caller must present the exact replacement credential; commits old-key revocation plus confirmation audit |
 | `GET /api/auth/audit` | `security:audit:read` | Tenant-scoped; `limit` capped at 200 |
 | `GET /api/auth/audit/export` | `security:audit:export` | Tenant-scoped; `limit` capped at 20000 |
-| `POST /api/auth/audit/prune` | `security:audit:prune` | Tenant-scoped retention; body `{"older_than_days": 90}` |
+| `POST /api/auth/audit/prune` | `security:audit:prune` | Tenant-scoped retention; prune and audit event commit together; body `{"older_than_days": 90}` |
 
 Authorization compatibility: the legacy `admin` scope is a memory-domain
 capability only; it does not grant API-key management or audit access. The
