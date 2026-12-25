@@ -2302,6 +2302,7 @@ class SecurityManager:
                             created_at, last_used_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, NULL)
                     """)
+                    created_at = time.time()
                     cur.execute(sql, (
                         "key_root_bootstrap",
                         key_hash,
@@ -2318,8 +2319,32 @@ class SecurityManager:
                             "security:audit:prune",
                         ]),
                         "admin",
-                        time.time()
+                        created_at
                     ))
+                    # Bootstrap is an administrative credential mutation. Keep
+                    # its audit evidence in the same transaction and never store
+                    # the environment token or its hash in the audit row.
+                    cur.execute(
+                        self._format_sql(
+                            "INSERT INTO auth_audit_logs "
+                            "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                            "client_ip, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        ),
+                        (
+                            "audit_bootstrap_" + secrets.token_hex(12),
+                            created_at,
+                            "key_root_bootstrap",
+                            "default",
+                            "/internal/auth/bootstrap",
+                            "API_KEY_BOOTSTRAP",
+                            "SUCCESS",
+                            None,
+                            json.dumps(
+                                {"key_id": "key_root_bootstrap", "source": "environment"},
+                                sort_keys=True, separators=(",", ":"),
+                            ),
+                        ),
+                    )
                     conn.commit()
                     logger.info("Bootstrapped root API key from SYNAPSE_API_KEY.")
         except Exception as e:
