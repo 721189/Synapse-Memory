@@ -497,6 +497,93 @@ def _m20_create_operations_postgres(
         $synapse_auth_rotation_confirm$;
     """)
 
+
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_expire_pending_key_rotation(
+            p_operation_id text, p_organization_id text, p_tenant_id text,
+            p_timestamp double precision, p_route text, p_client_ip text
+        )
+        RETURNS jsonb
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_rotation_expire$
+        DECLARE
+            v_operation public.auth_key_operations%ROWTYPE;
+        BEGIN
+            IF p_operation_id IS NULL OR length(p_operation_id) > 128
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
+               OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR p_timestamp IS NULL
+               OR p_timestamp::text IN ('NaN', 'Infinity', '-Infinity')
+               OR p_route IS NULL OR length(p_route) > 256
+               OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64)
+               OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+            SELECT * INTO v_operation
+              FROM public.auth_key_operations
+             WHERE operation_id = p_operation_id
+               AND action = 'API_KEY_ROTATE'
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+             FOR UPDATE;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('not_found', TRUE);
+            END IF;
+            IF v_operation.outcome <> 'PENDING_CONFIRMATION' THEN
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', v_operation.outcome,
+                    'operation_id', v_operation.operation_id
+                );
+            END IF;
+            IF v_operation.secret_expires_at IS NOT NULL
+               AND p_timestamp < v_operation.secret_expires_at THEN
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', 'PENDING_CONFIRMATION',
+                    'operation_id', v_operation.operation_id
+                );
+            END IF;
+
+            UPDATE public.api_keys
+               SET is_active = 0
+             WHERE key_id = v_operation.replacement_key_id
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+               AND is_active = 1;
+            UPDATE public.auth_key_operations
+               SET outcome = 'EXPIRED',
+                   secret_key_id = NULL, secret_nonce = NULL,
+                   secret_ciphertext = NULL, secret_expires_at = NULL,
+                   updated_at = p_timestamp
+             WHERE operation_id = p_operation_id
+               AND outcome = 'PENDING_CONFIRMATION';
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('conflict', TRUE);
+            END IF;
+            INSERT INTO public.auth_audit_logs (
+                id, timestamp, key_id, tenant_id, route, action, outcome,
+                client_ip, metadata_json, operation_id
+            ) VALUES (
+                'audit_' || p_operation_id || '_expired', p_timestamp,
+                v_operation.actor_key_id, p_tenant_id, p_route,
+                'API_KEY_ROTATE', 'API_KEY_ROTATE:EXPIRED', p_client_ip,
+                pg_catalog.jsonb_build_object(
+                    'operation_id', p_operation_id,
+                    'target_key_id', v_operation.target_key_id,
+                    'replacement_key_id', v_operation.replacement_key_id
+                )::text, p_operation_id
+            );
+            RETURN pg_catalog.jsonb_build_object(
+                'status', 'EXPIRED',
+                'operation_id', p_operation_id,
+                'old_key_id', v_operation.target_key_id,
+                'replacement_key_id', v_operation.replacement_key_id
+            );
+        END;
+        $synapse_auth_rotation_expire$;
+    """)
+
     function_specs = (
         (
             "synapse_auth_lookup_key_operation",
@@ -510,6 +597,10 @@ def _m20_create_operations_postgres(
         (
             "synapse_auth_confirm_key_rotation",
             "text, text, text, text, text, double precision, text, text",
+        ),
+        (
+            "synapse_auth_expire_pending_key_rotation",
+            "text, text, text, double precision, text, text",
         ),
     )
     for function_name, identity_args in function_specs:
