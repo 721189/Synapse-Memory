@@ -1612,19 +1612,51 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             )
             self.assertFalse(any("key_hash" in row for row in listed_a))
 
-            # A signed scope for org A cannot revoke org B's key, even when its
-            # key identifier is known. The correct org can revoke it.
-            self.assertFalse(
+            # Fail-closed runtime instances must use durable, idempotent
+            # lifecycle operations; the legacy one-shot helper is disabled.
+            with self.assertRaisesRegex(RuntimeError, "use revoke_api_key_operation"):
                 runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_a)
+
+            # A signed scope for org A cannot revoke org B's key, even when its
+            # identifier is known. The attempted operation is durably recorded
+            # in org A without changing the target key.
+            denied = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_a, tenant_id=self.TENANT_A,
+                actor_key_id=record_a.key_id,
+                idempotency_key="runtime-revoke-cross-org-" + suffix,
+                route=route + "/revoke",
             )
-            self.assertTrue(
-                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            self.assertEqual(denied["status"], "ALREADY_REVOKED")
+            still_active = runtime_auth.validate_api_key(
+                token_b, requested_tenant_id=self.TENANT_B, route=route
+            )[0]
+            self.assertTrue(still_active)
+
+            revoked = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-" + suffix,
+                route=route + "/revoke",
             )
-            # Revocation is a one-time state transition, which makes rotation
-            # compare-and-set safe across concurrent requests.
-            self.assertFalse(
-                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            self.assertEqual(revoked["status"], "REVOKED")
+            replayed = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-" + suffix,
+                route=route + "/revoke",
             )
+            self.assertEqual(replayed["status"], "REVOKED")
+            self.assertTrue(replayed.get("replayed", False))
+
+            # A distinct operation against the already-revoked key records
+            # ALREADY_REVOKED without changing its state.
+            repeated = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-again-" + suffix,
+                route=route + "/revoke",
+            )
+            self.assertEqual(repeated["status"], "ALREADY_REVOKED")
             allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
                 token_b, requested_tenant_id=self.TENANT_B, route=route
             )
