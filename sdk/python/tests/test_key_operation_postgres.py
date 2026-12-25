@@ -617,6 +617,29 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         self.assertEqual(first["status"], "PENDING_CONFIRMATION")
 
     def test_operation_ledger_forces_rls_and_owner_cannot_bypass_it(self):
+        created = self._create("postgres-force-rls-owner-probe-0001")
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                # The migration/table owner must not see tenant rows without a
+                # signed context, despite owning the relation.
+                cur.execute(
+                    "SELECT count(*) FROM public.auth_key_operations "
+                    "WHERE operation_id = %s",
+                    (created["operation_id"],),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "SELECT count(*) FROM public.auth_key_operations "
+                    "WHERE operation_id = %s",
+                    (created["operation_id"],),
+                )
+                self.assertEqual(cur.fetchone()[0], 1)
+            conn.rollback()
+        finally:
+            conn.close()
+
         rows = self._admin_rows(
             """
             SELECT c.relrowsecurity, c.relforcerowsecurity,
