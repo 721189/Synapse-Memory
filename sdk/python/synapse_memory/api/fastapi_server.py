@@ -950,27 +950,17 @@ def _record_api_key_lifecycle_event(
     *,
     tenant_id: Optional[str] = None,
 ) -> bool:
-    """Queue a key-management audit event without recording credential material.
+    """Durably record denied/not-found key lifecycle attempts.
 
-    Attribute the event to the affected key's tenant when known. This matters
-    for organization admins managing keys across multiple workspaces.
+    The audit tenant is taken from a validated explicit argument or the
+    authenticated principal. Never trust X-Tenant-ID for audit attribution.
+    Production fails closed if the event cannot be committed.
     """
-    # auth_audit_logs.outcome is VARCHAR(64); account for the action/status
-    # prefix so legacy long key IDs cannot make audit insertion fail.
     resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
-    audit_tenant = tenant_id
-    if audit_tenant is None:
-        requested_tenant = request.headers.get("X-Tenant-ID")
-        if requested_tenant and requested_tenant != "*":
-            audit_tenant = requested_tenant
-        elif principal.tenant_id == "*" and not is_platform_admin(principal):
-            # A wildcard-bound non-platform principal has no safe tenant
-            # attribution without an explicit request selector. Never let it
-            # write into the global "*" audit partition by omission.
-            return False
-        else:
-            audit_tenant = principal.tenant_id or "default"
-    return security_manager.log_audit_action(
+    audit_tenant = tenant_id or principal.tenant_id or "default"
+    if audit_tenant == "*" and not security_manager.is_system_principal(principal):
+        return False
+    recorded = security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=audit_tenant,
         action=action,
@@ -978,7 +968,14 @@ def _record_api_key_lifecycle_event(
         status=outcome,
         route=request.url.path,
         client_ip=request.client.host if request.client else None,
+        force_flush=True,
     )
+    if not recorded and security_manager.fail_closed:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API-key lifecycle audit could not be durably recorded.",
+        )
+    return bool(recorded)
 
 
 # --- Telemetry (no auth) ---
