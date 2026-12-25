@@ -1111,7 +1111,7 @@ class PGVectorMemoryStore:
             # DSN, bound parameters, or arbitrary exception message. The driver
             # diagnostic's primary message identifies PostgreSQL's failure class
             # (for example, a missing privilege or invalid owner) without values.
-            cause = mig_err
+            cause: BaseException = mig_err
             seen = set()
             while getattr(cause, "__cause__", None) is not None and id(cause) not in seen:
                 seen.add(id(cause))
