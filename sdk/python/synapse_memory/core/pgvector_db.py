@@ -722,7 +722,7 @@ class PGVectorMemoryStore:
                 if (
                     not verifier or not bool(verifier[0])
                     or verifier[1] != self.admin_role
-                    or "search_path=pg_catalog" not in str(verifier_config)
+                    or list(verifier_config or []) != ["search_path=pg_catalog"]
                     or bool(verifier[3]) or bool(verifier[4])
                     or not bool(verifier[5])
                 ):
