@@ -1705,13 +1705,19 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             self.assertTrue(all(row["tenant_id"] == self.TENANT_A for row in exported))
 
             deleted_a = runtime_auth.prune_audit_logs(
-                older_than_seconds=0, tenant_id=self.TENANT_A
+                older_than_seconds=0, tenant_id=self.TENANT_A,
+                actor_key_id=record_a.key_id, route=route + "/prune",
             )
             self.assertGreaterEqual(deleted_a, 1)
             remaining_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
             remaining_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
             self.assertFalse(any(row["route"] == route for row in remaining_a))
             self.assertTrue(any(row["route"] == route for row in remaining_b))
+            self.assertTrue(any(
+                row["action"] == "AUDIT_RETENTION_PRUNE"
+                and row["route"] == route + "/prune"
+                for row in remaining_a
+            ))
         finally:
             try:
                 runtime_auth.close()
