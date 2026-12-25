@@ -259,7 +259,15 @@ def _m20_create_operations_postgres(
                     p_secret_expires_at IS NULL
                     OR p_secret_expires_at <= p_timestamp
                     OR p_secret_expires_at > p_timestamp + 86400
-                    OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}            -- the exact tenant being attributed. This also rejects mismatched
+                    OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}$'
+                    OR p_secret_ciphertext !~ '^[A-Za-z0-9_=-]{16,4096}$'
+                    OR p_secret_key_id !~ '^[A-Za-z0-9_.-]{1,64}$'
+               )) THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+
+            -- Ensure the affected key rows really belong to the signed org and
+            -- the exact tenant being attributed. This rejects mismatched
             -- actor-supplied tenant metadata before audit evidence is written.
             IF p_action = 'API_KEY_CREATE' THEN
                 SELECT count(*) INTO v_key_count
