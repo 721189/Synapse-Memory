@@ -1509,7 +1509,32 @@ class SecurityManager:
                 raise APIKeyOperationConflict(
                     "This Idempotency-Key is already bound to another organization or tenant."
                 )
+            if result.get("pending_conflict"):
+                raise APIKeyOperationConflict(
+                    "A non-expired rotation is already pending for this API key."
+                )
             return result
+
+        if operation.get("action") == "API_KEY_ROTATE":
+            cur.execute(
+                self._format_sql(
+                    "SELECT * FROM auth_key_operations "
+                    "WHERE action = ? AND outcome = ? AND target_key_id = ? "
+                    "AND organization_id = ? AND tenant_id = ?"
+                ),
+                (
+                    "API_KEY_ROTATE", "PENDING_CONFIRMATION",
+                    operation.get("target_key_id"), operation["organization_id"],
+                    operation["tenant_id"],
+                ),
+            )
+            pending_row = cur.fetchone()
+            if pending_row is not None:
+                pending = self._expire_pending_rotation_if_needed(cur, dict(pending_row))
+                if pending.get("outcome") == "PENDING_CONFIRMATION":
+                    raise APIKeyOperationConflict(
+                        "A non-expired rotation is already pending for this API key."
+                    )
 
         cur.execute(
             self._format_sql(
