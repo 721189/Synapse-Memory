@@ -575,6 +575,20 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             self._create(idem="create-expiry-operation-0001")
         self.assertEqual(self._count("api_keys"), 1)
         self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertIsNone(
+            self._rows(
+                "SELECT secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+                (first["operation_id"],),
+            )[0][0]
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs "
+                "WHERE operation_id = ? AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+                (first["operation_id"],),
+            )[0][0],
+            1,
+        )
 
     def test_concurrent_duplicate_create_is_single_operation(self):
         def create_one(_):
