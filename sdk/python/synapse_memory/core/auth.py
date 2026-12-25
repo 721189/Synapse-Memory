@@ -830,6 +830,17 @@ class SecurityManager:
                             "events to signed system scope and forbid NULL-tenant caller inserts."
                         )
 
+                    if table == "auth_key_operations" and (
+                        "organization_id" not in using_expr
+                        or "organization_id" not in check_expr
+                        or "synapse_auth_context_valid" not in using_expr
+                        or "synapse_auth_context_valid" not in check_expr
+                    ):
+                        raise RuntimeError(
+                            "Security violation: auth_key_operations must use the exact "
+                            "signed organization-context policy."
+                        )
+
                 cur.execute(
                     "SELECT has_table_privilege(current_user, 'public.api_keys', 'SELECT'), "
                     "has_table_privilege(current_user, 'public.api_keys', 'INSERT'), "
@@ -904,6 +915,23 @@ class SecurityManager:
                     raise RuntimeError(
                         "Security violation: runtime role must not have direct privileges "
                         "on public.auth_key_operations; use the validated SECURITY DEFINER functions."
+                    )
+
+                cur.execute(
+                    "SELECT a.attname, "
+                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'SELECT'), "
+                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'INSERT'), "
+                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'UPDATE'), "
+                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'DELETE'), "
+                    "has_column_privilege(current_user, 'public.auth_key_operations', a.attname, 'REFERENCES') "
+                    "FROM pg_catalog.pg_attribute a "
+                    "WHERE a.attrelid = 'public.auth_key_operations'::regclass "
+                    "AND a.attnum > 0 AND NOT a.attisdropped"
+                )
+                if any(bool(value) for row in cur.fetchall() for value in row[1:]):
+                    raise RuntimeError(
+                        "Security violation: runtime role has column-level privileges "
+                        "on public.auth_key_operations."
                     )
 
                 expected_functions = (
