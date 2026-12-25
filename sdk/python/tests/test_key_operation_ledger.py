@@ -321,6 +321,45 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("api_keys"), 2)
         self.assertEqual(first["status"], "PENDING_CONFIRMATION")
 
+    def test_concurrent_rotations_create_only_one_pending_replacement(self):
+        created = self._create(idem="create-before-concurrent-rotate-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_org_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+
+        def rotate(index):
+            try:
+                return self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id="key_actor",
+                    idempotency_key=f"sqlite-concurrent-rotation-{index:016d}",
+                    route="/api/auth/keys/rotate",
+                )
+            except APIKeyOperationConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(rotate, (1, 2)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE target_key_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("api_keys"), 2)
+
     def test_new_rotation_expires_stale_pending_replacement_first(self):
         created = self._create(idem="create-before-expired-rotation-0001")
         old = {
