@@ -18,6 +18,22 @@ _SAFE_NUMERIC_DETAIL_FIELDS = frozenset({
     "old_confidence",
     "new_confidence",
 })
+_SAFE_EVENT_NAMES = frozenset({
+    "memory_deduplication",
+    "st_embed",
+    "gemini_embed",
+    "ingest_memory",
+    "provider_request",
+    "successful_operation",
+})
+_SAFE_STATUS_NAMES = frozenset({
+    "SUCCESS",
+    "FAILURE",
+    "REJECTED_RECORDED",
+    "MERGE_MARK_FAILED",
+    "MERGED_PRESERVED",
+    "UNKNOWN",
+})
 
 
 def _safe_label(value: Any, fallback: str) -> str:
@@ -53,8 +69,8 @@ def log_event(event_name: str, status: str, details: Dict[str, Any], level: int 
     free-form strings and identifiers are discarded.
     """
     log_record = {
-        "event": _safe_label(event_name, "unknown"),
-        "status": _safe_label(status, "UNKNOWN"),
+        "event": event_name if isinstance(event_name, str) and event_name in _SAFE_EVENT_NAMES else "unknown",
+        "status": status if isinstance(status, str) and status in _SAFE_STATUS_NAMES else "UNKNOWN",
         "timestamp": time.time(),
         "details": _safe_event_details(details),
     }

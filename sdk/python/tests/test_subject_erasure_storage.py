@@ -3,6 +3,7 @@ from cryptography.fernet import Fernet
 
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
@@ -91,5 +92,74 @@ def test_sqlite_subject_retrieval_includes_retained_key_versions_only():
         )
         assert {row["id"] for row in dense} == {"old-key-memory", "current-key-memory"}
         assert {row["id"] for row in lexical} == {"old-key-memory", "current-key-memory"}
+    finally:
+        store.close()
+
+
+def test_generic_sqlite_delete_refuses_subject_attributed_memory():
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+    )
+    subject_ref = keyring.derive("tenant-a", "subject-a")
+    tombstone_ref = keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(
+            _memory("subject-memory", "tenant-a", subject_ref, tombstone_ref)
+        )
+        with pytest.raises(SubjectErasureRequiredError):
+            store.delete_memory("subject-memory", tenant_id="tenant-a")
+        assert store.get_memory_by_id(
+            "subject-memory", tenant_id="tenant-a"
+        ) is not None
+    finally:
+        store.close()
+
+
+def test_generic_sqlite_bulk_clear_refuses_if_subject_attributed_rows_exist():
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+    )
+    subject_ref = keyring.derive("tenant-a", "subject-a")
+    tombstone_ref = keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    other_ref = keyring.derive("tenant-a", "subject-b")
+    other_tombstone = keyring.derive_tombstone_ref("tenant-a", "subject-b")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(
+            _memory("ordinary-memory", "tenant-a", None, None)
+        )
+        store.insert_memory(
+            _memory("subject-memory", "tenant-a", subject_ref, tombstone_ref)
+        )
+        store.insert_memory(
+            _memory("other-tenant-memory", "tenant-b", other_ref, other_tombstone)
+        )
+        with pytest.raises(SubjectErasureRequiredError):
+            store.clear_memories(tenant_id="tenant-a")
+        assert store.count_memories("tenant-a") == 2
+        assert store.count_memories("tenant-b") == 1
+    finally:
+        store.close()
+
+
+def test_generic_sqlite_delete_and_clear_still_allow_unattributed_memories():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(_memory("ordinary-a", "tenant-a", None, None))
+        store.insert_memory(_memory("ordinary-b", "tenant-a", None, None))
+        store.delete_memory("ordinary-a", tenant_id="tenant-a")
+        assert store.count_memories("tenant-a") == 1
+        assert store.clear_memories(tenant_id="tenant-a") == 1
+        assert store.count_memories("tenant-a") == 0
     finally:
         store.close()

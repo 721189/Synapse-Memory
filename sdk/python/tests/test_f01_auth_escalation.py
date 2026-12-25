@@ -67,7 +67,10 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
     def test_cannot_mint_legacy_admin_role(self):
         resp = self._create(role="admin")
         self.assertEqual(resp.status_code, 403, resp.text)
-        self.assertIn("not assignable", resp.text)
+        self.assertEqual(
+            resp.json()["error"],
+            "Insufficient authority for this API-key operation.",
+        )
 
     def test_cannot_mint_admin_scope(self):
         resp = self._create(scopes=["admin"])

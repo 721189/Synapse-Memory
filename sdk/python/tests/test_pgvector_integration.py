@@ -1608,13 +1608,17 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             admin_conn.autocommit = True
             with admin_conn.cursor() as cur:
                 cur.execute("ALTER TABLE memories RENAME TO memories_hidden;")
+                cur.execute("SELECT pg_catalog.to_regclass('public.memories')")
+                self.assertIsNone(cur.fetchone()[0])
             try:
-                with self.assertRaises(RuntimeError) as caught:
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "PostgreSQL initialization failed; inspect sanitized server logs",
+                ):
                     PGVectorMemoryStore(
                         connection_string=self.app_url, dimension=384,
                         fail_closed=True, apply_schema=False,
                         encryption_provider=self.provider)
-                self.assertIn("memories", str(caught.exception))
             finally:
                 with admin_conn.cursor() as cur:
                     cur.execute("ALTER TABLE memories_hidden RENAME TO memories;")
@@ -1929,6 +1933,40 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             "feedback_multiplier": 1.0,
         }
 
+
+    def test_runtime_role_direct_delete_refuses_subject_attributed_memory(self):
+        from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+        memory_id = "pg_direct_delete_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        try:
+            with self.assertRaises(SubjectErasureRequiredError):
+                self.store.delete_memory(memory_id, tenant_id=self.tenant_id)
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            self.service.erase_subject(self.tenant_id, self.subject_id)
+
+    def test_runtime_role_bulk_clear_refuses_subject_attributed_memory(self):
+        from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+        memory_id = "pg_bulk_clear_guard_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, self.subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        try:
+            with self.assertRaises(SubjectErasureRequiredError):
+                self.store.clear_memories(tenant_id=self.tenant_id)
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            self.service.erase_subject(self.tenant_id, self.subject_id)
 
     def test_trace_append_waiting_behind_erasure_cannot_restore_stale_evidence(self):
         """A runtime trace writer blocked by erasure must revalidate after commit."""
@@ -2266,8 +2304,9 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             self._memory("other_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
         )
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 2)
-        self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
-        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
+        other_result = self.service.erase_subject(other_tenant, self.subject_id)
+        self.assertEqual(other_result["status"], "COMPLETED")
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 0)
 
     def test_runtime_role_key_inventory_check_shares_subject_tombstone_lock(self):
         import threading

@@ -39,4 +39,4 @@ def test_workspace_admin_cannot_delegate_memories_trust_scope():
     )
 
     assert response.status_code == 403, response.text
-    assert "memories:trust" in response.text
+    assert response.json()["error"] == "Insufficient authority for this API-key operation."

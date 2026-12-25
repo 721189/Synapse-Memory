@@ -51,6 +51,57 @@ class TestPGVectorMemoryStore(unittest.TestCase):
         self.assertEqual(results[0]["id"], "mem_close")
         self.assertAlmostEqual(results[0]["cosine_similarity"], 1.0, places=3)
 
+    def test_fallback_delete_refuses_subject_attributed_memory(self):
+        from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+        # Seed a legacy/corrupt offline cache entry directly. New
+        # subject-attributed writes are deliberately rejected while offline.
+        self.store._fallback_cache["subject_memory"] = {
+            "id": "subject_memory",
+            "tenant_id": "tenant-a",
+            "subject_ref": "v1:" + "a" * 64,
+            "tombstone_ref": "t1:" + "b" * 64,
+            "content": "synthetic attributed memory",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 100.0,
+            "embedding": [0.1] * 128,
+        }
+        with self.assertRaises(SubjectErasureRequiredError):
+            self.store.delete_memory("subject_memory", tenant_id="tenant-a")
+        self.assertIsNotNone(
+            self.store.get_memory_by_id("subject_memory", tenant_id="tenant-a")
+        )
+
+    def test_fallback_bulk_clear_refuses_subject_attributed_memory(self):
+        from synapse_memory.core.exceptions import SubjectErasureRequiredError
+
+        self.store.insert_memory({
+            "id": "ordinary_memory",
+            "tenant_id": "tenant-a",
+            "content": "synthetic ordinary memory",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 100.0,
+            "embedding": [0.1] * 128,
+        })
+        # Seed a legacy/corrupt offline cache entry directly. New
+        # subject-attributed writes are deliberately rejected while offline.
+        self.store._fallback_cache["subject_memory"] = {
+            "id": "subject_memory",
+            "tenant_id": "tenant-a",
+            "subject_ref": "v1:" + "a" * 64,
+            "tombstone_ref": "t1:" + "b" * 64,
+            "content": "synthetic attributed memory",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 100.0,
+            "embedding": [0.1] * 128,
+        }
+        with self.assertRaises(SubjectErasureRequiredError):
+            self.store.clear_memories(tenant_id="tenant-a")
+        self.assertEqual(self.store.count_memories(tenant_id="tenant-a"), 2)
+
     def test_fail_closed_mode_rejects_missing_postgres_driver(self):
         with patch.object(pgvector_db, "HAS_PSYCOPG2", False):
             with self.assertRaisesRegex(RuntimeError, "PostgreSQL driver is unavailable"):

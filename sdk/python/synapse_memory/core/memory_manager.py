@@ -351,10 +351,21 @@ class MemoryManager:
             The number of successfully evicted memory nodes.
         """
         memories = self.store.get_all_memories(tenant_id=tenant_id, include_superseded=True)
+        memories_by_id = {str(memory.get("id")): memory for memory in memories}
         targets = self.pruner.run_pruning(memories)
 
         evicted = 0
         for target_id in targets:
+            memory = memories_by_id.get(str(target_id), {})
+            if memory.get("subject_ref") is not None:
+                # Capacity pruning is not a lawful substitute for subject
+                # erasure: retain the row so the dedicated workflow can still
+                # inventory it and scrub dependent trace evidence.
+                logger.info(
+                    "Memory pruning skipped a subject-attributed record; "
+                    "the verified subject-erasure workflow is required."
+                )
+                continue
             self.store.delete_memory(target_id, tenant_id=tenant_id)
             evicted += 1
             log_event("memory_pruning", "EVICTED", {"target_id": target_id, "tenant_id": tenant_id})

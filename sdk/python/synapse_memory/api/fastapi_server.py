@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.runtime_config import resolve_apply_db_schema
 from synapse_memory.core.embedder import SynapseEmbedder
@@ -458,7 +459,7 @@ async def request_validation_exception_handler(
     request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
     safe_errors = []
     for error in exc.errors():
-        safe_location = []
+        safe_location: list[int | str] = []
         for part in error.get("loc", ())[:8]:
             if isinstance(part, int) and not isinstance(part, bool):
                 safe_location.append(part)
@@ -1767,7 +1768,13 @@ def delete_memory(
 ):
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
-    store.delete_memory(memory_id, tenant_id=effective_tenant)
+    try:
+        store.delete_memory(memory_id, tenant_id=effective_tenant)
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Subject-attributed memories must be removed through the subject-erasure endpoint.",
+        ) from exc
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant,
@@ -1842,7 +1849,13 @@ def clear_memories(
     """Flushes memory corpus for the authenticated tenant."""
     requested_tenant = payload.get("tenant_id") if payload else None
     effective_tenant = resolve_tenant(principal, requested_tenant)
-    deleted_count = store.clear_memories(tenant_id=effective_tenant)
+    try:
+        deleted_count = store.clear_memories(tenant_id=effective_tenant)
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant or "all",
@@ -1882,7 +1895,13 @@ def gdpr_delete(
     """
     requested_tenant = payload.get("tenant_id") or payload.get("tenantId")
     effective_tenant = resolve_tenant(principal, requested_tenant)
-    deleted_count = store.clear_memories(tenant_id=effective_tenant)
+    try:
+        deleted_count = store.clear_memories(tenant_id=effective_tenant)
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant or "all",
