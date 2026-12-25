@@ -303,7 +303,7 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             idempotency_key="rotate-unique-target-operation-0001",
             route="/api/auth/keys/rotate",
         )
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(APIKeyOperationConflict):
             self.manager.rotate_api_key_operation(
                 old=old, actor_key_id="other_actor",
                 idempotency_key="rotate-unique-target-operation-0002",
@@ -320,6 +320,71 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         )
         self.assertEqual(self._count("api_keys"), 2)
         self.assertEqual(first["status"], "PENDING_CONFIRMATION")
+
+    def test_new_rotation_expires_stale_pending_replacement_first(self):
+        created = self._create(idem="create-before-expired-rotation-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_org_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-stale-pending-0000001",
+            route="/api/auth/keys/rotate",
+        )
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (first["operation_id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        second = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-after-expiry-0000001",
+            route="/api/auth/keys/rotate",
+        )
+        self.assertNotEqual(first["operation_id"], second["operation_id"])
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (first["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?",
+                (first["replacement_key_id"],),
+            )[0][0],
+            0,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE target_key_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
 
     def test_rotation_confirmation_requires_exact_replacement_key_hash(self):
         created = self._create(idem="create-before-rotate-proof-0001")
