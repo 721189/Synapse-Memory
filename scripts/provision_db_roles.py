@@ -1289,8 +1289,12 @@ def _configured_embedding_dimension():
     return dimension
 
 
-def validate_migration_role(current_user, expected_role, is_superuser, bypass_rls):
-    """Require migrations to run as the dedicated non-superuser schema owner."""
+def validate_migration_role(
+    current_user, expected_role, is_superuser, bypass_rls,
+    can_create_role=False, can_create_db=False, inherit=False,
+    replication=False, memberships=(),
+):
+    """Require a dedicated, non-privileged migration role with no memberships."""
     if current_user != expected_role:
         raise ValueError(
             "Schema migrations must connect as the configured migration role "
@@ -1306,6 +1310,15 @@ def validate_migration_role(current_user, expected_role, is_superuser, bypass_rl
             "The schema-migration role must not have BYPASSRLS. Use the bootstrap "
             "DSN for privileged extension/role setup, not for schema migrations."
         )
+    if can_create_role or can_create_db or inherit or replication:
+        raise ValueError(
+            "The schema-migration role must be NOCREATEROLE, NOCREATEDB, "
+            "NOINHERIT and NOREPLICATION."
+        )
+    if memberships:
+        raise ValueError(
+            "The schema-migration role must not be a member of any additional PostgreSQL roles."
+        )
 
 
 def _verify_migration_role(dsn, expected_role):
@@ -1315,14 +1328,24 @@ def _verify_migration_role(dsn, expected_role):
     with psycopg2.connect(dsn, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT current_user, r.rolsuper, r.rolbypassrls "
-                "FROM pg_roles r WHERE r.rolname = current_user;"
+                "SELECT current_user, r.rolsuper, r.rolbypassrls, "
+                "r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication, "
+                "COALESCE(ARRAY(SELECT granted.rolname "
+                "FROM pg_catalog.pg_auth_members membership "
+                "JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid "
+                "WHERE membership.member = r.oid ORDER BY granted.rolname), "
+                "ARRAY[]::name[]) "
+                "FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;"
             )
             row = cur.fetchone()
     if not row:
         raise RuntimeError("Could not verify the current PostgreSQL migration role.")
     try:
-        validate_migration_role(row[0], expected_role, bool(row[1]), bool(row[2]))
+        validate_migration_role(
+            row[0], expected_role, bool(row[1]), bool(row[2]),
+            bool(row[3]), bool(row[4]), bool(row[5]), bool(row[6]),
+            tuple(row[7] or ()),
+        )
     except ValueError as exc:
         raise RuntimeError(safe_database_error(exc)) from exc
 
