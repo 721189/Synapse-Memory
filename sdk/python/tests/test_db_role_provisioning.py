@@ -378,6 +378,27 @@ class TestProvisioningContract(unittest.TestCase):
                 self.assertIn("%s", sql, label)
                 self.assertTrue(params, label)
 
+    def test_database_error_output_never_exposes_driver_message(self):
+        class FakeDatabaseError(Exception):
+            pgcode = "42501"
+
+        error = FakeDatabaseError("password=do-not-print; SQL: DROP TABLE secrets")
+        rendered = self.mod.safe_database_error(error)
+        self.assertEqual(rendered, "FakeDatabaseError (SQLSTATE 42501)")
+        self.assertNotIn("do-not-print", rendered)
+        self.assertNotIn("DROP TABLE", rendered)
+
+    def test_database_error_without_sqlstate_reports_only_exception_type(self):
+        class FakeDatabaseError(Exception):
+            pass
+
+        rendered = self.mod.safe_database_error(
+            FakeDatabaseError("connection credentials must not appear in logs")
+        )
+        self.assertEqual(rendered, "FakeDatabaseError")
+        self.assertNotIn("password", rendered)
+        self.assertNotIn("postgresql://", rendered)
+
     def test_verification_sql_covers_the_invariants(self):
         self.assertIn("rolsuper", self.mod.VERIFY_ROLE_ATTRS_SQL)
         self.assertIn("rolbypassrls", self.mod.VERIFY_ROLE_ATTRS_SQL)
