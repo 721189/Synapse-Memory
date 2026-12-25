@@ -1663,6 +1663,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
             "erasure_receipts": "erasure_receipts_tenant_policy",
             "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+            "subject_ref_key_bindings": "subject_ref_key_bindings_tenant_policy",
         }
         conn = psycopg2.connect(self.app_url)
         try:
@@ -1674,6 +1675,19 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     (list(expected),),
                 )
                 rows = cur.fetchall()
+                cur.execute(
+                    "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+                    "FROM pg_catalog.pg_class c "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname = ANY(%s)",
+                    (list(expected),),
+                )
+                rls_rows = cur.fetchall()
+            rls = {row[0]: (row[1], row[2]) for row in rls_rows}
+            self.assertEqual(set(rls), set(expected))
+            for table, (enabled, forced) in rls.items():
+                self.assertTrue(enabled, f"{table} must ENABLE ROW LEVEL SECURITY")
+                self.assertTrue(forced, f"{table} must FORCE ROW LEVEL SECURITY")
             policies = {row[0]: row[1:] for row in rows}
             self.assertEqual(set(policies), set(expected))
             for table, policy_name in expected.items():
