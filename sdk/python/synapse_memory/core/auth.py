@@ -866,7 +866,7 @@ class SecurityManager:
                         not function_row
                         or not bool(function_row[0])
                         or function_row[1] != expected_owner
-                        or "search_path=pg_catalog" not in str(config)
+                        or list(config or []) != ["search_path=pg_catalog"]
                         or not bool(function_row[3])
                         or bool(function_row[4])
                     ):

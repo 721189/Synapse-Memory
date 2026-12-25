@@ -169,7 +169,7 @@ def m15_granular_auth_scopes_postgres(
             not function
             or not bool(function[0])
             or function[1] != migration_role
-            or "search_path=pg_catalog" not in str(config)
+            or list(config or []) != ["search_path=pg_catalog"]
             or not bool(function[3])
             or bool(function[4])
         ):

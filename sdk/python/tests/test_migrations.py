@@ -6,7 +6,11 @@ import unittest
 import sqlite3
 from unittest.mock import patch
 
-from synapse_memory.core.migrations import run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS
+from synapse_memory.core.migrations import (
+    run_migrations, CURRENT_SCHEMA_VERSION, MIGRATIONS,
+    _m11_receipt_head_advance_postgres,
+    _m19_receipt_trigger_search_path_postgres,
+)
 from synapse_memory.core.migrations_v14 import m14_auth_table_isolation_postgres
 from synapse_memory.core.migrations_v15 import m15_granular_auth_scopes_postgres
 from synapse_memory.core.migrations_v16 import m16_subject_ref_key_bindings_postgres
@@ -29,11 +33,80 @@ class _RecordingMigrationCursor:
         return self.rows.pop(0)
 
 
+class _ReceiptTriggerMigrationCursor:
+    def __init__(self, config):
+        self.config = config
+        self.statements = []
+        self.rows = [("synapse_admin",), (True, "synapse_admin", config, False)]
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.rows.pop(0)
+
+
+class _ReceiptTriggerSearchPathCursor:
+    def __init__(self, owner="synapse_admin", verified_config=None):
+        self.statements = []
+        self.rows = [
+            ("synapse_admin",),
+            (owner, True),
+            (True, "synapse_admin", verified_config or ["search_path=pg_catalog"], False),
+        ]
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+
+    def fetchone(self):
+        return self.rows.pop(0)
+
+
 class TestMigrations(unittest.TestCase):
-    def test_v18_database_subject_attribution_policy_is_registered_forward_only(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
-        self.assertEqual(MIGRATIONS[-1].version, 18)
-        self.assertEqual(MIGRATIONS[-1].name, "database_subject_attribution_policy")
+    def test_v19_receipt_trigger_migration_repairs_existing_function(self):
+        cursor = _ReceiptTriggerSearchPathCursor(
+            verified_config=["search_path=pg_catalog"]
+        )
+        _m19_receipt_trigger_search_path_postgres(cursor)
+        sql = "\n".join(cursor.statements)
+        self.assertIn(
+            "ALTER FUNCTION public.advance_erasure_receipt_head() SET search_path TO pg_catalog",
+            sql,
+        )
+        self.assertIn(
+            "REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC",
+            sql,
+        )
+
+    def test_v19_receipt_trigger_migration_rejects_wrong_owner(self):
+        cursor = _ReceiptTriggerSearchPathCursor(owner="unexpected_owner")
+        with self.assertRaisesRegex(RuntimeError, "run database role provisioning first"):
+            _m19_receipt_trigger_search_path_postgres(cursor)
+
+    def test_v11_receipt_trigger_requires_exact_fixed_search_path(self):
+        cursor = _ReceiptTriggerMigrationCursor(["search_path=pg_catalog"])
+        _m11_receipt_head_advance_postgres(cursor)
+        sql = "\n".join(cursor.statements)
+        self.assertIn("SET search_path = pg_catalog", sql)
+        self.assertNotIn("SET search_path = pg_catalog, public", sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC", sql)
+
+    def test_v11_receipt_trigger_rejects_appended_search_path(self):
+        cursor = _ReceiptTriggerMigrationCursor(["search_path=pg_catalog, public"])
+        with self.assertRaisesRegex(RuntimeError, "fixed search_path"):
+            _m11_receipt_head_advance_postgres(cursor)
+        self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
+
+    def test_v19_receipt_trigger_search_path_is_registered_forward_only(self):
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
+        self.assertEqual(MIGRATIONS[-1].version, 19)
+        self.assertEqual(MIGRATIONS[-1].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+
+    def test_v18_database_subject_attribution_policy_remains_registered(self):
+        self.assertEqual(MIGRATIONS[-2].version, 18)
+        self.assertEqual(MIGRATIONS[-2].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-1].sqlite)
         self.assertIsNotNone(MIGRATIONS[-1].postgres)
 
@@ -255,7 +328,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 18)
+            self.assertEqual(version, 19)
         finally:
             conn.close()
 
@@ -504,18 +577,18 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (19, "future_schema", 1.0),
+                (20, "future_schema", 1.0),
             )
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v19"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v20"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
 
 
 

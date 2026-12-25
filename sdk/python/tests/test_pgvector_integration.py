@@ -22,6 +22,7 @@ except ImportError:
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.migrations import _m19_receipt_trigger_search_path_postgres
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
     RunTraceError,
@@ -1067,6 +1068,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 for table in (
                     "agent_runs", "agent_run_events", "erasure_receipt_heads",
                     "erasure_receipts", "subject_erasure_tombstones",
+                    "subject_ref_key_bindings",
                 ):
                     cur.execute(f"SELECT tenant_id FROM public.{table};")
                     self.assertEqual(cur.fetchall(), [])
@@ -1281,6 +1283,105 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_A), 2)
         self.assertEqual(runtime.count_memories(tenant_id=self.TENANT_B), 1)
         self.assertEqual(self.admin.count_memories(), 3)
+
+    def test_auth_startup_rejects_extra_search_path_on_definer_function(self):
+        """A SECURITY DEFINER auth function must not accept an appended writable schema."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "ALTER FUNCTION public.synapse_auth_lookup_key(text) "
+                    "SET search_path TO pg_catalog, public"
+                )
+            admin_conn.commit()
+
+            with self.assertRaisesRegex(RuntimeError, "Auth schema validation failed"):
+                SecurityManager(
+                    connection_string=self.app_url,
+                    fail_closed=True,
+                    validate_schema_only=True,
+                )
+        finally:
+            admin_conn.rollback()
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "ALTER FUNCTION public.synapse_auth_lookup_key(text) "
+                    "SET search_path TO pg_catalog"
+                )
+            admin_conn.commit()
+            admin_conn.close()
+
+    def test_v19_repairs_legacy_receipt_trigger_search_path_on_postgres(self):
+        """Exercise the forward migration against a real v18-style function configuration."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute("SELECT current_user")
+                migration_role = cur.fetchone()[0]
+                cur.execute(
+                    "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+                )
+                before = cur.fetchone()
+                self.assertIsNotNone(before)
+                self.assertEqual(before[0], migration_role)
+                self.assertTrue(before[1])
+
+                # Recreate the vulnerable setting left by an installation that
+                # applied the old v11 migration before v19 existed.
+                cur.execute(
+                    "ALTER FUNCTION public.advance_erasure_receipt_head() "
+                    "SET search_path TO pg_catalog, public"
+                )
+                _m19_receipt_trigger_search_path_postgres(cur)
+
+                cur.execute(
+                    "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig, "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = 'public.advance_erasure_receipt_head()'::pg_catalog.regprocedure"
+                )
+                after = cur.fetchone()
+                self.assertEqual(after[0], migration_role)
+                self.assertTrue(after[1])
+                self.assertEqual(list(after[2] or []), ["search_path=pg_catalog"])
+                self.assertFalse(after[3])
+            admin_conn.commit()
+        except Exception:
+            admin_conn.rollback()
+            raise
+        finally:
+            admin_conn.close()
+
+    def test_runtime_startup_rejects_public_execute_on_tenant_verifier(self):
+        """A SECURITY DEFINER RLS verifier must not be executable by PUBLIC."""
+        admin_conn = psycopg2.connect(self.admin_url)
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO PUBLIC"
+                )
+            admin_conn.commit()
+
+            with self.assertRaisesRegex(RuntimeError, "PostgreSQL initialization failed"):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            admin_conn.rollback()
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "REVOKE ALL ON FUNCTION public.synapse_tenant_context_valid(text) FROM PUBLIC"
+                )
+            admin_conn.commit()
+            admin_conn.close()
 
     def test_runtime_auth_role_cannot_directly_read_or_mutate_auth_tables(self):
         """Raw SQL cannot enumerate API keys, rewrite auth state, or erase audit rows."""
@@ -1636,6 +1737,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             "erasure_receipt_heads": "erasure_receipt_heads_tenant_policy",
             "erasure_receipts": "erasure_receipts_tenant_policy",
             "subject_erasure_tombstones": "subject_erasure_tombstones_tenant_policy",
+            "subject_ref_key_bindings": "subject_ref_key_bindings_tenant_policy",
         }
         conn = psycopg2.connect(self.app_url)
         try:
@@ -1647,6 +1749,19 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     (list(expected),),
                 )
                 rows = cur.fetchall()
+                cur.execute(
+                    "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+                    "FROM pg_catalog.pg_class c "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname = ANY(%s)",
+                    (list(expected),),
+                )
+                rls_rows = cur.fetchall()
+            rls = {row[0]: (row[1], row[2]) for row in rls_rows}
+            self.assertEqual(set(rls), set(expected))
+            for table, (enabled, forced) in rls.items():
+                self.assertTrue(enabled, f"{table} must ENABLE ROW LEVEL SECURITY")
+                self.assertTrue(forced, f"{table} must FORCE ROW LEVEL SECURITY")
             policies = {row[0]: row[1:] for row in rows}
             self.assertEqual(set(policies), set(expected))
             for table, policy_name in expected.items():
