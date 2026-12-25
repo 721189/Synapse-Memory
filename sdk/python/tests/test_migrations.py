@@ -30,10 +30,10 @@ class _RecordingMigrationCursor:
 
 
 class TestMigrations(unittest.TestCase):
-    def test_v17_subject_attribution_guard_is_registered_forward_only(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 17)
-        self.assertEqual(MIGRATIONS[-1].version, 17)
-        self.assertEqual(MIGRATIONS[-1].name, "subject_attribution_delete_guard")
+    def test_v18_database_subject_attribution_policy_is_registered_forward_only(self):
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
+        self.assertEqual(MIGRATIONS[-1].version, 18)
+        self.assertEqual(MIGRATIONS[-1].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-1].sqlite)
         self.assertIsNotNone(MIGRATIONS[-1].postgres)
 
@@ -255,7 +255,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 17)
+            self.assertEqual(version, 18)
         finally:
             conn.close()
 
@@ -504,18 +504,18 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (18, "future_schema", 1.0),
+                (19, "future_schema", 1.0),
             )
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v18"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v19"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 17)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 18)
 
 
 

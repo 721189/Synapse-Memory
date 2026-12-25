@@ -74,3 +74,15 @@ The capability is short-lived and transaction-bound, not a persistent erasure re
 ## Release gate
 
 This design document does not close the finding. Closure requires implementation, source review, live PostgreSQL tests using the provisioned runtime role, migration/provisioning verification, failure-injection coverage for transaction atomicity, and an independent security review. Do not merge or release on the basis of unit tests or a successful migration alone.
+
+## v18 strict-attribution database boundary
+
+Migration v18 closes the remaining raw-SQL INSERT bypass when strict subject attribution is enabled. It persists the effective mode in `synapse_private.subject_attribution_policy`, owned by the configured migration role and unreadable by the runtime role. A separate `BEFORE INSERT` trigger is enabled ALWAYS, runs as the migration role with a fixed `pg_catalog` search path, and rejects rows missing either `subject_ref` or `tombstone_ref` when strict mode is active. A narrowly scoped SECURITY DEFINER read-only function lets runtime startup and the role-provisioning verifier compare the persisted policy with `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` without exposing the private table.
+
+The migration takes an ACCESS EXCLUSIVE lock on `public.memories` while checking legacy rows and installing the policy/trigger, preventing a raw insert from racing the transition. If strict mode is requested and any existing row has a NULL or malformed subject/tombstone reference, the migration aborts. Operators must explicitly reconcile or erase those records before retrying; the migration never fabricates attribution or silently marks historical rows as covered. With strict mode disabled, compatibility behavior remains available and unattributed records remain outside the subject-erasure guarantee.
+
+The v18 integration regression uses the real runtime role to attempt a raw SQL INSERT with both attribution columns NULL. Run it against a dedicated strict-mode PostgreSQL test database with `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`. Do not use a database containing production or irreplaceable data for this test.
+
+The v18 policy is fixed when migration v18 is applied. Keep `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identical in migration, runtime, and provisioning environments; changing only the environment variable causes runtime startup and provisioning verification to fail closed. Changing the persisted policy later requires a separately reviewed, maintenance-safe administrative migration; do not edit the private policy table manually.
+
+The migration and runtime startup also compare the stored trigger function source with the canonical enforcement body; role provisioning independently checks the required policy lookup, strict-mode predicate, attribution-field checks, and fail-closed exception path. Metadata-only checks are insufficient because a trigger function can retain its owner, ACL, and fixed `search_path` while its body is weakened.

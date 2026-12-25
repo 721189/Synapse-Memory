@@ -2051,6 +2051,45 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             self.store._return_connection(conn)
             self.store.delete_memory(source_id, tenant_id=self.tenant_id)
 
+    @unittest.skipUnless(
+        os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        "strict database attribution mode is not enabled for this integration database",
+    )
+    def test_runtime_role_raw_sql_cannot_insert_unattributed_memory_in_strict_mode(self):
+        source_id = "pg_strict_attribution_source_" + uuid.uuid4().hex
+        rejected_id = "pg_strict_attribution_rejected_" + uuid.uuid4().hex
+        subject_id = "strict_attribution_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(self.tenant_id, subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(self.tenant_id, subject_id)
+        self.service.verify_tombstone_key_continuity(self.tenant_id)
+        self.store.insert_memory(
+            self._memory(source_id, self.tenant_id, subject_ref, tombstone_ref)
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                with self.assertRaises(Exception) as raised:
+                    cur.execute(
+                        "INSERT INTO public.memories "
+                        "(id, tenant_id, subject_ref, tombstone_ref, content, content_plain, "
+                        "category, confidence, created_at, last_accessed_at, access_count, "
+                        "token_cost, embedding, feedback_multiplier) "
+                        "SELECT %s, tenant_id, NULL, NULL, content, content_plain, category, "
+                        "confidence, created_at, last_accessed_at, access_count, "
+                        "token_cost, embedding, feedback_multiplier "
+                        "FROM public.memories WHERE id = %s",
+                        (rejected_id, source_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+            self.service.erase_subject(self.tenant_id, subject_id)
+
     def test_runtime_role_can_still_delete_unattributed_memory(self):
         memory_id = "pg_unattributed_delete_" + uuid.uuid4().hex
         self.store.insert_memory(

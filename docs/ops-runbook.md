@@ -137,15 +137,6 @@ memory rows. They return HTTP 409 if subject-attributed rows are present; use
 the verified `POST /api/memories/erase-subject` workflow for those subjects.
 No background hard-delete job ships — retention windows are operator policy.
 
-PostgreSQL migration v17 adds a database-level subject-attribution guard. Do not
-disable it, change its owner, alter its fixed `search_path`, or use an owner /
-superuser connection to bypass the supported erasure workflow. The runtime
-role's direct DELETE against an attributed row must fail; operators should
-verify this with `python scripts/provision_db_roles.py --verify-only` and the
-PostgreSQL runtime-role integration suite after every migration or restore.
-If the guard is absent or weakened, keep runtime traffic fenced and repair the
-schema through a reviewed forward migration before reopening traffic.
-
 ### 4d. Rate limiting
 
 `RATE_LIMIT_PER_MIN` (default 120, window `RATE_LIMIT_WINDOW_SECONDS` default
@@ -192,3 +183,7 @@ log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
 5. **Verify.** Engine `GET /readiness` → `READY`; gateway `GET /api/ready` →
    200; `GET /metrics` shows `synapse_up 1` and the expected
    `synapse_rate_limit_backend{backend="redis"}` (or `"in-process"`).
+
+### 4f. Strict subject-attribution rollout (PostgreSQL v18)
+
+Set `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identically in the migration and runtime environments. Before enabling it, inspect legacy rows for missing or malformed `subject_ref` / `tombstone_ref` values; migration v18 takes an ACCESS EXCLUSIVE lock and aborts if any are found. Do not invent references for historical records. Reconcile or erase them through an approved workflow, then rerun the migration. This preflight proves only that references are present and well-formed; it does not prove historical subject-to-key provenance. Retain every subject-reference key version still represented in stored rows, because erasure fails closed when a required version is unavailable. Afterward run `python scripts/provision_db_roles.py --verify-only` and start the engine with schema DDL disabled so runtime startup verifies the persisted policy, private-table boundary, trigger metadata, and exact trigger source. A mismatch is a startup blocker. Do not change the environment variable alone to enable or disable strict mode; policy changes require a reviewed migration and a new validation run.

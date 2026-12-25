@@ -255,6 +255,68 @@ jobs:
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: pytest sdk/python/tests/test_pgvector_integration.py -v
 
+      - name: Create isolated strict-attribution PostgreSQL database
+        env:
+          PGPASSWORD: synapse_test
+        run: |
+          createdb -h localhost -U synapse_test synapse_test_strict
+          psql -h localhost -U synapse_test -d synapse_test_strict -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS vector;" \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+
+      - name: Provision strict-attribution runtime and migration roles
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+
+      - name: Apply schema v18 in strict-attribution mode
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+          SYNAPSE_APPLY_DB_SCHEMA: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=384, fail_closed=True); print('strict schema provisioned; connected =', s.is_connected)"
+
+      - name: Re-verify strict-attribution runtime grants
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app --admin-role synapse_admin --verify-only
+
+      - name: Prove runtime raw SQL cannot bypass strict attribution
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          pytest sdk/python/tests/test_pgvector_integration.py \
+            -k runtime_role_raw_sql_cannot_insert_unattributed_memory_in_strict_mode -v
+
       - name: Verify audit access durability on PostgreSQL runtime role
         env:
           PYTHONPATH: sdk/python

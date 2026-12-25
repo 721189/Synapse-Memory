@@ -24,8 +24,10 @@ erasure evidence. Back up these independently from the database dump:
    `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve the corresponding public keys
    and key IDs separately so historical receipts remain verifiable after
    signing-key rotation.
+- **Strict-attribution policy:** `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` must match the mode persisted in `synapse_private.subject_attribution_policy`. The policy table is included in the database backup; restore the exact environment setting before runtime startup. The schema ledger must report v18. When strict mode is enabled, migration v18 refuses to proceed until all pre-existing memory rows have well-formed subject and tombstone references; reconcile legacy rows explicitly before migration rather than fabricating attribution.
+
 7. **Schema ledger** — `schema_migrations` rides inside the dump; verify
-   `SELECT version FROM schema_migrations;` after restore (expect v17).
+   `SELECT version FROM schema_migrations;` after restore (expect v18).
 
 Never commit these secrets or store them beside the database dump. A data-only
 restore is incomplete if the application cannot decrypt memories, validate
@@ -84,3 +86,5 @@ when the client tools or `DATABASE_URL` are absent.
    (same pattern as `reembed_all_memories`, batched + committed per batch).
 3. Promote the new key, keep the old for one backup cycle, then destroy.
 4. `content_plain` is re-derived from decrypted plaintext during the sweep.
+
+Changing strict-attribution mode after migration v18 is not an environment-only toggle. Runtime startup and provisioning intentionally fail closed on a mismatch; use a separately reviewed administrative migration to change the persisted policy.

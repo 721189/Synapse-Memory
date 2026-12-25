@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
+from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
     KeyManagementProvider,
@@ -467,7 +468,7 @@ class PGVectorMemoryStore:
                     "pg_catalog.acldefault('f', p.proowner))) acl "
                     "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
                     "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
-                    "pg_catalog.pg_get_function_identity_arguments(p.oid) "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc "
                     "FROM pg_catalog.pg_trigger t "
                     "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -494,6 +495,108 @@ class PGVectorMemoryStore:
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
                         "fixed-search-path, ALWAYS-enabled subject-attribution guard."
+                    )
+
+                # Strict attribution is a database policy, not merely an SDK
+                # environment check. Compare persisted policy with this process'
+                # configuration and verify the read-only SECURITY DEFINER probe.
+                strict_attribution_value = (
+                    os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false")
+                    .strip().lower()
+                )
+                if strict_attribution_value not in {
+                    "", "0", "1", "false", "true", "no", "yes", "off", "on"
+                }:
+                    raise RuntimeError(
+                        "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION must be a boolean value."
+                    )
+                strict_attribution = strict_attribution_value in {
+                    "1", "true", "yes", "on"
+                }
+                cur.execute("SELECT public.synapse_subject_attribution_required()")
+                strict_policy_row = cur.fetchone()
+                if (
+                    not strict_policy_row
+                    or not isinstance(strict_policy_row[0], bool)
+                    or strict_policy_row[0] != strict_attribution
+                ):
+                    raise RuntimeError(
+                        "Security violation: database subject-attribution policy does not "
+                        "match SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION."
+                    )
+                cur.execute(
+                    "SELECT pg_catalog.pg_get_userbyid(c.relowner), "
+                    "pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE'), "
+                    "pg_catalog.has_table_privilege(%s, c.oid, 'SELECT'), "
+                    "p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                    "FROM pg_catalog.pg_class c "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "CROSS JOIN pg_catalog.pg_proc p "
+                    "JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace "
+                    "WHERE n.nspname = 'synapse_private' "
+                    "AND c.relname = 'subject_attribution_policy' "
+                    "AND pn.nspname = 'public' "
+                    "AND p.proname = 'synapse_subject_attribution_required' "
+                    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''",
+                    (self.runtime_role, self.runtime_role, self.runtime_role),
+                )
+                policy_security = cur.fetchone()
+                policy_config = policy_security[5] if policy_security else None
+                if (
+                    not policy_security
+                    or policy_security[0] != self.admin_role
+                    or bool(policy_security[1])
+                    or bool(policy_security[2])
+                    or not bool(policy_security[3])
+                    or policy_security[4] != self.admin_role
+                    or "search_path=pg_catalog" not in str(policy_config)
+                    or not bool(policy_security[6])
+                    or bool(policy_security[7])
+                ):
+                    raise RuntimeError(
+                        "Security violation: subject-attribution policy must be private, "
+                        "migration-owned, fixed-search-path, and exposed only through its "
+                        "read-only verifier."
+                    )
+
+                cur.execute(
+                    "SELECT t.tgenabled, t.tgtype, p.prosecdef, "
+                    "pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc "
+                    "FROM pg_catalog.pg_trigger t "
+                    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+                    "AND t.tgname = 'trg_synapse_require_subject_attribution' "
+                    "AND NOT t.tgisinternal"
+                )
+                strict_guard = cur.fetchone()
+                strict_guard_config = strict_guard[4] if strict_guard else None
+                if (
+                    not strict_guard or strict_guard[0] != "A"
+                    or int(strict_guard[1]) != 7
+                    or not bool(strict_guard[2])
+                    or strict_guard[3] != self.admin_role
+                    or "search_path=pg_catalog" not in str(strict_guard_config)
+                    or bool(strict_guard[5])
+                    or strict_guard[6] != "synapse_require_subject_attribution"
+                    or not bool(strict_guard[7])
+                    or strict_guard[8] != ""
+                    or " ".join(str(strict_guard[9]).split())
+                    != " ".join(STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE.split())
+                ):
+                    raise RuntimeError(
+                        "Security violation: migration-owned strict subject-attribution "
+                        "INSERT trigger is missing or weakened."
                     )
 
                 # Agent traces and erasure receipt tables are required schema surfaces.
@@ -565,7 +668,7 @@ class PGVectorMemoryStore:
                 ):
                     for privilege in required_privileges:
                         cur.execute(
-                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            "SELECT pg_catalog.has_table_privilege(current_user, %s, %s)",
                             (f"public.{receipt_table}", privilege),
                         )
                         privilege_row = cur.fetchone()
@@ -576,7 +679,7 @@ class PGVectorMemoryStore:
                             )
                     for privilege in forbidden_privileges:
                         cur.execute(
-                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            "SELECT pg_catalog.has_table_privilege(current_user, %s, %s)",
                             (f"public.{receipt_table}", privilege),
                         )
                         privilege_row = cur.fetchone()
@@ -592,9 +695,9 @@ class PGVectorMemoryStore:
                 self._tenant_context_hmac_key()
                 cur.execute(
                     "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
-                    "has_schema_privilege(current_user, private_ns.oid, 'USAGE'), "
-                    "has_table_privilege(current_user, key_table.oid, 'SELECT'), "
-                    "has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
+                    "pg_catalog.has_schema_privilege(current_user, private_ns.oid, 'USAGE'), "
+                    "pg_catalog.has_table_privilege(current_user, key_table.oid, 'SELECT'), "
+                    "pg_catalog.has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                     "CROSS JOIN pg_namespace private_ns "
                     "JOIN pg_class key_table ON key_table.relnamespace = private_ns.oid "
@@ -1347,10 +1450,15 @@ class PGVectorMemoryStore:
 
         subject_ref = memory.get("subject_ref")
         tombstone_ref = memory.get("tombstone_ref")
-        require_attribution = (
-            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
-            in {"1", "true", "yes", "on"}
+        require_attribution_value = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false")
+            .strip().lower()
         )
+        if require_attribution_value not in {
+            "", "0", "1", "false", "true", "no", "yes", "off", "on"
+        }:
+            raise ValueError("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION must be a boolean value")
+        require_attribution = require_attribution_value in {"1", "true", "yes", "on"}
         if require_attribution and (subject_ref is None or tombstone_ref is None):
             raise ValueError(
                 "subject_ref and tombstone_ref are required because subject attribution is enforced"

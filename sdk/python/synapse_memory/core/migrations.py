@@ -37,12 +37,16 @@ from .migrations_v17 import (
     m17_subject_attribution_delete_guard_postgres,
     m17_subject_attribution_delete_guard_sqlite,
 )
+from .migrations_v18 import (
+    m18_subject_attribution_policy_postgres,
+    m18_subject_attribution_policy_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 17
+CURRENT_SCHEMA_VERSION = 18
 
 
 @dataclass
@@ -1065,6 +1069,7 @@ MIGRATIONS: List[Migration] = [
     Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
     Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
     Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
+    Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
 ]
 
 
@@ -1164,6 +1169,12 @@ def run_migrations(
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version == 17:
                     fn(cur, expected_admin_role=admin_role)
+                elif is_postgres and migration.version == 18:
+                    fn(
+                        cur,
+                        expected_admin_role=admin_role,
+                        runtime_role=runtime_role,
+                    )
                 else:
                     fn(cur)
                 cur.execute(
