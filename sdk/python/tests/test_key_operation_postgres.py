@@ -402,6 +402,68 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         )[0][0]
         self.assertEqual(audit_count, 1)
 
+    def test_new_rotation_expires_stale_pending_replacement_first(self):
+        created = self._create("postgres-create-before-stale-rotate-0001")
+        result = created["result"]
+        old = {
+            "key_id": result["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": result["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "role": result["role"],
+            "is_active": True,
+            "expires_at": result["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-rotate-stale-pending-0001",
+            route="/api/auth/keys/rotate",
+        )
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    "WHERE operation_id = %s",
+                    (first["operation_id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        second = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-rotate-after-expiry-0001",
+            route="/api/auth/keys/rotate",
+        )
+        self.assertNotEqual(first["operation_id"], second["operation_id"])
+        expired = self._admin_rows(
+            "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+            (first["operation_id"],),
+        )[0][0]
+        self.assertEqual(expired, "EXPIRED")
+        old_replacement = self._admin_rows(
+            "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+            (first["replacement_key_id"],),
+        )[0][0]
+        self.assertEqual(old_replacement, 0)
+        old_state = self._admin_rows(
+            "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+            (old["key_id"],),
+        )[0][0]
+        self.assertEqual(old_state, 1)
+        pending = self._admin_rows(
+            "SELECT count(*) FROM public.auth_key_operations "
+            "WHERE target_key_id = %s AND outcome = 'PENDING_CONFIRMATION'",
+            (old["key_id"],),
+        )[0][0]
+        self.assertEqual(pending, 1)
+
     def test_only_one_pending_rotation_can_be_created_for_a_target(self):
         created = self._create("postgres-create-before-competing-rotate-0001")
         result = created["result"]
