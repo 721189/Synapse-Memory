@@ -1008,11 +1008,12 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 policy_read = _fetchone(
                     cur,
                     "SELECT pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE') "
+                    "OR pg_catalog.has_schema_privilege(%s, 'synapse_private', 'CREATE') "
                     "OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['SELECT','INSERT',"
                     "'UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
                     "WHERE pg_catalog.has_table_privilege(%s, "
                     "'synapse_private.subject_attribution_policy', requested.privilege))",
-                    (runtime_role, runtime_role),
+                    (runtime_role, runtime_role, runtime_role),
                 ) if policy_table else None
                 if policy_read and bool(policy_read[0]):
                     failures.append(
