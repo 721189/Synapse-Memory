@@ -1640,6 +1640,142 @@ class SecurityManager:
             self._ip_audited_failures[client_ip] += 1
             return True
 
+    def rotate_api_key(
+        self,
+        old_key: Dict[str, Any],
+        *,
+        new_expires_at: Optional[float],
+    ) -> Tuple[str, APIKeyRecord]:
+        """Atomically replace an active key and revoke its predecessor.
+
+        PostgreSQL uses the v20 SECURITY DEFINER transaction boundary. SQLite
+        performs the equivalent read/insert/revoke sequence under BEGIN IMMEDIATE.
+        The replacement inherits metadata from the persisted old row, not from
+        caller-supplied values.
+        """
+        old_key_id = str(old_key.get("key_id") or "")
+        organization_id = str(old_key.get("organization_id") or "")
+        if not old_key_id or not organization_id:
+            raise ValueError("rotation target is missing its key or organization binding")
+        if new_expires_at is not None:
+            if isinstance(new_expires_at, bool) or not isinstance(new_expires_at, (int, float)):
+                raise ValueError("new_expires_at must be a finite timestamp or None")
+            new_expires_at = float(new_expires_at)
+            if not math.isfinite(new_expires_at):
+                raise ValueError("new_expires_at must be a finite timestamp or None")
+
+        key_id = f"key_{secrets.token_hex(6)}"
+        token = f"syn_live_{key_id}_{secrets.token_urlsafe(32)}"
+        key_hash = self.hash_secret(token)
+        now = time.time()
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if self._is_postgres:
+                self._set_auth_context(cur, organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_rotate_key(%s, %s, %s, %s, %s)",
+                    (old_key_id, key_id, key_hash, new_expires_at, now),
+                )
+                row = cur.fetchone()
+                rotated = bool(row[0]) if row else False
+                if not rotated:
+                    conn.rollback()
+                    raise PermissionError(
+                        "database rejected key rotation because the target is inactive, "
+                        "outside the signed organization scope, or has an invalid expiry"
+                    )
+                # PostgreSQL function locks the old row and commits both changes
+                # together with this transaction.
+            else:
+                cur.execute("BEGIN IMMEDIATE")
+                cur.execute(
+                    "SELECT name, organization_id, project_id, tenant_id, scopes, "
+                    "\"role\", is_active, expires_at, created_at, owner_id "
+                    "FROM api_keys WHERE key_id = ? AND organization_id = ?",
+                    (old_key_id, organization_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise PermissionError("rotation target was not found in the requested organization")
+                data = dict(row) if hasattr(row, "keys") else dict(zip(
+                    ("name", "organization_id", "project_id", "tenant_id", "scopes",
+                     "role", "is_active", "expires_at", "created_at", "owner_id"),
+                    row,
+                ))
+                if not bool(data["is_active"]):
+                    raise PermissionError("rotation target is no longer active")
+                previous_expiry = data["expires_at"]
+                if previous_expiry is None:
+                    if new_expires_at is not None:
+                        raise PermissionError("rotation cannot extend an unbounded key with a new expiry")
+                elif (
+                    new_expires_at is None
+                    or new_expires_at > float(previous_expiry)
+                    or float(previous_expiry) <= now
+                ):
+                    raise PermissionError("rotation cannot extend or revive an expired key")
+                scopes_value = data["scopes"]
+                scopes_json = scopes_value if isinstance(scopes_value, str) else json.dumps(scopes_value)
+                cur.execute(
+                    "INSERT INTO api_keys (key_id, key_hash, name, organization_id, "
+                    "project_id, tenant_id, scopes, role, is_active, expires_at, "
+                    "created_at, last_used_at, owner_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?)",
+                    (key_id, key_hash, data["name"], data["organization_id"],
+                     data["project_id"], data["tenant_id"], scopes_json, data["role"],
+                     new_expires_at, now, data["owner_id"]),
+                )
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 "
+                    "WHERE key_id = ? AND organization_id = ? AND is_active = 1",
+                    (old_key_id, organization_id),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("rotation target changed while the transaction was locked")
+                old_key = {
+                    **old_key,
+                    "name": data["name"],
+                    "organization_id": data["organization_id"],
+                    "project_id": data["project_id"],
+                    "tenant_id": data["tenant_id"],
+                    "scopes": json.loads(scopes_json) if isinstance(scopes_json, str) else scopes_json,
+                    "role": data["role"],
+                    "owner_id": data["owner_id"],
+                }
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
+
+        scopes = old_key.get("scopes") or []
+        if isinstance(scopes, str):
+            scopes = json.loads(scopes)
+        record = APIKeyRecord(
+            key_id=key_id,
+            key_hash=key_hash,
+            name=str(old_key.get("name") or "rotated"),
+            organization_id=organization_id,
+            project_id=str(old_key.get("project_id") or "proj_default"),
+            tenant_id=str(old_key.get("tenant_id") or "default"),
+            scopes=list(scopes),
+            role=str(old_key.get("role") or "developer"),
+            is_active=True,
+            expires_at=new_expires_at,
+            created_at=now,
+            last_used_at=None,
+            owner_id=old_key.get("owner_id"),
+        )
+        self._evict_cached_key(old_key_id)
+        with self._auth_lock:
+            self._auth_cache_epoch += 1
+        return token, record
+
     def revoke_api_key(
         self, key_id: str, organization_id: Optional[str] = None
     ) -> bool:
