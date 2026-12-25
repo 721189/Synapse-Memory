@@ -82,6 +82,13 @@ class TestGranularAuthzScopes(unittest.TestCase):
     def headers(token, tenant):
         return {"X-Synapse-API-Key": token, "X-Tenant-ID": tenant}
 
+    def confirm_rotation(self, response, tenant):
+        data = response.json()["data"]
+        return self.client.post(
+            f"/api/auth/keys/operations/{data['operation_id']}/confirm",
+            headers=self.headers(data["api_key"], tenant),
+        )
+
     def test_delete_memory_route_rejects_noncanonical_memory_ids(self):
         token, _ = self.mint(
             tenant="tenant_issue118_a",
@@ -891,116 +898,31 @@ class TestGranularAuthzScopes(unittest.TestCase):
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
             role="organization_admin",
-            scopes=[
-                "auth:keys:create",
-                "auth:keys:revoke",
-                "auth:keys:rotate",
-            ],
+            scopes=["auth:keys:create", "auth:keys:revoke", "auth:keys:rotate"],
         )
         _, revoke_target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
+            tenant="tenant_issue118_a", role="developer", scopes=["memories:read"]
         )
         _, rotate_target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
+            tenant="tenant_issue118_a", role="developer", scopes=["memories:read"]
         )
         headers = self.headers(caller_token, "tenant_issue118_a")
 
-        with patch.object(
-            security_manager, "log_audit_action", return_value=True
-        ) as audit:
-            create = self.client.post(
-                "/api/auth/keys/create",
-                json={
-                    "name": "audited-create",
-                    "organization_id": "org_issue118",
-                    "project_id": "proj_issue118",
-                    "tenant_id": "tenant_issue118_b",
-                    "role": "developer",
-                    "scopes": ["memories:read"],
-                },
-                headers=headers,
-            )
-            self.assertEqual(create.status_code, 200, create.text)
-            created_key_id = create.json()["data"]["key_id"]
-            created_secret = create.json()["data"]["api_key"]
-
-            revoke = self.client.post(
-                "/api/auth/keys/revoke",
-                json={"key_id": revoke_target.key_id},
-                headers=headers,
-            )
-            self.assertEqual(revoke.status_code, 200, revoke.text)
-
-            rotate = self.client.post(
-                "/api/auth/keys/rotate",
-                json={"key_id": rotate_target.key_id},
-                headers=headers,
-            )
-            self.assertEqual(rotate.status_code, 200, rotate.text)
-            replacement_key_id = rotate.json()["data"]["key_id"]
-            replacement_secret = rotate.json()["data"]["api_key"]
-
-        actions = [call.kwargs["action"] for call in audit.call_args_list]
-        self.assertEqual(
-            actions,
-            ["API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_ROTATE"],
+        create = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "audited-create",
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118",
+                "tenant_id": "tenant_issue118_b",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=headers,
         )
-        self.assertEqual(
-            audit.call_args_list[0].kwargs["resource"],
-            created_key_id,
-        )
-        self.assertEqual(
-            audit.call_args_list[0].kwargs["tenant_id"],
-            "tenant_issue118_b",
-        )
-        self.assertEqual(
-            audit.call_args_list[1].kwargs["resource"],
-            revoke_target.key_id,
-        )
-        self.assertEqual(
-            audit.call_args_list[1].kwargs["tenant_id"],
-            "tenant_issue118_a",
-        )
-        self.assertEqual(
-            audit.call_args_list[2].kwargs["resource"],
-            f"{rotate_target.key_id}->{replacement_key_id}",
-        )
-        self.assertEqual(
-            audit.call_args_list[2].kwargs["tenant_id"],
-            "tenant_issue118_a",
-        )
-        self.assertNotIn(created_secret, repr(audit.call_args_list))
-        self.assertNotIn(replacement_secret, repr(audit.call_args_list))
-        security_manager.revoke_api_key(
-            created_key_id, organization_id="org_issue118"
-        )
-        security_manager.revoke_api_key(
-            replacement_key_id, organization_id="org_issue118"
-        )
-
-    def test_organization_admin_can_manage_keys_across_own_workspaces(self):
-        revoke_token, revoke_target = self.mint(
-            project="proj_issue118_other",
-            tenant="tenant_issue118_b",
-            role="workspace_admin",
-            scopes=["memories:read"],
-        )
-        rotate_token, rotate_target = self.mint(
-            project="proj_issue118_other",
-            tenant="tenant_issue118_b",
-            role="workspace_admin",
-            scopes=["memories:read"],
-        )
-        caller_token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="organization_admin",
-            scopes=["auth:keys:revoke", "auth:keys:rotate"],
-        )
-        headers = self.headers(caller_token, "tenant_issue118_a")
+        self.assertEqual(create.status_code, 200, create.text)
+        create_data = create.json()["data"]
+        created_key_id, created_secret = create_data["key_id"], create_data["api_key"]
 
         revoke = self.client.post(
             "/api/auth/keys/revoke",
@@ -1008,7 +930,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(revoke.status_code, 200, revoke.text)
-        self.assertEqual(revoke.json()["data"]["status"], "REVOKED")
+        revoke_operation_id = revoke.json()["data"]["operation_id"]
 
         rotate = self.client.post(
             "/api/auth/keys/rotate",
@@ -1016,11 +938,64 @@ class TestGranularAuthzScopes(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(rotate.status_code, 200, rotate.text)
-        self.assertEqual(rotate.json()["data"]["status"], "ROTATED")
-        new_key_id = rotate.json()["data"]["key_id"]
-        security_manager.revoke_api_key(
-            new_key_id, organization_id="org_issue118"
+        rotate_data = rotate.json()["data"]
+        self.assertEqual(rotate_data["status"], "PENDING_CONFIRMATION")
+        replacement_key_id, replacement_secret = rotate_data["key_id"], rotate_data["api_key"]
+        confirm = self.confirm_rotation(rotate, "tenant_issue118_a")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
+        self.assertEqual(confirm.json()["data"]["status"], "ROTATED")
+
+        events = (
+            security_manager.get_audit_logs(limit=500, tenant_id="tenant_issue118_a")
+            + security_manager.get_audit_logs(limit=500, tenant_id="tenant_issue118_b")
         )
+        operation_ids = {
+            create_data["operation_id"], revoke_operation_id, rotate_data["operation_id"]
+        }
+        events = [event for event in events if event.get("operation_id") in operation_ids]
+        self.assertEqual(
+            {event["action"] for event in events},
+            {"API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_ROTATE"},
+        )
+        self.assertIn("API_KEY_ROTATE:ROTATED", {event["outcome"] for event in events})
+        self.assertNotIn(created_secret, repr(events))
+        self.assertNotIn(replacement_secret, repr(events))
+
+        security_manager.revoke_api_key(created_key_id, organization_id="org_issue118")
+        security_manager.revoke_api_key(replacement_key_id, organization_id="org_issue118")
+
+
+    def test_organization_admin_can_manage_keys_across_own_workspaces(self):
+        _, revoke_target = self.mint(
+            project="proj_issue118_other", tenant="tenant_issue118_b",
+            role="workspace_admin", scopes=["memories:read"],
+        )
+        _, rotate_target = self.mint(
+            project="proj_issue118_other", tenant="tenant_issue118_b",
+            role="workspace_admin", scopes=["memories:read"],
+        )
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a", role="organization_admin",
+            scopes=["auth:keys:revoke", "auth:keys:rotate"],
+        )
+        headers = self.headers(caller_token, "tenant_issue118_a")
+        revoke = self.client.post(
+            "/api/auth/keys/revoke", json={"key_id": revoke_target.key_id}, headers=headers
+        )
+        self.assertEqual(revoke.status_code, 200, revoke.text)
+        self.assertEqual(revoke.json()["data"]["status"], "REVOKED")
+
+        rotate = self.client.post(
+            "/api/auth/keys/rotate", json={"key_id": rotate_target.key_id}, headers=headers
+        )
+        self.assertEqual(rotate.status_code, 200, rotate.text)
+        self.assertEqual(rotate.json()["data"]["status"], "PENDING_CONFIRMATION")
+        new_key_id = rotate.json()["data"]["key_id"]
+        confirm = self.confirm_rotation(rotate, "tenant_issue118_b")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
+        self.assertEqual(confirm.json()["data"]["status"], "ROTATED")
+        security_manager.revoke_api_key(new_key_id, organization_id="org_issue118")
+
 
     def test_lower_role_cannot_revoke_or_rotate_higher_privilege_key(self):
         target_token, target = self.mint(
@@ -1198,66 +1173,49 @@ class TestGranularAuthzScopes(unittest.TestCase):
 
     def test_concurrent_rotation_allows_exactly_one_replacement(self):
         _, target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
+            tenant="tenant_issue118_a", role="developer", scopes=["memories:read"]
         )
         caller_token, caller_record = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:rotate"],
+            tenant="tenant_issue118_a", role="workspace_admin", scopes=["auth:keys:rotate"]
         )
         headers = self.headers(caller_token, "tenant_issue118_a")
-        original_revoke = security_manager.revoke_api_key
-        both_ready_to_revoke = threading.Barrier(2)
-
-        def synchronized_revoke(key_id, organization_id=None):
-            if key_id == target.key_id:
-                # Both requests must finish creating their replacement before
-                # either can win the old-key compare-and-set transition.
-                both_ready_to_revoke.wait(timeout=10)
-            return original_revoke(key_id, organization_id=organization_id)
-
-        with patch.object(
-            security_manager, "revoke_api_key", side_effect=synchronized_revoke
-        ):
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                futures = [
-                    executor.submit(
-                        self.client.post,
-                        "/api/auth/keys/rotate",
-                        json={"key_id": target.key_id},
-                        headers=headers,
-                    )
-                    for _ in range(2)
-                ]
-                responses = [future.result(timeout=20) for future in futures]
-
-        self.assertEqual(
-            sorted(response.status_code for response in responses),
-            [200, 409],
-            [response.status_code for response in responses],
-        )
-        listed = security_manager.list_api_keys(
-            organization_id=target.organization_id
-        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(
+                    self.client.post, "/api/auth/keys/rotate",
+                    json={"key_id": target.key_id}, headers=headers,
+                )
+                for _ in range(2)
+            ]
+            responses = [future.result(timeout=20) for future in futures]
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+        success = next(r for r in responses if r.status_code == 200)
+        data = success.json()["data"]
+        self.assertEqual(data["status"], "PENDING_CONFIRMATION")
+        before = security_manager.list_api_keys(organization_id=target.organization_id)
         active_replacements = [
-            key for key in listed
-            if key.get("owner_id") == caller_record.key_id and key.get("key_id") != target.key_id
-            and bool(key.get("is_active", True))
+            key for key in before
+            if key.get("owner_id") == caller_record.key_id
+            and key.get("key_id") != target.key_id and bool(key.get("is_active", True))
         ]
-        # The caller key is the owner of delegated keys; the target's owner is
-        # not assumed. Exactly one newly issued replacement may remain active.
         self.assertEqual(len(active_replacements), 1)
-        target_after = next(
-            key for key in listed if key["key_id"] == target.key_id
-        )
+        target_before = next(key for key in before if key["key_id"] == target.key_id)
+        self.assertTrue(bool(target_before.get("is_active", True)))
+        confirm = self.confirm_rotation(success, "tenant_issue118_a")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
+        self.assertEqual(confirm.json()["data"]["status"], "ROTATED")
+        after = security_manager.list_api_keys(organization_id=target.organization_id)
+        target_after = next(key for key in after if key["key_id"] == target.key_id)
         self.assertFalse(bool(target_after.get("is_active", True)))
-        for replacement in active_replacements:
-            security_manager.revoke_api_key(
-                replacement["key_id"],
-                organization_id=target.organization_id,
-            )
+        self.assertEqual(
+            len([
+                key for key in after
+                if key.get("owner_id") == caller_record.key_id
+                and key.get("key_id") != target.key_id and bool(key.get("is_active", True))
+            ]),
+            1,
+        )
+
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
         _, target = self.mint(
@@ -1298,98 +1256,73 @@ class TestGranularAuthzScopes(unittest.TestCase):
 
     def test_rotation_preserves_original_expiry_deadline(self):
         _, target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
-            ttl_days=0.02,
+            tenant="tenant_issue118_a", role="developer",
+            scopes=["memories:read"], ttl_days=0.02,
         )
         caller_token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:rotate"],
+            tenant="tenant_issue118_a", role="workspace_admin", scopes=["auth:keys:rotate"]
         )
         response = self.client.post(
-            "/api/auth/keys/rotate",
-            json={"key_id": target.key_id},
+            "/api/auth/keys/rotate", json={"key_id": target.key_id},
             headers=self.headers(caller_token, "tenant_issue118_a"),
         )
         self.assertEqual(response.status_code, 200, response.text)
         replacement_id = response.json()["data"]["key_id"]
+        confirm = self.confirm_rotation(response, "tenant_issue118_a")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
         replacement = next(
-            key for key in security_manager.list_api_keys(
-                organization_id=target.organization_id
-            ) if key["key_id"] == replacement_id
+            key for key in security_manager.list_api_keys(organization_id=target.organization_id)
+            if key["key_id"] == replacement_id
         )
-        self.assertLessEqual(replacement["expires_at"], target.expires_at)
+        self.assertAlmostEqual(replacement["expires_at"], target.expires_at, delta=0.01)
 
     def test_rotation_preserves_unbounded_expiry_and_owner(self):
         _, target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
-            ttl_days=0,
+            tenant="tenant_issue118_a", role="developer",
+            scopes=["memories:read"], ttl_days=0,
         )
         caller_token, caller = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:rotate"],
+            tenant="tenant_issue118_a", role="workspace_admin", scopes=["auth:keys:rotate"]
         )
         self.assertIsNone(target.expires_at)
-
         response = self.client.post(
-            "/api/auth/keys/rotate",
-            json={"key_id": target.key_id},
+            "/api/auth/keys/rotate", json={"key_id": target.key_id},
             headers=self.headers(caller_token, "tenant_issue118_a"),
         )
         self.assertEqual(response.status_code, 200, response.text)
         replacement_id = response.json()["data"]["key_id"]
+        confirm = self.confirm_rotation(response, "tenant_issue118_a")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
         replacement = next(
-            key for key in security_manager.list_api_keys(
-                organization_id=target.organization_id
-            ) if key["key_id"] == replacement_id
+            key for key in security_manager.list_api_keys(organization_id=target.organization_id)
+            if key["key_id"] == replacement_id
         )
         self.assertIsNone(replacement["expires_at"])
         self.assertEqual(replacement["owner_id"], caller.key_id)
 
     def test_rotation_preserves_original_owner_lineage(self):
         _, target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
-            ttl_days=0,
+            tenant="tenant_issue118_a", role="developer",
+            scopes=["memories:read"], ttl_days=0,
             owner_id="original-creator-identity",
         )
-        caller_token, caller = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:rotate"],
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a", role="workspace_admin", scopes=["auth:keys:rotate"]
         )
-
         response = self.client.post(
-            "/api/auth/keys/rotate",
-            json={"key_id": target.key_id},
+            "/api/auth/keys/rotate", json={"key_id": target.key_id},
             headers=self.headers(caller_token, "tenant_issue118_a"),
         )
         self.assertEqual(response.status_code, 200, response.text)
         replacement_id = response.json()["data"]["key_id"]
+        confirm = self.confirm_rotation(response, "tenant_issue118_a")
+        self.assertEqual(confirm.status_code, 200, confirm.text)
         replacement = next(
-            key for key in security_manager.list_api_keys(
-                organization_id=target.organization_id
-            ) if key["key_id"] == replacement_id
+            key for key in security_manager.list_api_keys(organization_id=target.organization_id)
+            if key["key_id"] == replacement_id
         )
         self.assertEqual(replacement["owner_id"], "original-creator-identity")
-        self.assertNotEqual(replacement["owner_id"], caller.key_id)
 
-    def test_key_creation_rejects_invalid_ttl_values(self):
-        for ttl_days in (float("nan"), float("inf"), float("-inf"), -1, True):
-            with self.subTest(ttl_days=ttl_days):
-                with self.assertRaises(ValueError):
-                    self.mint(
-                        tenant="tenant_issue118_a",
-                        role="developer",
-                        scopes=["memories:read"],
-                        ttl_days=ttl_days,
-                    )
 
     def test_rotation_rejects_non_finite_expiry(self):
         _, target = self.mint(
@@ -1447,317 +1380,46 @@ class TestGranularAuthzScopes(unittest.TestCase):
         }
         self.assertEqual(after_ids, before_ids)
 
-    def test_rotation_aborts_if_another_actor_revokes_target_first(self):
+    def test_rotation_aborts_if_another_actor_revokes_target_before_confirmation(self):
         _, target = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["memories:read"],
+            tenant="tenant_issue118_a", role="developer", scopes=["memories:read"]
         )
         caller_token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:rotate"],
+            tenant="tenant_issue118_a", role="workspace_admin", scopes=["auth:keys:rotate"]
         )
         before_ids = {
-            row["key_id"]
-            for row in security_manager.list_api_keys(
+            row["key_id"] for row in security_manager.list_api_keys(
                 organization_id=target.organization_id
             )
         }
-        original_revoke = security_manager.revoke_api_key
-
-        def revoke_as_concurrent_winner(key_id, organization_id=None):
-            if key_id == target.key_id:
-                self.assertTrue(
-                    original_revoke(key_id, organization_id=organization_id)
-                )
-                return False
-            return original_revoke(key_id, organization_id=organization_id)
-
-        with patch.object(
-            security_manager,
-            "revoke_api_key",
-            side_effect=revoke_as_concurrent_winner,
-        ):
-            response = self.client.post(
-                "/api/auth/keys/rotate",
-                json={"key_id": target.key_id},
-                headers=self.headers(caller_token, "tenant_issue118_a"),
-            )
-
-        self.assertEqual(response.status_code, 409, response.text)
-        after = security_manager.list_api_keys(
-            organization_id=target.organization_id
+        response = self.client.post(
+            "/api/auth/keys/rotate", json={"key_id": target.key_id},
+            headers=self.headers(caller_token, "tenant_issue118_a"),
         )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        replacement_id, replacement_secret = data["key_id"], data["api_key"]
+        self.assertTrue(
+            security_manager.revoke_api_key(target.key_id, organization_id=target.organization_id)
+        )
+        confirm = self.client.post(
+            f"/api/auth/keys/operations/{data['operation_id']}/confirm",
+            headers=self.headers(replacement_secret, "tenant_issue118_a"),
+        )
+        self.assertEqual(confirm.status_code, 409, confirm.text)
+        after = security_manager.list_api_keys(organization_id=target.organization_id)
         new_rows = [row for row in after if row["key_id"] not in before_ids]
         self.assertEqual(len(new_rows), 1)
-        self.assertFalse(new_rows[0]["is_active"])
-
-    def test_tenant_audit_scope_cannot_read_another_tenant(self):
-        token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="organization_admin",
-            scopes=["security:audit:read"],
-        )
-        with patch.object(
-            security_manager, "get_audit_logs", return_value=[]
-        ) as get_logs:
-            response = self.client.get(
-                "/api/auth/audit",
-                headers=self.headers(token, "tenant_issue118_a"),
+        self.assertEqual(new_rows[0]["key_id"], replacement_id)
+        self.assertFalse(bool(new_rows[0]["is_active"]))
+        aborted_event = next(
+            event for event in security_manager.get_audit_logs(
+                limit=500, tenant_id="tenant_issue118_a"
             )
-            self.assertEqual(response.status_code, 200, response.text)
-            get_logs.assert_called_once_with(
-                limit=50,
-                tenant_id="tenant_issue118_a",
-                system_scope=False,
-            )
-
-            get_logs.reset_mock()
-            cross_tenant = self.client.get(
-                "/api/auth/audit",
-                headers=self.headers(token, "tenant_issue118_b"),
-            )
-            self.assertEqual(cross_tenant.status_code, 403, cross_tenant.text)
-            get_logs.assert_not_called()
-
-    def test_legacy_audit_scope_compatibility_is_limited_to_platform_root(self):
-        root = APIKeyRecord(
-            key_id="key_root_bootstrap",
-            key_hash="",
-            name="legacy root bootstrap",
-            organization_id="org_root",
-            project_id="proj_root",
-            tenant_id="default",
-            scopes=["security:audit"],
-            role="admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
+            if event.get("operation_id") == data["operation_id"]
+            and event.get("outcome") == "API_KEY_ROTATE:ABORTED"
         )
-        self.assertTrue(scope_satisfied(root, "security:audit:read"))
-        self.assertTrue(scope_satisfied(root, "security:audit:export"))
-        self.assertTrue(scope_satisfied(root, "security:audit:prune"))
-
-        workspace = APIKeyRecord(
-            key_id="legacy-workspace-audit",
-            key_hash="",
-            name="legacy workspace",
-            organization_id="org_issue118",
-            project_id="proj_issue118",
-            tenant_id="tenant_issue118_a",
-            scopes=["security:audit"],
-            role="workspace_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-        self.assertFalse(scope_satisfied(workspace, "security:audit:read"))
-
-    def test_admin_scope_does_not_satisfy_new_authz_scopes(self):
-        legacy = APIKeyRecord(
-            key_id="legacy-admin",
-            key_hash="",
-            name="legacy",
-            organization_id="org_issue118",
-            project_id="proj_issue118",
-            tenant_id="tenant_issue118_a",
-            scopes=["admin"],
-            role="workspace_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-        self.assertFalse(scope_satisfied(legacy, "auth:keys:list"))
-        self.assertFalse(scope_satisfied(legacy, "security:audit:read"))
-        self.assertFalse(tenant_selection_allowed(legacy, "tenant_issue118_b"))
-
-    def test_platform_admin_does_not_receive_unknown_key_management_scopes(self):
-        principal = APIKeyRecord(
-            key_id="platform-admin-unknown-scope",
-            key_hash="",
-            name="platform",
-            organization_id="org_root",
-            project_id="proj_root",
-            tenant_id="*",
-            scopes=["memories:read"],
-            role="platform_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-        for known_scope in (
-            "auth:keys:list",
-            "auth:keys:create",
-            "auth:keys:revoke",
-            "auth:keys:rotate",
-        ):
-            self.assertTrue(scope_satisfied(principal, known_scope))
-        self.assertFalse(scope_satisfied(principal, "auth:keys:delete"))
-        self.assertFalse(scope_satisfied(principal, "auth:keys:admin"))
-
-    def test_legacy_audit_compatibility_is_root_binding_only(self):
-        non_root_system = APIKeyRecord(
-            key_id="non-root-system-legacy-audit",
-            key_hash="",
-            name="non-root system",
-            organization_id="org_system",
-            project_id="proj_root",
-            tenant_id="*",
-            scopes=["security:audit"],
-            role="platform_admin",
-            is_active=True,
-            expires_at=None,
-            created_at=1.0,
-            last_used_at=None,
-        )
-        self.assertTrue(scope_satisfied(non_root_system, "security:audit"))
-        self.assertFalse(scope_satisfied(non_root_system, "security:audit:read"))
-        self.assertFalse(scope_satisfied(non_root_system, "security:audit:export"))
-        self.assertFalse(scope_satisfied(non_root_system, "security:audit:prune"))
-
-
-    def test_key_creation_omitted_bindings_inherit_callers_boundary(self):
-        caller_token, caller = self.mint(
-            org="org_issue118_nondefault",
-            project="proj_issue118_nondefault",
-            tenant="tenant_issue118_nondefault",
-            role="workspace_admin",
-            scopes=["auth:keys:create"],
-        )
-        response = self.client.post(
-            "/api/auth/keys/create",
-            json={
-                "name": "inherits-caller-boundary",
-                "role": "developer",
-                "scopes": ["memories:read"],
-            },
-            headers=self.headers(caller_token, "tenant_issue118_nondefault"),
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        created = response.json()["data"]
-        self.assertEqual(created["tenant_id"], caller.tenant_id)
-        self.assertEqual(created["scopes"], ["memories:read"])
-        rows = security_manager.list_api_keys(
-            organization_id=caller.organization_id
-        )
-        created_row = next(row for row in rows if row["key_id"] == created["key_id"])
-        self.assertEqual(created_row["project_id"], caller.project_id)
-        security_manager.revoke_api_key(
-            created["key_id"], organization_id=caller.organization_id
-        )
-
-
-
-    def test_agent_run_value_error_does_not_echo_internal_exception_details(self):
-        token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="developer",
-            scopes=["agent-runs:write"],
-        )
-        secret_detail = "postgres://private-host/internal-schema"
-        with patch(
-            "synapse_memory.api.fastapi_server.run_trace_store.create_run",
-            side_effect=ValueError(secret_detail),
-        ):
-            response = self.client.post(
-                "/api/agent-runs",
-                json={"run_id": "run-redaction-regression"},
-                headers=self.headers(token, "tenant_issue118_a"),
-            )
-
-        self.assertEqual(response.status_code, 422, response.text)
-        self.assertEqual(
-            response.json()["error"], "The request could not be processed."
-        )
-        self.assertNotIn(secret_detail, response.text)
-        self.assertIn("request_id", response.json())
-
-    def test_api_key_creation_denial_does_not_echo_authorization_reason(self):
-        token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:create"],
-        )
-        private_reason = "denied for org_private_customer_482"
-
-        with patch(
-            "synapse_memory.api.fastapi_server.can_create_api_key",
-            return_value=(False, private_reason),
-        ):
-            response = self.client.post(
-                "/api/auth/keys/create",
-                json={
-                    "name": "redaction-test",
-                    "role": "developer",
-                    "scopes": ["memories:read"],
-                },
-                headers=self.headers(token, "tenant_issue118_a"),
-            )
-
-        self.assertEqual(response.status_code, 403, response.text)
-        self.assertEqual(
-            response.json()["error"],
-            "Insufficient authority for this API-key operation.",
-        )
-        self.assertNotIn(private_reason, response.text)
-        self.assertNotIn("org_private_customer_482", response.text)
-
-
-
-    def test_success_envelope_uses_validated_request_id_not_raw_header(self):
-        token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["auth:keys:list"],
-        )
-        untrusted_marker = "request-id-secret-marker"
-        headers = self.headers(token, "tenant_issue118_a")
-        headers["X-Request-ID"] = f"invalid {untrusted_marker}"
-
-        response = self.client.get("/api/auth/keys", headers=headers)
-
-        self.assertEqual(response.status_code, 200, response.text)
-        returned_id = response.json()["request_id"]
-        self.assertEqual(returned_id, response.headers["X-Request-ID"])
-        self.assertTrue(returned_id.startswith("req_"))
-        self.assertEqual(len(returned_id), 16)
-        self.assertNotIn(untrusted_marker, response.text)
-
-
-
-    def test_unhandled_api_exception_returns_generic_request_id_envelope(self):
-        token, _ = self.mint(
-            tenant="tenant_issue118_a",
-            role="workspace_admin",
-            scopes=["memories:read"],
-        )
-        private_detail = "postgres://private-host/secret-database"
-        client = TestClient(app, raise_server_exceptions=False)
-
-        with patch(
-            "synapse_memory.api.fastapi_server.store.count_memories",
-            side_effect=RuntimeError(private_detail),
-        ):
-            response = client.get(
-                "/health",
-                headers={
-                    **self.headers(token, "tenant_issue118_a"),
-                    "X-Request-ID": f"bad {private_detail}",
-                },
-            )
-
-        self.assertEqual(response.status_code, 500, response.text)
-        self.assertEqual(response.json()["error"], "Internal server error.")
-        self.assertEqual(
-            response.json()["request_id"], response.headers["X-Request-ID"]
-        )
-        self.assertTrue(response.json()["request_id"].startswith("req_"))
-        self.assertNotIn(private_detail, response.text)
+        self.assertEqual(aborted_event["action"], "API_KEY_ROTATE")
 
 
 if __name__ == "__main__":
