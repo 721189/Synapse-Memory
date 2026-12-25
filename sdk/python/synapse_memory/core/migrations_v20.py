@@ -457,6 +457,9 @@ def _m20_create_operations_postgres(
                 RETURN pg_catalog.jsonb_build_object(
                     'created', FALSE,
                     'operation_id', v_existing.operation_id,
+                    'actor_key_id', v_existing.actor_key_id,
+                    'organization_id', v_existing.organization_id,
+                    'tenant_id', v_existing.tenant_id,
                     'request_hash', v_existing.request_hash,
                     'action', v_existing.action,
                     'outcome', v_existing.outcome,
@@ -487,6 +490,9 @@ def _m20_create_operations_postgres(
             RETURN pg_catalog.jsonb_build_object(
                 'created', TRUE,
                 'operation_id', p_operation_id,
+                'actor_key_id', p_actor_key_id,
+                'organization_id', p_organization_id,
+                'tenant_id', p_tenant_id,
                 'request_hash', p_request_hash,
                 'action', p_action,
                 'outcome', p_outcome,
