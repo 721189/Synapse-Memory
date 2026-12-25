@@ -142,6 +142,31 @@ To help us triage and resolve the issue quickly, please include:
    - Rotate API keys via create â†’ migrate â†’ revoke; revoke takes effect immediately.
 
 
+## Durable API-key lifecycle operations
+
+API-key create, revoke, and rotate require an `Idempotency-Key` header (16–200
+printable characters). Reuse the exact same header after a timeout or 503; do
+not generate a new value until the prior operation has been resolved. The
+database persists the key mutation, operation record and lifecycle audit row in
+one transaction. Reusing the same key with a different request is rejected.
+
+Rotation uses a prepare/confirm flow. Prepare returns a replacement credential
+and operation ID while leaving the old key active. The caller must use the
+replacement credential to call
+`POST /api/auth/keys/operations/{operation_id}/confirm`. Confirmation revokes
+the old key and writes a second audit event atomically. If the prepare response
+is lost, retry with the same Idempotency-Key to recover the same replacement
+credential during the recovery window. Unconfirmed replacements have a
+maximum 24-hour validity window; expired pending rotations are revoked on
+subsequent idempotent lookup/confirmation.
+
+Configure `SYNAPSE_API_KEY_RECOVERY_KEY` as a 32-byte (64 hex character)
+secret outside the database, and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` as its
+version identifier. This key encrypts the one-time response envelope using
+AES-256-GCM. Do not rotate the recovery key while unexpired recovery envelopes
+remain unless the application is extended to load both key versions. Never put
+the recovery key in source control or logs.
+
 ## Operational limits you must plan for
 
 These are deliberate, documented trade-offs — not bugs. Size your deployment
@@ -150,7 +175,7 @@ against them.
 | Limit | Behaviour | How to tighten |
 |---|---|---|
 | **Revocation across replicas** | `revoke_api_key()` evicts the local cache immediately. Other replicas re-read the database at most `SYNAPSE_AUTH_REVALIDATE_SECONDS` (default **5s**) later, because cached keys are periodically revalidated. | Set `SYNAPSE_AUTH_REVALIDATE_SECONDS` to 0.5 for near-immediate propagation (costs one key lookup per request per replica). |
-| **Audit durability** | Audit rows are buffered in memory and flushed on batch/interval, and on graceful shutdown (`SecurityManager.close()`). An ungraceful kill (SIGKILL, node crash, power loss) can lose the pending batch. | Treat the audit log as best-effort on the same host; ship it to a durable sink (stdout ? log pipeline, or a queue) if it is compliance-relevant. A synchronous write mode is not implemented. |
+| **Audit durability** | General auth/access events still use an in-memory buffer and can be lost on abrupt termination. API-key create/revoke/rotate and audit-retention pruning persist their audit events in the same database transaction as the mutation. | Ship the full audit stream to an external durable sink if every access event is compliance-critical; the transactional guarantee currently applies to the listed lifecycle operations only. |
 | **Per-IP state** | Failure windows and audit caps are bounded (`_MAX_TRACKED_IPS`, 8192 sources) and expire with the rate-limit window. | Lower the cap if you front the engine with a known number of proxies; ensure `X-Forwarded-For` is set by a trusted proxy, otherwise all traffic shares one bucket. |
 | **Searchable plaintext** | `content_plain` (and the tsvector built from it) is plaintext so lexical search works. A database dump exposes memory text. | `SYNAPSE_STORE_SEARCHABLE_PLAINTEXT=false` stores no plaintext and disables lexical/FTS matching. |
 | **Deterministic embeddings** | The hash provider is not semantic; production refuses to start with it unless `SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING=true`. | Use `gemini`, `openai` or `sentence-transformers`; `/readiness` reports `embedding_is_semantic`. |
