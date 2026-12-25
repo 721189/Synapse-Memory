@@ -497,6 +497,23 @@ def print_plan(plan):
         print("      " + sql + (("   [params: " + redacted + "]") if params else ""))
 
 
+
+def safe_database_error(error):
+    """Return a bounded database error label without exposing server messages.
+
+    Driver exception strings and diagnostic detail can contain SQL fragments,
+    object names, connection metadata, or operator-supplied values. Provisioning
+    output therefore reports only the exception class and validated SQLSTATE.
+    """
+    error_type = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+        error_type = "DatabaseError"
+    sqlstate = getattr(error, "pgcode", None) or getattr(error, "sqlstate", None)
+    if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+        return error_type + " (SQLSTATE " + sqlstate + ")"
+    return error_type
+
+
 def _connect(dsn):
     import psycopg2  # type: ignore
     conn = psycopg2.connect(dsn)
