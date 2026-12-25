@@ -502,6 +502,7 @@ def _m20_create_operations_postgres(
             v_operation public.auth_key_operations%ROWTYPE;
             v_changed boolean := false;
             v_target_expiry double precision;
+            v_target_active integer;
         BEGIN
             IF p_operation_id IS NULL OR length(p_operation_id) > 128
                OR p_replacement_key_id IS NULL OR length(p_replacement_key_id) > 128
@@ -521,6 +522,29 @@ def _m20_create_operations_postgres(
              WHERE operation_id = p_operation_id
                AND action = 'API_KEY_ROTATE'
                AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('not_found', TRUE);
+            END IF;
+            IF v_operation.replacement_key_id <> p_replacement_key_id THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+
+            -- Lock the original key before the operation row. Rotation prepare
+            -- uses the same order, preventing confirm/prepare lock inversion.
+            v_target_active := NULL;
+            SELECT is_active INTO v_target_active
+              FROM public.api_keys
+             WHERE key_id = v_operation.target_key_id
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+             FOR UPDATE;
+
+            SELECT * INTO v_operation
+              FROM public.auth_key_operations
+             WHERE operation_id = p_operation_id
+               AND action = 'API_KEY_ROTATE'
+               AND organization_id = p_organization_id
                AND tenant_id = p_tenant_id
              FOR UPDATE;
             IF NOT FOUND THEN
@@ -534,7 +558,8 @@ def _m20_create_operations_postgres(
                AND key_hash = p_replacement_key_hash
                AND organization_id = p_organization_id
                AND tenant_id = p_tenant_id
-               AND is_active = 1;
+               AND is_active = 1
+             FOR UPDATE;
             IF NOT FOUND THEN
                 RETURN pg_catalog.jsonb_build_object('denied', TRUE);
             END IF;
@@ -550,6 +575,41 @@ def _m20_create_operations_postgres(
                 RETURN pg_catalog.jsonb_build_object(
                     'status', v_operation.outcome,
                     'operation_id', v_operation.operation_id
+                );
+            END IF;
+            IF v_target_active IS DISTINCT FROM 1 THEN
+                UPDATE public.api_keys
+                   SET is_active = 0
+                 WHERE key_id = v_operation.replacement_key_id
+                   AND organization_id = p_organization_id
+                   AND tenant_id = p_tenant_id
+                   AND is_active = 1;
+                UPDATE public.auth_key_operations
+                   SET outcome = 'ABORTED',
+                       secret_key_id = NULL, secret_nonce = NULL,
+                       secret_ciphertext = NULL, secret_expires_at = NULL,
+                       updated_at = p_timestamp
+                 WHERE operation_id = p_operation_id
+                   AND outcome = 'PENDING_CONFIRMATION';
+                INSERT INTO public.auth_audit_logs (
+                    id, timestamp, key_id, tenant_id, route, action, outcome,
+                    client_ip, metadata_json, operation_id
+                ) VALUES (
+                    'audit_' || p_operation_id || '_aborted', p_timestamp,
+                    p_replacement_key_id, p_tenant_id, p_route,
+                    'API_KEY_ROTATE', 'API_KEY_ROTATE:ABORTED', p_client_ip,
+                    pg_catalog.jsonb_build_object(
+                        'operation_id', p_operation_id,
+                        'target_key_id', v_operation.target_key_id,
+                        'replacement_key_id', v_operation.replacement_key_id,
+                        'reason', 'original_key_revoked_before_confirmation'
+                    )::text, p_operation_id
+                );
+                RETURN pg_catalog.jsonb_build_object(
+                    'status', 'ABORTED',
+                    'operation_id', p_operation_id,
+                    'old_key_id', v_operation.target_key_id,
+                    'replacement_key_id', v_operation.replacement_key_id
                 );
             END IF;
             IF v_operation.secret_expires_at IS NULL
