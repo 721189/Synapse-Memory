@@ -1620,13 +1620,13 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             # A signed scope for org A cannot revoke org B's key, even when its
             # identifier is known. The attempted operation is durably recorded
             # in org A without changing the target key.
-            denied = runtime_auth.revoke_api_key_operation(
-                key_id=record_b.key_id, organization_id=org_a, tenant_id=self.TENANT_A,
-                actor_key_id=record_a.key_id,
-                idempotency_key="runtime-revoke-cross-org-" + suffix,
-                route=route + "/revoke",
-            )
-            self.assertEqual(denied["status"], "ALREADY_REVOKED")
+            with self.assertRaises(PermissionError):
+                runtime_auth.revoke_api_key_operation(
+                    key_id=record_b.key_id, organization_id=org_a, tenant_id=self.TENANT_A,
+                    actor_key_id=record_a.key_id,
+                    idempotency_key="runtime-revoke-cross-org-" + suffix,
+                    route=route + "/revoke",
+                )
             still_active = runtime_auth.validate_api_key(
                 token_b, requested_tenant_id=self.TENANT_B, route=route
             )[0]
