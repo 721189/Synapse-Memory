@@ -748,7 +748,6 @@ class PGVectorMemoryStore:
                     or list(verifier_config or []) != ["search_path=pg_catalog"]
                     or bool(verifier[3]) or bool(verifier[4]) or bool(verifier[5])
                     or not bool(verifier[6])
-                    or not bool(verifier[5])
                 ):
                     raise RuntimeError(
                         "Security violation: signed tenant verifier must be SECURITY DEFINER, "
