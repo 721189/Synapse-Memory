@@ -735,6 +735,27 @@ def _m20_create_operations_postgres(
                OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
                 RETURN pg_catalog.jsonb_build_object('denied', TRUE);
             END IF;
+            -- Match the prepare/confirm lock order: original key first,
+            -- operation row second, replacement key last. Taking the operation
+            -- lock first here can deadlock with confirmation under contention.
+            SELECT * INTO v_operation
+              FROM public.auth_key_operations
+             WHERE operation_id = p_operation_id
+               AND action = 'API_KEY_ROTATE'
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('not_found', TRUE);
+            END IF;
+            PERFORM 1
+              FROM public.api_keys
+             WHERE key_id = v_operation.target_key_id
+               AND organization_id = p_organization_id
+               AND tenant_id = p_tenant_id
+             FOR UPDATE;
+            IF NOT FOUND THEN
+                RETURN pg_catalog.jsonb_build_object('conflict', TRUE);
+            END IF;
             SELECT * INTO v_operation
               FROM public.auth_key_operations
              WHERE operation_id = p_operation_id
