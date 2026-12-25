@@ -158,7 +158,7 @@ APPLY_DB_SCHEMA = resolve_apply_db_schema(
 security_manager = SecurityManager(
     db_path=SQLITE_DB_PATH,
     connection_string=DATABASE_URL if (DATABASE_URL and STORAGE_BACKEND in ["pgvector", "auto"]) else None,
-    fail_closed=FAIL_CLOSED_DB or (IS_PRODUCTION and bool(DATABASE_URL)),
+    fail_closed=FAIL_CLOSED_DB or IS_PRODUCTION,
     validate_schema_only=not APPLY_DB_SCHEMA,
 )
 
