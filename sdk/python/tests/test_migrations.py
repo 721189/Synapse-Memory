@@ -68,7 +68,7 @@ class TestMigrations(unittest.TestCase):
             verified_config=["search_path=pg_catalog"]
         )
         _m19_receipt_trigger_search_path_postgres(cursor)
-        sql = "\\n".join(cursor.statements)
+        sql = "\n".join(cursor.statements)
         self.assertIn(
             "ALTER FUNCTION public.advance_erasure_receipt_head() SET search_path TO pg_catalog",
             sql,
