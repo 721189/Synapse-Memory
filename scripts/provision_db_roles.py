@@ -997,7 +997,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 if (
                     not policy_function or not bool(policy_function[0])
                     or policy_function[1] != admin_role
-                    or "search_path=pg_catalog" not in str(policy_function[2])
+                    or list(policy_function[2] or []) != ["search_path=pg_catalog"]
                     or not bool(policy_function[3])
                     or bool(policy_function[4])
                 ):
