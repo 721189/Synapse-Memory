@@ -61,6 +61,22 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
     def _count(self, table):
         return self._rows(f"SELECT count(*) FROM {table}")[0][0]
 
+    def test_fail_closed_mode_rejects_legacy_untracked_key_mutations(self):
+        created = self._create(idem="create-before-legacy-guard-0001")
+        key_id = created["result"]["key_id"]
+        with self.assertRaisesRegex(RuntimeError, "create_api_key_operation"):
+            self.manager.generate_api_key(name="legacy-untracked")
+        with self.assertRaisesRegex(RuntimeError, "revoke_api_key_operation"):
+            self.manager.revoke_api_key(key_id, organization_id="org_alpha")
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?", (key_id,)
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
     def test_root_bootstrap_audit_failure_rolls_back_and_fails_closed(self):
         conn = sqlite3.connect(self.db_path)
         try:
