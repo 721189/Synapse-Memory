@@ -1608,13 +1608,17 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             admin_conn.autocommit = True
             with admin_conn.cursor() as cur:
                 cur.execute("ALTER TABLE memories RENAME TO memories_hidden;")
+                cur.execute("SELECT pg_catalog.to_regclass('public.memories')")
+                self.assertIsNone(cur.fetchone()[0])
             try:
-                with self.assertRaises(RuntimeError) as caught:
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "PostgreSQL initialization failed; inspect sanitized server logs",
+                ):
                     PGVectorMemoryStore(
                         connection_string=self.app_url, dimension=384,
                         fail_closed=True, apply_schema=False,
                         encryption_provider=self.provider)
-                self.assertIn("memories", str(caught.exception))
             finally:
                 with admin_conn.cursor() as cur:
                     cur.execute("ALTER TABLE memories_hidden RENAME TO memories;")
@@ -2572,8 +2576,9 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             self._memory("other_" + uuid.uuid4().hex, other_tenant, other_ref, other_tombstone)
         )
         self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 2)
-        self.store.delete_memory(other_memory_id, tenant_id=other_tenant)
-        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 1)
+        other_result = self.service.erase_subject(other_tenant, self.subject_id)
+        self.assertEqual(other_result["status"], "COMPLETED")
+        self.assertEqual(self.store.count_memories(tenant_id=other_tenant), 0)
 
     def test_runtime_role_key_inventory_check_shares_subject_tombstone_lock(self):
         import threading
