@@ -581,6 +581,22 @@ class TestConfiguredEmbeddingDimension(unittest.TestCase):
         ):
             self.assertEqual(self.mod._configured_embedding_dimension(), 1536)
 
+    def test_skip_verify_never_returns_success_or_claims_verified(self):
+        from unittest.mock import patch
+
+        output = io.StringIO()
+        with patch.object(self.mod, "provision", return_value=([], [])):
+            with redirect_stdout(output):
+                result = self.mod.main([
+                    "--database-url", "postgresql://bootstrap.invalid/db",
+                    "--runtime-password", "runtime-secret",
+                    "--admin-password", "admin-secret",
+                    "--skip-verify",
+                ])
+        self.assertEqual(result, 1)
+        self.assertIn("VERIFICATION SKIPPED", output.getvalue())
+        self.assertNotIn("Provisioned and verified", output.getvalue())
+
     def test_invalid_or_unsupported_dimension_fails_closed(self):
         from unittest.mock import patch
 
