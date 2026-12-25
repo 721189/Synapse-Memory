@@ -784,7 +784,7 @@ class SecurityManager:
                     "c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
                     "WHERE n.nspname = 'public' "
-                    "AND c.relname IN ('api_keys', 'auth_audit_logs')"
+                    "AND c.relname IN ('api_keys', 'auth_audit_logs', 'auth_key_operations')"
                 )
                 policies = cur.fetchall()
                 by_table: Dict[str, List[Any]] = {
@@ -975,29 +975,6 @@ class SecurityManager:
                             "by the runtime role."
                         )
 
-                if not self._is_postgres:
-                    audit_columns = {
-                        row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()
-                    }
-                    if "operation_id" not in audit_columns:
-                        raise RuntimeError(
-                            "Security violation: auth_audit_logs.operation_id is missing; apply schema migration v20."
-                        )
-                    operation_columns = {
-                        row[1] for row in cur.execute("PRAGMA table_info(auth_key_operations)").fetchall()
-                    }
-                    required_operation_columns = {
-                        "operation_id", "actor_key_id", "organization_id", "tenant_id",
-                        "idempotency_hash", "request_hash", "action", "outcome",
-                        "target_key_id", "replacement_key_id", "result_json",
-                        "secret_key_id", "secret_nonce", "secret_ciphertext",
-                        "secret_expires_at", "created_at", "updated_at",
-                    }
-                    if not required_operation_columns.issubset(operation_columns):
-                        raise RuntimeError(
-                            "Security violation: auth_key_operations schema is incomplete; apply migration v20."
-                        )
-
                 # Schema v20 is accepted only when the runtime can invoke the two
                 # narrowly scoped operation functions; function metadata is checked
                 # above and the table remains inaccessible directly.
@@ -1074,6 +1051,27 @@ class SecurityManager:
                 cur.execute("SELECT public.synapse_auth_has_any_keys()")
             else:
                 cur.execute("SELECT 1 FROM api_keys LIMIT 1")
+                audit_columns = {
+                    row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()
+                }
+                if "operation_id" not in audit_columns:
+                    raise RuntimeError(
+                        "Security violation: auth_audit_logs.operation_id is missing; apply schema migration v20."
+                    )
+                operation_columns = {
+                    row[1] for row in cur.execute("PRAGMA table_info(auth_key_operations)").fetchall()
+                }
+                required_operation_columns = {
+                    "operation_id", "actor_key_id", "organization_id", "tenant_id",
+                    "idempotency_hash", "request_hash", "action", "outcome",
+                    "target_key_id", "replacement_key_id", "result_json",
+                    "secret_key_id", "secret_nonce", "secret_ciphertext",
+                    "secret_expires_at", "created_at", "updated_at",
+                }
+                if not required_operation_columns.issubset(operation_columns):
+                    raise RuntimeError(
+                        "Security violation: auth_key_operations schema is incomplete; apply migration v20."
+                    )
 
             cur.execute("SELECT 1 FROM auth_audit_logs LIMIT 1")
             logger.info("Auth schema validation passed: v15 auth/RLS/function boundaries are intact.")
