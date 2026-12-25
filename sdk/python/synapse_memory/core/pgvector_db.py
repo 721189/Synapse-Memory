@@ -493,6 +493,22 @@ class PGVectorMemoryStore:
                     or not bool(subject_guard[8])
                     or subject_guard[9] != ""
                     or not bool(subject_guard[11])
+                    or not all(
+                        fragment in str(subject_guard[10])
+                        for fragment in (
+                            "IF TG_OP = 'UPDATE' THEN",
+                            "NEW.subject_ref IS DISTINCT FROM OLD.subject_ref",
+                            "IF TG_OP = 'INSERT' THEN",
+                            "app.subject_attribution_signature",
+                            "synapse-memory-subject-attribution-insert-v1",
+                            "synapse-memory-subject-erasure-delete-v1",
+                            "pg_advisory_xact_lock_shared",
+                            "pg_advisory_xact_lock",
+                            "subject_erasure_tombstones",
+                            "OLD.tenant_id::text",
+                            "RETURN OLD",
+                        )
+                    )
                 ):
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
