@@ -329,8 +329,7 @@ def _m20_create_operations_postgres(
                     p_secret_expires_at IS NULL
                     OR p_secret_expires_at <= p_timestamp
                     OR p_secret_expires_at > p_timestamp + 86400
-                    OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}
-               )) THEN
+                    OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}$'
                 RETURN pg_catalog.jsonb_build_object('denied', TRUE);
             END IF;
 
