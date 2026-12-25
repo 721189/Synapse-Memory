@@ -27,15 +27,17 @@ class _Cursor:
 
 class TestDatabaseStrictAttributionMigration(unittest.TestCase):
     def test_v18_remains_registered_before_v19(self):
-        self.assertEqual(MIGRATIONS[-2].version, 18)
-        self.assertEqual(MIGRATIONS[-2].name, "database_subject_attribution_policy")
+        self.assertEqual(MIGRATIONS[-3].version, 18)
+        self.assertEqual(MIGRATIONS[-3].name, "database_subject_attribution_policy")
 
-    def test_v19_is_registered_as_current_forward_migration(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
-        self.assertEqual(MIGRATIONS[-1].version, 19)
-        self.assertEqual(MIGRATIONS[-1].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+    def test_v19_remains_registered_before_v20(self):
+        self.assertEqual(MIGRATIONS[-2].version, 19)
+        self.assertEqual(MIGRATIONS[-2].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-2].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-2].postgres)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 20)
+        self.assertEqual(MIGRATIONS[-1].version, 20)
+        self.assertEqual(MIGRATIONS[-1].name, "durable_api_key_lifecycle_operations")
 
     def test_strict_mode_installs_database_insert_guard_and_runtime_probe(self):
         cursor = _Cursor([
