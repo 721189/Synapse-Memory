@@ -209,7 +209,7 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertEqual(new_validated.project_id, "proj_1")
 
     def test_revoke_api_key_honors_supplied_organization_boundary(self):
-        token_a, key_a = self.auth.generate_api_key(
+        _token_a, _key_a = self.auth.generate_api_key(
             name="org-alpha-key",
             organization_id="org_alpha",
             project_id="proj_1",
