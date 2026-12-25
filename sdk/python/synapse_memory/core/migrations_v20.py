@@ -100,6 +100,17 @@ def _m20_create_operations_postgres(
     ).strip()
     if not _IDENT_RE.fullmatch(runtime):
         raise RuntimeError("migration v20 received an invalid runtime role identifier")
+    cur.execute(
+        "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = %s",
+        (migration_role,),
+    )
+    owner_attributes = cur.fetchone()
+    if owner_attributes is None or bool(owner_attributes[0]) or bool(owner_attributes[1]):
+        raise RuntimeError(
+            "migration v20 owner must be neither SUPERUSER nor BYPASSRLS; "
+            "SECURITY DEFINER functions must remain subject to operation-ledger RLS"
+        )
+
     cur.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (runtime,))
     if cur.fetchone() is None:
         raise RuntimeError("configured PostgreSQL runtime role must exist before migration v20")
@@ -150,7 +161,9 @@ def _m20_create_operations_postgres(
     # Runtime gets no direct table privileges. Only the migration-owned functions
     # below can read/write operation envelopes, and they check signed org context.
     cur.execute("ALTER TABLE public.auth_key_operations ENABLE ROW LEVEL SECURITY")
-    cur.execute("ALTER TABLE public.auth_key_operations NO FORCE ROW LEVEL SECURITY")
+    # The SECURITY DEFINER functions execute as this table owner. FORCE is
+    # therefore essential: without it PostgreSQL silently bypasses this policy.
+    cur.execute("ALTER TABLE public.auth_key_operations FORCE ROW LEVEL SECURITY")
     cur.execute("DROP POLICY IF EXISTS auth_key_operations_tenant_policy ON public.auth_key_operations")
     cur.execute("""
         CREATE POLICY auth_key_operations_tenant_policy
