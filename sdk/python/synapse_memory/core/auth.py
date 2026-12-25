@@ -1328,6 +1328,51 @@ class SecurityManager:
     ) -> Dict[str, Any]:
         """Expire an unrecovered replacement after its short secret-recovery window."""
         if (
+            operation.get("action") == "API_KEY_CREATE"
+            and operation.get("outcome") == "CREATED"
+            and operation.get("secret_ciphertext") is not None
+        ):
+            expiry = operation.get("secret_expires_at")
+            if expiry is None or time.time() >= float(expiry):
+                timestamp = time.time()
+                operation_id = str(operation["operation_id"])
+                metadata = json.dumps(
+                    {
+                        "operation_id": operation_id,
+                        "target_key_id": operation.get("target_key_id"),
+                        "reason": "recovery_window_expired",
+                    },
+                    sort_keys=True, separators=(",", ":"),
+                )
+                cur.execute(
+                    "UPDATE auth_key_operations SET secret_key_id = NULL, "
+                    "secret_nonce = NULL, secret_ciphertext = NULL, "
+                    "secret_expires_at = NULL, updated_at = ? "
+                    "WHERE operation_id = ? AND secret_ciphertext IS NOT NULL",
+                    (timestamp, operation_id),
+                )
+                if cur.rowcount == 1:
+                    cur.execute(
+                        "INSERT INTO auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                        "client_ip, metadata_json, operation_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            "audit_" + operation_id + "_recovery_expired",
+                            timestamp, operation.get("actor_key_id"),
+                            operation.get("tenant_id"),
+                            "/api/auth/keys/create/recovery-expire",
+                            "API_KEY_CREATE", "API_KEY_CREATE:RECOVERY_EXPIRED",
+                            None, metadata, operation_id,
+                        ),
+                    )
+                operation = dict(operation)
+                operation["secret_key_id"] = None
+                operation["secret_nonce"] = None
+                operation["secret_ciphertext"] = None
+                operation["secret_expires_at"] = None
+            return operation
+        if (
             operation.get("action") != "API_KEY_ROTATE"
             or operation.get("outcome") != "PENDING_CONFIRMATION"
         ):
