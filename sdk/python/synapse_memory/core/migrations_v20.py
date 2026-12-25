@@ -346,6 +346,52 @@ def _m20_create_operations_postgres(
                     RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
                 END IF;
             ELSE
+                SELECT * INTO v_existing
+                  FROM public.auth_key_operations
+                 WHERE action = 'API_KEY_ROTATE'
+                   AND outcome = 'PENDING_CONFIRMATION'
+                   AND target_key_id = p_target_key_id
+                   AND organization_id = p_organization_id
+                   AND tenant_id = p_tenant_id
+                 FOR UPDATE;
+                IF FOUND THEN
+                    IF v_existing.secret_expires_at IS NULL
+                       OR v_existing.secret_expires_at <= p_timestamp THEN
+                        UPDATE public.api_keys
+                           SET is_active = 0
+                         WHERE key_id = v_existing.replacement_key_id
+                           AND organization_id = p_organization_id
+                           AND tenant_id = p_tenant_id
+                           AND is_active = 1;
+                        UPDATE public.auth_key_operations
+                           SET outcome = 'EXPIRED',
+                               secret_key_id = NULL,
+                               secret_nonce = NULL,
+                               secret_ciphertext = NULL,
+                               secret_expires_at = NULL,
+                               updated_at = p_timestamp
+                         WHERE operation_id = v_existing.operation_id
+                           AND outcome = 'PENDING_CONFIRMATION';
+                        INSERT INTO public.auth_audit_logs (
+                            id, timestamp, key_id, tenant_id, route, action,
+                            outcome, client_ip, metadata_json, operation_id
+                        ) VALUES (
+                            'audit_' || v_existing.operation_id || '_expired',
+                            p_timestamp, v_existing.actor_key_id, p_tenant_id,
+                            '/api/auth/keys/rotate/expire',
+                            'API_KEY_ROTATE', 'API_KEY_ROTATE:EXPIRED',
+                            NULL,
+                            pg_catalog.jsonb_build_object(
+                                'operation_id', v_existing.operation_id,
+                                'target_key_id', v_existing.target_key_id,
+                                'replacement_key_id', v_existing.replacement_key_id
+                            )::text,
+                            v_existing.operation_id
+                        );
+                    ELSE
+                        RETURN pg_catalog.jsonb_build_object('pending_conflict', TRUE);
+                    END IF;
+                END IF;
                 SELECT count(*) INTO v_key_count
                   FROM public.api_keys k
                  WHERE k.key_id IN (p_target_key_id, p_replacement_key_id)
