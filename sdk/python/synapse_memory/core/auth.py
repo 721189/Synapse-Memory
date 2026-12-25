@@ -2,6 +2,7 @@
 Enterprise Security, Cryptographic API Key Management, RBAC, Scopes & Audit Logging.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -18,6 +19,15 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("SynapseSecurity")
+
+
+
+class APIKeyOperationConflict(ValueError):
+    """An idempotency key was reused for a different operation or scope."""
+
+
+class APIKeyOperationRecoveryExpired(RuntimeError):
+    """The committed operation exists, but its encrypted one-time secret expired."""
 
 
 def _safe_error_type(error: BaseException) -> str:
@@ -1082,6 +1092,598 @@ class SecurityManager:
             "set_config('app.auth_scope_signature', %s, true)",
             (scope, signature),
         )
+
+
+    @staticmethod
+    def _operation_request_hash(payload: Dict[str, Any]) -> str:
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _idempotency_digest(idempotency_key: str) -> str:
+        if (
+            not isinstance(idempotency_key, str)
+            or len(idempotency_key) < 16
+            or len(idempotency_key) > 200
+            or not idempotency_key.isprintable()
+            or idempotency_key.strip() != idempotency_key
+        ):
+            raise ValueError("Idempotency-Key must contain 16–200 printable characters.")
+        return hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _operation_recovery_key() -> Tuple[str, bytes]:
+        key_hex = os.environ.get("SYNAPSE_API_KEY_RECOVERY_KEY", "").strip()
+        key_id = os.environ.get("SYNAPSE_API_KEY_RECOVERY_KEY_ID", "v1").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
+            raise RuntimeError(
+                "SYNAPSE_API_KEY_RECOVERY_KEY must be a 32-byte hexadecimal secret."
+            )
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key_id):
+            raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEY_ID is invalid.")
+        return key_id, bytes.fromhex(key_hex)
+
+    @staticmethod
+    def _operation_aad(
+        operation_id: str, actor_key_id: str, tenant_id: str,
+        action: str, request_hash: str,
+    ) -> bytes:
+        return "\\0".join(
+            (operation_id, actor_key_id, tenant_id, action, request_hash)
+        ).encode("utf-8")
+
+    def _encrypt_operation_secret(
+        self, token: str, operation_id: str, actor_key_id: str,
+        tenant_id: str, action: str, request_hash: str,
+    ) -> Tuple[str, str, str]:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        key_id, key = self._operation_recovery_key()
+        nonce = secrets.token_bytes(12)
+        ciphertext = AESGCM(key).encrypt(
+            nonce, token.encode("utf-8"),
+            self._operation_aad(operation_id, actor_key_id, tenant_id, action, request_hash),
+        )
+        return (
+            key_id,
+            base64.urlsafe_b64encode(nonce).decode("ascii"),
+            base64.urlsafe_b64encode(ciphertext).decode("ascii"),
+        )
+
+    def _decrypt_operation_secret(self, operation: Dict[str, Any]) -> str:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        expires_at = operation.get("secret_expires_at")
+        if not expires_at or time.time() > float(expires_at):
+            raise APIKeyOperationRecoveryExpired(
+                "The operation committed, but its one-time credential recovery window has expired."
+            )
+        key_id, key = self._operation_recovery_key()
+        if operation.get("secret_key_id") != key_id:
+            raise RuntimeError(
+                "The required API-key recovery key version is unavailable; no replacement credential was generated."
+            )
+        try:
+            nonce = base64.urlsafe_b64decode(str(operation["secret_nonce"]).encode("ascii"))
+            ciphertext = base64.urlsafe_b64decode(
+                str(operation["secret_ciphertext"]).encode("ascii")
+            )
+            token = AESGCM(key).decrypt(
+                nonce, ciphertext,
+                self._operation_aad(
+                    str(operation["operation_id"]),
+                    str(operation["actor_key_id"]),
+                    str(operation["tenant_id"]),
+                    str(operation["action"]),
+                    str(operation["request_hash"]),
+                ),
+            )
+        except (KeyError, ValueError, TypeError, InvalidTag) as exc:
+            raise RuntimeError(
+                "The stored API-key recovery envelope failed authentication."
+            ) from None
+        return token.decode("utf-8")
+
+    @staticmethod
+    def _decode_operation_json(value: Any) -> Dict[str, Any]:
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, str):
+            parsed = json.loads(value)
+            if isinstance(parsed, dict):
+                return parsed
+        raise RuntimeError("Database returned an invalid API-key operation record.")
+
+    def _lookup_key_operation(
+        self, cur: Any, actor_key_id: str, idempotency_hash: str,
+        organization_id: str, tenant_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        if self._is_postgres:
+            cur.execute(
+                "SELECT public.synapse_auth_lookup_key_operation(%s, %s, %s, %s)",
+                (actor_key_id, idempotency_hash, organization_id, tenant_id),
+            )
+            row = cur.fetchone()
+            value = row[0] if row else None
+            if value is None:
+                return None
+            operation = self._decode_operation_json(value)
+            if operation.get("scope_conflict"):
+                raise APIKeyOperationConflict(
+                    "This Idempotency-Key is already bound to another organization or tenant."
+                )
+            return operation
+
+        sql = self._format_sql(
+            "SELECT * FROM auth_key_operations "
+            "WHERE actor_key_id = ? AND idempotency_hash = ?"
+        )
+        cur.execute(sql, (actor_key_id, idempotency_hash))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        operation = dict(row)
+        if (
+            operation.get("organization_id") != organization_id
+            or operation.get("tenant_id") != tenant_id
+        ):
+            raise APIKeyOperationConflict(
+                "This Idempotency-Key is already bound to another organization or tenant."
+            )
+        return operation
+
+    def _record_key_operation(self, cur: Any, operation: Dict[str, Any]) -> Dict[str, Any]:
+        if self._is_postgres:
+            cur.execute(
+                "SELECT public.synapse_auth_record_key_operation("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    operation["operation_id"], operation["actor_key_id"],
+                    operation["organization_id"], operation["tenant_id"],
+                    operation["idempotency_hash"], operation["request_hash"],
+                    operation["action"], operation["outcome"],
+                    operation.get("target_key_id"), operation.get("replacement_key_id"),
+                    operation["result_json"], operation.get("secret_key_id"),
+                    operation.get("secret_nonce"), operation.get("secret_ciphertext"),
+                    operation.get("secret_expires_at"), operation["route"],
+                    operation.get("client_ip"), operation["timestamp"],
+                ),
+            )
+            row = cur.fetchone()
+            if not row or row[0] is None:
+                raise RuntimeError("Database rejected the durable API-key operation.")
+            result = self._decode_operation_json(row[0])
+            if result.get("denied") or result.get("invalid") or result.get("invalid_target"):
+                raise PermissionError("Database rejected the API-key operation boundary.")
+            if result.get("scope_conflict"):
+                raise APIKeyOperationConflict(
+                    "This Idempotency-Key is already bound to another organization or tenant."
+                )
+            return result
+
+        cur.execute(
+            self._format_sql(
+                "INSERT INTO auth_key_operations ("
+                "operation_id, actor_key_id, organization_id, tenant_id, "
+                "idempotency_hash, request_hash, action, outcome, target_key_id, "
+                "replacement_key_id, result_json, secret_key_id, secret_nonce, "
+                "secret_ciphertext, secret_expires_at, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            (
+                operation["operation_id"], operation["actor_key_id"],
+                operation["organization_id"], operation["tenant_id"],
+                operation["idempotency_hash"], operation["request_hash"],
+                operation["action"], operation["outcome"],
+                operation.get("target_key_id"), operation.get("replacement_key_id"),
+                operation["result_json"], operation.get("secret_key_id"),
+                operation.get("secret_nonce"), operation.get("secret_ciphertext"),
+                operation.get("secret_expires_at"), operation["timestamp"],
+                operation["timestamp"],
+            ),
+        )
+        metadata = json.dumps(
+            {
+                "operation_id": operation["operation_id"],
+                "target_key_id": operation.get("target_key_id"),
+                "replacement_key_id": operation.get("replacement_key_id"),
+            },
+            sort_keys=True, separators=(",", ":"),
+        )
+        cur.execute(
+            self._format_sql(
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                "client_ip, metadata_json, operation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            (
+                "audit_" + operation["operation_id"], operation["timestamp"],
+                operation["actor_key_id"], operation["tenant_id"], operation["route"],
+                operation["action"], operation["action"] + ":" + operation["outcome"],
+                operation.get("client_ip"), metadata, operation["operation_id"],
+            ),
+        )
+        result = dict(operation)
+        result["created"] = True
+        return result
+
+    def _new_api_key_material(
+        self, name: str, organization_id: str, project_id: str, tenant_id: str,
+        scopes: Optional[List[str]], role: str, ttl_days: Optional[float],
+        owner_id: Optional[str],
+    ) -> Tuple[str, APIKeyRecord]:
+        key_id = f"key_{secrets.token_hex(6)}"
+        full_token = f"syn_live_{key_id}_{secrets.token_urlsafe(32)}"
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, (int, float)):
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+            ttl_value = float(ttl_days)
+            if not math.isfinite(ttl_value) or ttl_value < 0:
+                raise ValueError("ttl_days must be a finite non-negative number or None")
+        else:
+            ttl_value = 0.0
+        now = time.time()
+        expires_at = now + (ttl_value * 86400) if ttl_value > 0 else None
+        record = APIKeyRecord(
+            key_id=key_id, key_hash=self.hash_secret(full_token), name=name,
+            organization_id=organization_id, project_id=project_id,
+            tenant_id=tenant_id, scopes=canonicalize_scopes(scopes),
+            role=canonicalize_role(role), is_active=True, expires_at=expires_at,
+            created_at=now, last_used_at=None, owner_id=owner_id,
+        )
+        return full_token, record
+
+    def _insert_key_in_transaction(self, cur: Any, record: APIKeyRecord) -> None:
+        values = (
+            record.key_id, record.key_hash, record.name, record.organization_id,
+            record.project_id, record.tenant_id, json.dumps(record.scopes),
+            record.role, record.expires_at, record.created_at, record.owner_id,
+        )
+        if self._is_postgres:
+            cur.execute(
+                "SELECT public.synapse_auth_create_key("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                values,
+            )
+            created = cur.fetchone()
+            if not created or not bool(created[0]):
+                raise PermissionError("Database rejected API-key creation outside signed organization scope.")
+        else:
+            cur.execute(
+                self._format_sql(
+                    "INSERT INTO api_keys (key_id, key_hash, name, organization_id, "
+                    "project_id, tenant_id, scopes, role, is_active, expires_at, "
+                    "created_at, last_used_at, owner_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                ),
+                (
+                    record.key_id, record.key_hash, record.name, record.organization_id,
+                    record.project_id, record.tenant_id, json.dumps(record.scopes),
+                    record.role, 1, record.expires_at, record.created_at, None,
+                    record.owner_id,
+                ),
+            )
+
+    def _operation_response(
+        self, operation: Dict[str, Any], *, replayed: bool,
+        include_secret: bool,
+    ) -> Dict[str, Any]:
+        result = operation.get("result_json", "{}")
+        result = self._decode_operation_json(result)
+        response = {
+            "operation_id": operation["operation_id"],
+            "status": operation.get("outcome"),
+            "action": operation.get("action"),
+            "result": result,
+            "replayed": replayed,
+        }
+        if include_secret and operation.get("secret_ciphertext"):
+            response["api_key"] = self._decrypt_operation_secret(operation)
+        elif include_secret and operation.get("action") in ("API_KEY_CREATE", "API_KEY_ROTATE"):
+            raise APIKeyOperationRecoveryExpired(
+                "The operation committed, but the one-time credential is no longer recoverable."
+            )
+        return response
+
+    def create_api_key_operation(
+        self, *, name: str, organization_id: str, project_id: str,
+        tenant_id: str, scopes: Optional[List[str]], role: str,
+        ttl_days: Optional[float], owner_id: Optional[str],
+        actor_key_id: str, idempotency_key: str, route: str,
+        client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a key and its operation/audit rows in one idempotent transaction."""
+        idem_hash = self._idempotency_digest(idempotency_key)
+        request = {
+            "action": "API_KEY_CREATE", "name": name,
+            "organization_id": organization_id, "project_id": project_id,
+            "tenant_id": tenant_id, "scopes": canonicalize_scopes(scopes),
+            "role": canonicalize_role(role), "ttl_days": ttl_days,
+            "owner_id": owner_id,
+        }
+        request_hash = self._operation_request_hash(request)
+        operation_id = "op_" + secrets.token_hex(16)
+        token, record = self._new_api_key_material(
+            name, organization_id, project_id, tenant_id, scopes, role, ttl_days, owner_id
+        )
+        secret_key_id, secret_nonce, secret_ciphertext = self._encrypt_operation_secret(
+            token, operation_id, actor_key_id, tenant_id, "API_KEY_CREATE", request_hash
+        )
+        now = time.time()
+        result_json = json.dumps(
+            {
+                "key_id": record.key_id, "name": record.name,
+                "organization_id": record.organization_id,
+                "project_id": record.project_id, "tenant_id": record.tenant_id,
+                "scopes": record.scopes, "role": record.role,
+                "expires_at": record.expires_at, "created_at": record.created_at,
+                "owner_id": record.owner_id,
+            },
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+        operation = {
+            "operation_id": operation_id, "actor_key_id": actor_key_id,
+            "organization_id": organization_id, "tenant_id": tenant_id,
+            "idempotency_hash": idem_hash, "request_hash": request_hash,
+            "action": "API_KEY_CREATE", "outcome": "CREATED",
+            "target_key_id": record.key_id, "replacement_key_id": None,
+            "result_json": result_json, "secret_key_id": secret_key_id,
+            "secret_nonce": secret_nonce, "secret_ciphertext": secret_ciphertext,
+            "secret_expires_at": now + 86400.0, "route": route,
+            "client_ip": client_ip, "timestamp": now,
+        }
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if not self._is_postgres:
+                cur.execute("BEGIN IMMEDIATE")
+            else:
+                system_scope = (
+                    tenant_id == "*" or record.role == "platform_admin"
+                    or bool(_ADMIN_ONLY_SCOPES.intersection(record.scopes))
+                )
+                self._set_auth_context(
+                    cur, None if system_scope else organization_id,
+                    system_scope=system_scope,
+                )
+            existing = self._lookup_key_operation(
+                cur, actor_key_id, idem_hash, organization_id, tenant_id
+            )
+            if existing:
+                conn.rollback()
+                if existing.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(existing, replayed=True, include_secret=True)
+            self._insert_key_in_transaction(cur, record)
+            saved = self._record_key_operation(cur, operation)
+            if saved.get("created") is False:
+                conn.rollback()
+                if saved.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(saved, replayed=True, include_secret=True)
+            conn.commit()
+            return self._operation_response(saved, replayed=False, include_secret=True)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
+
+    def revoke_api_key_operation(
+        self, *, key_id: str, organization_id: str, tenant_id: str,
+        actor_key_id: str, idempotency_key: str, route: str,
+        client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Revoke a key and durably record its operation/audit event atomically."""
+        idem_hash = self._idempotency_digest(idempotency_key)
+        request_hash = self._operation_request_hash(
+            {"action": "API_KEY_REVOKE", "key_id": key_id,
+             "organization_id": organization_id, "tenant_id": tenant_id}
+        )
+        operation_id = "op_" + secrets.token_hex(16)
+        now = time.time()
+        operation: Dict[str, Any] = {
+            "operation_id": operation_id, "actor_key_id": actor_key_id,
+            "organization_id": organization_id, "tenant_id": tenant_id,
+            "idempotency_hash": idem_hash, "request_hash": request_hash,
+            "action": "API_KEY_REVOKE", "outcome": "REVOKED",
+            "target_key_id": key_id, "replacement_key_id": None,
+            "result_json": json.dumps(
+                {"key_id": key_id}, sort_keys=True, separators=(",", ":")
+            ),
+            "secret_key_id": None, "secret_nonce": None, "secret_ciphertext": None,
+            "secret_expires_at": None, "route": route, "client_ip": client_ip,
+            "timestamp": now,
+        }
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if not self._is_postgres:
+                cur.execute("BEGIN IMMEDIATE")
+            else:
+                self._set_auth_context(cur, organization_id)
+            existing = self._lookup_key_operation(
+                cur, actor_key_id, idem_hash, organization_id, tenant_id
+            )
+            if existing:
+                conn.rollback()
+                if existing.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(existing, replayed=True, include_secret=False)
+            if self._is_postgres:
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)", (key_id,)
+                )
+                row = cur.fetchone()
+                changed = bool(row[0]) if row else False
+            else:
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 "
+                    "WHERE key_id = ? AND organization_id = ? AND is_active = 1",
+                    (key_id, organization_id),
+                )
+                changed = cur.rowcount > 0
+            operation["outcome"] = "REVOKED" if changed else "ALREADY_REVOKED"
+            operation["result_json"] = json.dumps(
+                {"key_id": key_id, "status": operation["outcome"]},
+                sort_keys=True, separators=(",", ":"),
+            )
+            saved = self._record_key_operation(cur, operation)
+            if saved.get("created") is False:
+                conn.rollback()
+                if saved.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(saved, replayed=True, include_secret=False)
+            conn.commit()
+            if changed:
+                with self._auth_lock:
+                    self._auth_cache_epoch += 1
+                self._evict_cached_key(key_id)
+            return self._operation_response(saved, replayed=False, include_secret=False)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
+
+    def rotate_api_key_operation(
+        self, *, old: Dict[str, Any], actor_key_id: str,
+        idempotency_key: str, route: str, client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Atomically create a replacement, revoke the old key, and record evidence."""
+        organization_id = str(old.get("organization_id") or "")
+        tenant_id = str(old.get("tenant_id") or "")
+        if not organization_id or not tenant_id:
+            raise ValueError("The target API key has no valid organization/tenant binding.")
+        idem_hash = self._idempotency_digest(idempotency_key)
+        request_hash = self._operation_request_hash(
+            {"action": "API_KEY_ROTATE", "key_id": old.get("key_id"),
+             "organization_id": organization_id, "project_id": old.get("project_id"),
+             "tenant_id": tenant_id, "scopes": old.get("scopes"),
+             "role": old.get("role"), "expires_at": old.get("expires_at")}
+        )
+        operation_id = "op_" + secrets.token_hex(16)
+        now = time.time()
+        original_expiry = old.get("expires_at")
+        ttl_days: Optional[float] = None
+        if original_expiry is not None:
+            remaining = float(original_expiry) - now - 1.0
+            if not math.isfinite(remaining) or remaining <= 0:
+                raise ValueError("An expired or invalid API key cannot be rotated.")
+            ttl_days = remaining / 86400.0
+        token, replacement = self._new_api_key_material(
+            str(old.get("name") or "rotated"), organization_id,
+            str(old.get("project_id") or "proj_default"), tenant_id,
+            list(old.get("scopes") or []), str(old.get("role") or "developer"),
+            ttl_days, old.get("owner_id") or actor_key_id,
+        )
+        secret_key_id, secret_nonce, secret_ciphertext = self._encrypt_operation_secret(
+            token, operation_id, actor_key_id, tenant_id, "API_KEY_ROTATE", request_hash
+        )
+        result_json = json.dumps(
+            {
+                "old_key_id": str(old["key_id"]), "key_id": replacement.key_id,
+                "name": replacement.name, "organization_id": replacement.organization_id,
+                "project_id": replacement.project_id, "tenant_id": replacement.tenant_id,
+                "scopes": replacement.scopes, "role": replacement.role,
+                "expires_at": replacement.expires_at, "created_at": replacement.created_at,
+                "owner_id": replacement.owner_id,
+            },
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+        operation = {
+            "operation_id": operation_id, "actor_key_id": actor_key_id,
+            "organization_id": organization_id, "tenant_id": tenant_id,
+            "idempotency_hash": idem_hash, "request_hash": request_hash,
+            "action": "API_KEY_ROTATE", "outcome": "ROTATED",
+            "target_key_id": str(old["key_id"]),
+            "replacement_key_id": replacement.key_id,
+            "result_json": result_json, "secret_key_id": secret_key_id,
+            "secret_nonce": secret_nonce, "secret_ciphertext": secret_ciphertext,
+            "secret_expires_at": now + 86400.0, "route": route,
+            "client_ip": client_ip, "timestamp": now,
+        }
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if not self._is_postgres:
+                cur.execute("BEGIN IMMEDIATE")
+            else:
+                system_scope = (
+                    tenant_id == "*" or replacement.role == "platform_admin"
+                    or bool(_ADMIN_ONLY_SCOPES.intersection(replacement.scopes))
+                )
+                self._set_auth_context(
+                    cur, None if system_scope else organization_id,
+                    system_scope=system_scope,
+                )
+            existing = self._lookup_key_operation(
+                cur, actor_key_id, idem_hash, organization_id, tenant_id
+            )
+            if existing:
+                conn.rollback()
+                if existing.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(existing, replayed=True, include_secret=True)
+            self._insert_key_in_transaction(cur, replacement)
+            if self._is_postgres:
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)", (str(old["key_id"]),)
+                )
+                row = cur.fetchone()
+                revoked = bool(row[0]) if row else False
+            else:
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 "
+                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    (str(old["key_id"]), organization_id, tenant_id),
+                )
+                revoked = cur.rowcount > 0
+            if not revoked:
+                raise APIKeyOperationConflict(
+                    "The target API key changed concurrently; rotation was not committed."
+                )
+            saved = self._record_key_operation(cur, operation)
+            if saved.get("created") is False:
+                conn.rollback()
+                if saved.get("request_hash") != request_hash:
+                    raise APIKeyOperationConflict(
+                        "This Idempotency-Key was already used with a different request."
+                    )
+                return self._operation_response(saved, replayed=True, include_secret=True)
+            conn.commit()
+            with self._auth_lock:
+                self._auth_cache_epoch += 1
+            self._evict_cached_key(str(old["key_id"]))
+            return self._operation_response(saved, replayed=False, include_secret=True)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
 
     def generate_api_key(
         self,
