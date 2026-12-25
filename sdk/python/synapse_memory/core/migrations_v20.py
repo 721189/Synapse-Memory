@@ -101,14 +101,19 @@ def _m20_create_operations_postgres(
     if not _IDENT_RE.fullmatch(runtime):
         raise RuntimeError("migration v20 received an invalid runtime role identifier")
     cur.execute(
-        "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = %s",
+        "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, "
+        "r.rolinherit, r.rolreplication, EXISTS ("
+        "SELECT 1 FROM pg_catalog.pg_auth_members membership "
+        "WHERE membership.member = r.oid) "
+        "FROM pg_catalog.pg_roles r WHERE r.rolname = %s",
         (migration_role,),
     )
     owner_attributes = cur.fetchone()
-    if owner_attributes is None or bool(owner_attributes[0]) or bool(owner_attributes[1]):
+    if owner_attributes is None or any(bool(value) for value in owner_attributes):
         raise RuntimeError(
-            "migration v20 owner must be neither SUPERUSER nor BYPASSRLS; "
-            "SECURITY DEFINER functions must remain subject to operation-ledger RLS"
+            "migration v20 owner must be non-superuser, NOBYPASSRLS, "
+            "NOCREATEROLE, NOCREATEDB, NOINHERIT, NOREPLICATION and have "
+            "no additional role memberships"
         )
     cur.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (runtime,))
     if cur.fetchone() is None:
