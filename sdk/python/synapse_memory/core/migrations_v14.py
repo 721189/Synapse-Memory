@@ -462,6 +462,34 @@ def m14_auth_table_isolation_postgres(cur: Any) -> None:
                 f"TO {runtime_ident}"
             )
 
+        # Verify every privileged entry point after CREATE/ALTER/GRANT. A
+        # successful DDL statement is not sufficient evidence that the final
+        # owner, fixed search_path, or PUBLIC ACL is safe.
+        signature = f"public.{function_name}({identity_args})"
+        execution_role = runtime_role if runtime_role_exists else migration_role
+        cur.execute(
+            "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+            "p.proconfig, pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+            "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+            "pg_catalog.acldefault('f', p.proowner))) acl "
+            "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+            "FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(%s)",
+            (execution_role, signature),
+        )
+        function_state = cur.fetchone()
+        if (
+            not function_state
+            or not bool(function_state[0])
+            or function_state[1] != migration_role
+            or list(function_state[2] or []) != ["search_path=pg_catalog"]
+            or not bool(function_state[3])
+            or bool(function_state[4])
+        ):
+            raise RuntimeError(
+                "v14 auth function failed owner/path/execute/PUBLIC ACL verification: "
+                + signature
+            )
+
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.api_keys FROM PUBLIC")
     cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_audit_logs FROM PUBLIC")
     cur.execute(
