@@ -706,6 +706,11 @@ class SecurityManager:
                             "WHERE operation_id IS NOT NULL")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
                             "ON auth_key_operations(tenant_id, created_at DESC)")
+                cur.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_key_operations_one_pending_rotation "
+                    "ON auth_key_operations(target_key_id) "
+                    "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION'"
+                )
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_keys_tenant ON api_keys(tenant_id)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON auth_audit_logs(timestamp DESC)")
