@@ -208,6 +208,43 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertEqual(new_validated.organization_id, "org_alpha")
         self.assertEqual(new_validated.project_id, "proj_1")
 
+    def test_revoke_api_key_honors_supplied_organization_boundary(self):
+        _token_a, _key_a = self.auth.generate_api_key(
+            name="org-alpha-key",
+            organization_id="org_alpha",
+            project_id="proj_1",
+            tenant_id="tenant_alpha",
+            scopes=["memories:read"],
+            role="developer",
+        )
+        token_b, key_b = self.auth.generate_api_key(
+            name="org-beta-key",
+            organization_id="org_beta",
+            project_id="proj_2",
+            tenant_id="tenant_beta",
+            scopes=["memories:read"],
+            role="developer",
+        )
+
+        # A caller scoped to org_alpha must not revoke an org_beta key by ID.
+        self.assertFalse(
+            self.auth.revoke_api_key(key_b.key_id, organization_id="org_alpha")
+        )
+        valid_b, _, reason_b = self.auth.validate_api_key(
+            token=token_b, requested_tenant_id="tenant_beta"
+        )
+        self.assertTrue(valid_b, reason_b)
+
+        # The same target can be revoked when the supplied organization matches.
+        self.assertTrue(
+            self.auth.revoke_api_key(key_b.key_id, organization_id="org_beta")
+        )
+        valid_b_after, _, reason_after = self.auth.validate_api_key(
+            token=token_b, requested_tenant_id="tenant_beta"
+        )
+        self.assertFalse(valid_b_after)
+        self.assertIn("revoked", reason_after.lower())
+
     def test_security_manager_fail_closed_on_postgres_unavailable(self):
         with self.assertRaises(RuntimeError):
             SecurityManager(
