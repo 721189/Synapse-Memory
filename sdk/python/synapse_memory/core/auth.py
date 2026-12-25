@@ -1679,7 +1679,7 @@ class SecurityManager:
             "operation_id": operation_id, "actor_key_id": actor_key_id,
             "organization_id": organization_id, "tenant_id": tenant_id,
             "idempotency_hash": idem_hash, "request_hash": request_hash,
-            "action": "API_KEY_ROTATE", "outcome": "ROTATED",
+            "action": "API_KEY_ROTATE", "outcome": "PENDING_CONFIRMATION",
             "target_key_id": str(old["key_id"]),
             "replacement_key_id": replacement.key_id,
             "result_json": result_json, "secret_key_id": secret_key_id,
@@ -1711,24 +1711,20 @@ class SecurityManager:
                         "This Idempotency-Key was already used with a different request."
                     )
                 return self._operation_response(existing, replayed=True, include_secret=True)
-            self._insert_key_in_transaction(cur, replacement)
-            if self._is_postgres:
+            if not self._is_postgres:
                 cur.execute(
-                    "SELECT public.synapse_auth_revoke_key(%s)", (str(old["key_id"]),)
-                )
-                row = cur.fetchone()
-                revoked = bool(row[0]) if row else False
-            else:
-                cur.execute(
-                    "UPDATE api_keys SET is_active = 0 "
-                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    "SELECT is_active FROM api_keys "
+                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ?",
                     (str(old["key_id"]), organization_id, tenant_id),
                 )
-                revoked = cur.rowcount > 0
-            if not revoked:
-                raise APIKeyOperationConflict(
-                    "The target API key changed concurrently; rotation was not committed."
-                )
+                old_state = cur.fetchone()
+                if old_state is None or not bool(old_state[0]):
+                    raise APIKeyOperationConflict(
+                        "The target API key changed concurrently; rotation was not prepared."
+                    )
+            self._insert_key_in_transaction(cur, replacement)
+            # The old key intentionally remains active until the replacement
+            # proves possession through confirm_key_rotation_operation().
             saved = self._record_key_operation(cur, operation)
             if saved.get("created") is False:
                 conn.rollback()
@@ -1738,9 +1734,6 @@ class SecurityManager:
                     )
                 return self._operation_response(saved, replayed=True, include_secret=True)
             conn.commit()
-            with self._auth_lock:
-                self._auth_cache_epoch += 1
-            self._evict_cached_key(str(old["key_id"]))
             return self._operation_response(saved, replayed=False, include_secret=True)
         except Exception:
             try:
