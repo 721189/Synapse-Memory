@@ -56,25 +56,58 @@ class TestGranularAuthzScopes(unittest.TestCase):
     def tearDown(self):
         for token, record in self._tokens:
             try:
-                security_manager.revoke_api_key(
-                    record.key_id, organization_id=record.organization_id
-                )
+                if security_manager.fail_closed:
+                    security_manager.revoke_api_key_operation(
+                        key_id=record.key_id,
+                        organization_id=record.organization_id,
+                        tenant_id=record.tenant_id,
+                        actor_key_id="key_env_master",
+                        idempotency_key="test-cleanup-" + uuid.uuid4().hex,
+                        route="/tests/authz/cleanup",
+                    )
+                else:
+                    security_manager.revoke_api_key(
+                        record.key_id, organization_id=record.organization_id
+                    )
             except Exception:
                 pass
 
     def mint(self, *, org="org_issue118", project="proj_issue118",
              tenant="tenant_issue118_a", role="workspace_admin", scopes=None,
              ttl_days=365, owner_id=None):
-        token, record = security_manager.generate_api_key(
-            name=f"issue118-{uuid.uuid4().hex[:10]}",
-            organization_id=org,
-            project_id=project,
-            tenant_id=tenant,
-            scopes=scopes or ["memories:read"],
-            role=role,
-            ttl_days=ttl_days,
-            owner_id=owner_id,
-        )
+        name = f"issue118-{uuid.uuid4().hex[:10]}"
+        if security_manager.fail_closed:
+            operation = security_manager.create_api_key_operation(
+                name=name, organization_id=org, project_id=project,
+                tenant_id=tenant, scopes=scopes or ["memories:read"],
+                role=role, ttl_days=ttl_days, owner_id=owner_id,
+                actor_key_id="key_env_master",
+                idempotency_key="test-mint-" + uuid.uuid4().hex,
+                route="/tests/authz/mint",
+            )
+            token = operation["api_key"]
+            data = operation["result"]
+            record = APIKeyRecord(
+                key_id=data["key_id"],
+                key_hash=security_manager.hash_secret(token),
+                name=data["name"],
+                organization_id=data["organization_id"],
+                project_id=data["project_id"],
+                tenant_id=data["tenant_id"],
+                scopes=data["scopes"],
+                role=data["role"],
+                is_active=True,
+                expires_at=data.get("expires_at"),
+                created_at=data["created_at"],
+                last_used_at=None,
+                owner_id=data.get("owner_id"),
+            )
+        else:
+            token, record = security_manager.generate_api_key(
+                name=name, organization_id=org, project_id=project,
+                tenant_id=tenant, scopes=scopes or ["memories:read"],
+                role=role, ttl_days=ttl_days, owner_id=owner_id,
+            )
         self._tokens.append((token, record))
         return token, record
 
@@ -304,7 +337,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
     def test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune(self):
-        token, _ = self.mint(
+        token, principal = self.mint(
             org="org_system",
             project="proj_root",
             tenant="*",
@@ -1216,7 +1249,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
             1,
         )
         security_manager.revoke_api_key(
-            rotation_data["key_id"], organization_id=target.organization_id
+            data["key_id"], organization_id=target.organization_id
         )
 
     def test_rotation_cannot_resurrect_a_revoked_key(self):
