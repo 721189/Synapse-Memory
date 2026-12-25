@@ -137,6 +137,19 @@ def m18_subject_attribution_policy_postgres(
             "REVOKE ALL ON TABLE synapse_private.subject_attribution_policy FROM "
             + runtime_ident
         )
+        cur.execute(
+            "SELECT pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE') "
+            "OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['SELECT','INSERT',"
+            "'UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS requested(privilege) "
+            "WHERE pg_catalog.has_table_privilege(%s, "
+            "'synapse_private.subject_attribution_policy', requested.privilege))",
+            (configured_runtime, configured_runtime),
+        )
+        runtime_policy_access = cur.fetchone()
+        if runtime_policy_access and bool(runtime_policy_access[0]):
+            raise RuntimeError(
+                "runtime role retains access to the private subject-attribution policy"
+            )
 
     cur.execute(
         """
