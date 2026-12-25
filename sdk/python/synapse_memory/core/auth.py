@@ -20,14 +20,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("SynapseSecurity")
 
+
 class APIKeyOperationConflict(ValueError):
     """An idempotency key was reused for a different operation or scope."""
+
 
 class APIKeyOperationRecoveryExpired(RuntimeError):
     """The committed operation exists, but its encrypted one-time secret expired."""
 
+
 class APIKeyOperationOutcomeUnknown(RuntimeError):
     """The commit outcome could not be resolved; retry with the same idempotency key."""
+
 
 def _safe_error_type(error: BaseException) -> str:
     """Return only an exception class label; messages may contain secrets or data."""
@@ -45,7 +49,10 @@ except ImportError:
     pool = None
     RealDictCursor = None
 
+
 @dataclass
+
+
 class APIKeyRecord:
     key_id: str
     key_hash: str
@@ -64,7 +71,10 @@ class APIKeyRecord:
     # owner_id is not currently an independent authorization boundary.
     owner_id: Optional[str] = None
 
+
 @dataclass
+
+
 class AuthAuditLog:
     id: str
     timestamp: float
@@ -163,8 +173,10 @@ _IP_RATE_MAX_FAILURES = 15
 # Max failed-lookup audit rows written per IP per window (caps log flooding).
 _IP_MAX_FAILED_AUDITS = 5
 
+
 def _role_rank(role: str) -> int:
     return _ROLE_RANK.get(role, 0)
+
 
 def _can_delegate(role_a: str, role_b: str) -> Tuple[bool, str]:
     """Return (allowed, reason): caller with role_a may only delegate to role_b
@@ -177,6 +189,7 @@ def _can_delegate(role_a: str, role_b: str) -> Tuple[bool, str]:
     if rank_b == 5 and role_a not in ("platform_admin",):
         return False, "Only platform_admin may mint platform-wide keys."
     return True, "Delegate check passed"
+
 
 def normalize_role(principal: APIKeyRecord) -> str:
     """Resolve a key's stored role to its effective canonical role.
@@ -197,6 +210,7 @@ def normalize_role(principal: APIKeyRecord) -> str:
         return stored
     return "member"
 
+
 def _role_from_scoped_key(principal: APIKeyRecord) -> str:
     # Backward-compatible alias: effective role always derives from the
     # stored role + binding, never defaults to workspace_admin.
@@ -208,13 +222,16 @@ def _role_from_scoped_key(principal: APIKeyRecord) -> str:
 # says "admin" is evaluated as workspace_admin unless its binding is a system
 # binding. This is the single place where "what may this key do" is decided.
 
+
 def effective_role(principal: APIKeyRecord) -> str:
     """The one canonical role for a principal (see normalize_role)."""
     return normalize_role(principal)
 
+
 def is_platform_admin(principal: APIKeyRecord) -> bool:
     """Only the canonical platform_admin may act across tenants."""
     return effective_role(principal) == "platform_admin"
+
 
 def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional[str]) -> bool:
     """Whether ``principal`` may act on ``requested_tenant``.
@@ -235,6 +252,7 @@ def tenant_selection_allowed(principal: APIKeyRecord, requested_tenant: Optional
     if not requested_tenant:
         return True
     return bool(bound) and requested_tenant == bound
+
 
 def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> bool:
     """Whether the key's scopes satisfy ``required_scope``.
@@ -286,6 +304,7 @@ def scope_satisfied(principal: APIKeyRecord, required_scope: Optional[str]) -> b
         and required_scope != "memories:trust"
     )
 
+
 def can_assign_memory_trust(principal: APIKeyRecord, trust_level: str) -> bool:
     """Allow ordinary writers to submit unverified/low trust only.
 
@@ -299,6 +318,7 @@ def can_assign_memory_trust(principal: APIKeyRecord, trust_level: str) -> bool:
         return "memories:trust" in set(principal.scopes or ())
     return False
 
+
 def canonicalize_role(role: Optional[str]) -> str:
     """Validate a role for *minting*; raises ValueError outside the allow-list."""
     candidate = (role or "").strip()
@@ -308,6 +328,7 @@ def canonicalize_role(role: Optional[str]) -> str:
         )
     return candidate
 
+
 def canonicalize_scopes(scopes: Optional[List[str]]) -> List[str]:
     """Validate scopes for *minting*; raises ValueError outside the allow-list."""
     if scopes is None:
@@ -316,6 +337,7 @@ def canonicalize_scopes(scopes: Optional[List[str]]) -> List[str]:
     if unknown:
         raise ValueError(f"Unknown scope(s) {unknown}; allowed: {sorted(_KNOWN_SCOPES)}")
     return list(scopes)
+
 
 def can_create_api_key(
     principal: APIKeyRecord,
@@ -398,6 +420,7 @@ def can_create_api_key(
         return False, f"Workspace boundary violation. Caller bound to workspace {principal.tenant_id}, target {target_workspace}."
 
     return True, "Key mint permission granted."
+
 
 class SecurityManager:
     """
@@ -1284,7 +1307,7 @@ class SecurityManager:
                     str(operation["request_hash"]),
                 ),
             )
-        except (KeyError, ValueError, TypeError, InvalidTag) as exc:
+        except (KeyError, ValueError, TypeError, InvalidTag):
             raise RuntimeError(
                 "The stored API-key recovery envelope failed authentication."
             ) from None
