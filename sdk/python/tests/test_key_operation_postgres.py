@@ -565,11 +565,15 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             confirm_future = executor.submit(confirm)
             expiry_future = executor.submit(recover_or_expire)
-            confirmed = confirm_future.result(timeout=20)
+            try:
+                confirmed = confirm_future.result(timeout=20)
+                self.assertEqual(confirmed["status"], "EXPIRED")
+            except PermissionError:
+                # Expiry may win the race and deactivate the replacement
+                # before confirmation verifies possession.
+                pass
             with self.assertRaises(APIKeyOperationRecoveryExpired):
                 expiry_future.result(timeout=20)
-
-        self.assertEqual(confirmed["status"], "EXPIRED")
         outcome = self._admin_rows(
             "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
             (pending["operation_id"],),
