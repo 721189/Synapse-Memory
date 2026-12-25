@@ -319,7 +319,8 @@ def _m20_create_operations_postgres(
                     OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}$'
                     OR length(p_secret_ciphertext) < 16
                     OR length(p_secret_ciphertext) > 4096
-                    OR p_secret_ciphertext !~ '^[A-Za-z0-9_=-]+                    OR p_secret_key_id !~ '^[A-Za-z0-9_.-]{1,64}$'
+                    OR p_secret_ciphertext !~ '^[A-Za-z0-9_=-]+$'
+                    OR p_secret_key_id !~ '^[A-Za-z0-9_.-]{1,64}$'
                )) THEN
                 RETURN pg_catalog.jsonb_build_object('denied', TRUE);
             END IF;
