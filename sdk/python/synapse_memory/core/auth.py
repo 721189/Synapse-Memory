@@ -2121,9 +2121,14 @@ class SecurityManager:
                     )
                 status_value = result.get("status")
                 old_key_id = result.get("old_key_id")
-                if status_value not in ("ROTATED", "EXPIRED", "PENDING_CONFIRMATION"):
+                if status_value not in ("ROTATED", "EXPIRED", "PENDING_CONFIRMATION", "ABORTED"):
                     raise RuntimeError("Database returned an unknown rotation state.")
                 conn.commit()
+                if result.get("status") == "ABORTED":
+                    self._evict_cached_key(replacement_key_id)
+                    raise APIKeyOperationConflict(
+                        "The original API key was revoked before rotation confirmation."
+                    )
                 if result.get("status") == "ROTATED" and result.get("old_key_id"):
                     with self._auth_lock:
                         self._auth_cache_epoch += 1
@@ -2172,6 +2177,53 @@ class SecurityManager:
                     "status": current_status, "operation_id": operation_id,
                     "old_key_id": old_key_id, "replacement_key_id": replacement_key_id,
                 }
+
+            old_state = cur.execute(
+                "SELECT is_active FROM api_keys "
+                "WHERE key_id = ? AND organization_id = ? AND tenant_id = ?",
+                (old_key_id, organization_id, tenant_id),
+            ).fetchone()
+            if old_state is None or not bool(old_state["is_active"]):
+                cur.execute(
+                    "UPDATE api_keys SET is_active = 0 "
+                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ?",
+                    (replacement_key_id, organization_id, tenant_id),
+                )
+                cur.execute(
+                    "UPDATE auth_key_operations SET outcome = 'ABORTED', "
+                    "secret_key_id = NULL, secret_nonce = NULL, secret_ciphertext = NULL, "
+                    "secret_expires_at = NULL, updated_at = ? "
+                    "WHERE operation_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                    (timestamp, operation_id),
+                )
+                if cur.rowcount != 1:
+                    raise APIKeyOperationConflict("Rotation operation changed concurrently.")
+                metadata = json.dumps(
+                    {
+                        "operation_id": operation_id,
+                        "target_key_id": old_key_id,
+                        "replacement_key_id": replacement_key_id,
+                        "reason": "original_key_revoked_before_confirmation",
+                    },
+                    sort_keys=True, separators=(",", ":"),
+                )
+                cur.execute(
+                    "INSERT INTO auth_audit_logs "
+                    "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                    "client_ip, metadata_json, operation_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        "audit_" + operation_id + "_aborted",
+                        timestamp, replacement_key_id, tenant_id, route,
+                        "API_KEY_ROTATE", "API_KEY_ROTATE:ABORTED",
+                        client_ip, metadata, operation_id,
+                    ),
+                )
+                conn.commit()
+                self._evict_cached_key(replacement_key_id)
+                raise APIKeyOperationConflict(
+                    "The original API key was revoked before rotation confirmation."
+                )
 
             expired_at = operation.get("secret_expires_at")
             final_status = "ROTATED"
