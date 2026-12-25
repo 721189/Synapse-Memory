@@ -408,7 +408,8 @@ class TestVerificationLogic(unittest.TestCase):
         self.assertIn("synapse_auth_confirm_key_rotation", source)
         self.assertIn("synapse_auth_expire_pending_key_rotation", source)
         self.assertIn('["search_path=pg_catalog"]', source)
-        self.assertIn("not PUBLIC-executable", source)
+        self.assertIn("executable by PUBLIC", source)
+        self.assertIn("has_function_privilege", source)
 
     def test_evaluate_role_row_flags_superuser_and_bypassrls(self):
         clean = (False, False, False, False, True, False, False)
