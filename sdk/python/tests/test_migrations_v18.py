@@ -39,6 +39,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin",),
             (0,),
             (1,),
+            (False,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
@@ -79,6 +80,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
             ("synapse_admin",),
             (0,),
             (True,),
+            (False,),
             (
                 "A", 7, True, "synapse_admin", ["search_path=pg_catalog"],
                 False, "synapse_require_subject_attribution", True, "",
