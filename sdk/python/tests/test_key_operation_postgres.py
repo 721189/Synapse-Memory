@@ -511,6 +511,83 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         )[0][0]
         self.assertEqual(audit_count, 1)
 
+    def test_expiry_and_confirmation_race_commits_one_terminal_transition(self):
+        created = self._create("postgres-create-before-expiry-confirm-race-0001")
+        result = created["result"]
+        old = {
+            "key_id": result["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": result["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "role": result["role"],
+            "is_active": True,
+            "expires_at": result["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        idem = "postgres-expiry-confirm-race-0001"
+        pending = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id=self.actor_key_id,
+            idempotency_key=idem, route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+        replacement_hash = SecurityManager.hash_secret(pending["api_key"])
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    "WHERE operation_id = %s", (pending["operation_id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        barrier = threading.Barrier(2)
+        def confirm():
+            barrier.wait(timeout=10)
+            return self.manager.confirm_api_key_rotation_operation(
+                operation_id=pending["operation_id"],
+                replacement_key_id=replacement_id,
+                replacement_key_hash=replacement_hash,
+                organization_id=self.organization_id, tenant_id=self.tenant_id,
+                route="/api/auth/keys/operations/confirm",
+            )
+        def recover_or_expire():
+            barrier.wait(timeout=10)
+            return self.manager.rotate_api_key_operation(
+                old=old, actor_key_id=self.actor_key_id,
+                idempotency_key=idem, route="/api/auth/keys/rotate",
+            )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            confirm_future = executor.submit(confirm)
+            expiry_future = executor.submit(recover_or_expire)
+            confirmed = confirm_future.result(timeout=20)
+            with self.assertRaises(APIKeyOperationRecoveryExpired):
+                expiry_future.result(timeout=20)
+
+        self.assertEqual(confirmed["status"], "EXPIRED")
+        outcome = self._admin_rows(
+            "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+            (pending["operation_id"],),
+        )[0][0]
+        self.assertEqual(outcome, "EXPIRED")
+        audit_count = self._admin_rows(
+            "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s "
+            "AND outcome = 'API_KEY_ROTATE:EXPIRED'",
+            (pending["operation_id"],),
+        )[0][0]
+        self.assertEqual(audit_count, 1)
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {
+            old["key_id"]: 1, replacement_id: 0,
+        })
+
     def test_new_rotation_expires_stale_pending_replacement_first(self):
         created = self._create("postgres-create-before-stale-rotate-0001")
         result = created["result"]
