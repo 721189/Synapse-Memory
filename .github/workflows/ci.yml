@@ -191,10 +191,35 @@ jobs:
             -c "CREATE EXTENSION IF NOT EXISTS vector;" \
             -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
 
+      - name: Provision least-privilege roles for 3072 test
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+
+      - name: Migrate 3072 schema as admin role
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_3072
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_APPLY_DB_SCHEMA: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=3072, fail_closed=True, admin_role='synapse_admin', runtime_role='synapse_app'); print('3072 schema provisioned; connected =', s.is_connected)"
+
       - name: Verify 3072-dimensional halfvec HNSW path with synthetic data
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_3072
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_APPLY_DB_SCHEMA: "false"
+          SYNAPSE_ALLOW_DB_FALLBACK: "false"
           SYNAPSE_LIVE_PGVECTOR_3072: "1"
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
           SYNAPSE_API_KEY: "syn_live_ci_test_key"
