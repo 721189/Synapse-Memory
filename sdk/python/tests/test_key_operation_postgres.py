@@ -449,7 +449,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         self.assertEqual(expired, "EXPIRED")
         old_replacement = self._admin_rows(
             "SELECT is_active FROM public.api_keys WHERE key_id = %s",
-            (first["replacement_key_id"],),
+            (first["result"]["key_id"],),
         )[0][0]
         self.assertEqual(old_replacement, 0)
         old_state = self._admin_rows(
