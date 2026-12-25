@@ -1,0 +1,404 @@
+"""Schema v20: transactionally durable, idempotent API-key lifecycle operations."""
+
+import os
+import re
+from typing import Any
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+
+def _m20_create_operations_sqlite(cur: Any) -> None:
+    """Create the durable operation ledger and bind audit rows to operations."""
+    columns = {row[1] for row in cur.execute("PRAGMA table_info(auth_audit_logs)").fetchall()}
+    if "operation_id" not in columns:
+        cur.execute("ALTER TABLE auth_audit_logs ADD COLUMN operation_id TEXT")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_key_operations (
+            operation_id TEXT PRIMARY KEY,
+            actor_key_id TEXT NOT NULL,
+            organization_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            idempotency_hash TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('API_KEY_CREATE', 'API_KEY_REVOKE', 'API_KEY_ROTATE')),
+            outcome TEXT NOT NULL,
+            target_key_id TEXT,
+            replacement_key_id TEXT,
+            result_json TEXT NOT NULL,
+            secret_key_id TEXT,
+            secret_nonce TEXT,
+            secret_ciphertext TEXT,
+            secret_expires_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            UNIQUE(actor_key_id, idempotency_hash)
+        )
+        """
+    )
+    cur.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
+        "ON auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
+        "ON auth_key_operations(tenant_id, created_at DESC)"
+    )
+
+
+def _m20_create_operations_postgres(
+    cur: Any,
+    expected_admin_role: str | None = None,
+    runtime_role: str | None = None,
+) -> None:
+    """Create a migration-owned operation ledger and narrow SECDEF interfaces."""
+    cur.execute("SELECT session_user, current_user")
+    row = cur.fetchone()
+    session_role, migration_role = row if row else (None, None)
+    expected_admin = (
+        expected_admin_role
+        or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    ).strip()
+    if (
+        not isinstance(migration_role, str)
+        or migration_role != expected_admin
+        or session_role != expected_admin
+        or not _IDENT_RE.fullmatch(migration_role)
+    ):
+        raise RuntimeError(
+            "migration v20 must connect directly as the configured database admin role"
+        )
+
+    runtime = (
+        runtime_role
+        or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+    ).strip()
+    if not _IDENT_RE.fullmatch(runtime):
+        raise RuntimeError("migration v20 received an invalid runtime role identifier")
+    cur.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (runtime,))
+    if cur.fetchone() is None:
+        raise RuntimeError("configured PostgreSQL runtime role must exist before migration v20")
+
+    cur.execute(
+        "ALTER TABLE public.auth_audit_logs "
+        "ADD COLUMN IF NOT EXISTS operation_id VARCHAR(128)"
+    )
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS public.auth_key_operations (
+            operation_id VARCHAR(128) PRIMARY KEY,
+            actor_key_id VARCHAR(128) NOT NULL,
+            organization_id VARCHAR(128) NOT NULL,
+            tenant_id VARCHAR(128) NOT NULL,
+            idempotency_hash VARCHAR(64) NOT NULL,
+            request_hash VARCHAR(64) NOT NULL,
+            action VARCHAR(64) NOT NULL
+                CHECK (action IN ('API_KEY_CREATE', 'API_KEY_REVOKE', 'API_KEY_ROTATE')),
+            outcome VARCHAR(64) NOT NULL,
+            target_key_id VARCHAR(128),
+            replacement_key_id VARCHAR(128),
+            result_json TEXT NOT NULL,
+            secret_key_id VARCHAR(64),
+            secret_nonce VARCHAR(64),
+            secret_ciphertext TEXT,
+            secret_expires_at DOUBLE PRECISION,
+            created_at DOUBLE PRECISION NOT NULL,
+            updated_at DOUBLE PRECISION NOT NULL,
+            CONSTRAINT auth_key_operations_actor_idempotency_unique
+                UNIQUE (actor_key_id, idempotency_hash)
+        )
+    """)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
+        "ON public.auth_key_operations(tenant_id, created_at DESC)"
+    )
+    cur.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_audit_operation_id_unique "
+        "ON public.auth_audit_logs(operation_id) WHERE operation_id IS NOT NULL"
+    )
+
+    # Runtime gets no direct table privileges. Only the migration-owned functions
+    # below can read/write operation envelopes, and they check signed org context.
+    cur.execute("ALTER TABLE public.auth_key_operations ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE public.auth_key_operations NO FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS auth_key_operations_tenant_policy ON public.auth_key_operations")
+    cur.execute("""
+        CREATE POLICY auth_key_operations_tenant_policy
+        ON public.auth_key_operations
+        FOR ALL
+        USING (public.synapse_auth_context_valid(organization_id))
+        WITH CHECK (public.synapse_auth_context_valid(organization_id))
+    """)
+    cur.execute("ALTER TABLE public.auth_key_operations OWNER TO " + migration_role)
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_key_operations FROM PUBLIC")
+    cur.execute("REVOKE ALL PRIVILEGES ON TABLE public.auth_key_operations FROM " + runtime)
+
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_lookup_key_operation(
+            p_actor_key_id text, p_idempotency_hash text,
+            p_organization_id text, p_tenant_id text
+        )
+        RETURNS jsonb
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_operation_lookup$
+        DECLARE
+            v_operation public.auth_key_operations%ROWTYPE;
+        BEGIN
+            IF p_actor_key_id IS NULL OR length(p_actor_key_id) > 128
+               OR p_idempotency_hash IS NULL OR p_idempotency_hash !~ '^[0-9a-f]{64}$'
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
+               OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN NULL;
+            END IF;
+            SELECT * INTO v_operation
+              FROM public.auth_key_operations
+             WHERE actor_key_id = p_actor_key_id
+               AND idempotency_hash = p_idempotency_hash;
+            IF NOT FOUND THEN
+                RETURN NULL;
+            END IF;
+            IF v_operation.organization_id <> p_organization_id
+               OR v_operation.tenant_id <> p_tenant_id THEN
+                RETURN pg_catalog.jsonb_build_object('scope_conflict', TRUE);
+            END IF;
+            RETURN pg_catalog.jsonb_build_object(
+                'operation_id', v_operation.operation_id,
+                'actor_key_id', v_operation.actor_key_id,
+                'organization_id', v_operation.organization_id,
+                'tenant_id', v_operation.tenant_id,
+                'idempotency_hash', v_operation.idempotency_hash,
+                'request_hash', v_operation.request_hash,
+                'action', v_operation.action,
+                'outcome', v_operation.outcome,
+                'target_key_id', v_operation.target_key_id,
+                'replacement_key_id', v_operation.replacement_key_id,
+                'result_json', v_operation.result_json,
+                'secret_key_id', v_operation.secret_key_id,
+                'secret_nonce', v_operation.secret_nonce,
+                'secret_ciphertext', v_operation.secret_ciphertext,
+                'secret_expires_at', v_operation.secret_expires_at,
+                'created_at', v_operation.created_at
+            );
+        END;
+        $synapse_auth_operation_lookup$;
+    """)
+
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.synapse_auth_record_key_operation(
+            p_operation_id text, p_actor_key_id text,
+            p_organization_id text, p_tenant_id text,
+            p_idempotency_hash text, p_request_hash text,
+            p_action text, p_outcome text, p_target_key_id text,
+            p_replacement_key_id text, p_result_json text,
+            p_secret_key_id text, p_secret_nonce text,
+            p_secret_ciphertext text, p_secret_expires_at double precision,
+            p_route text, p_client_ip text, p_timestamp double precision
+        )
+        RETURNS jsonb
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_auth_operation_record$
+        DECLARE
+            v_existing public.auth_key_operations%ROWTYPE;
+            v_inserted_id text;
+            v_key_count integer;
+        BEGIN
+            IF p_operation_id IS NULL OR length(p_operation_id) > 128
+               OR p_actor_key_id IS NULL OR length(p_actor_key_id) > 128
+               OR p_organization_id IS NULL OR length(p_organization_id) > 128
+               OR p_tenant_id IS NULL OR length(p_tenant_id) > 128
+               OR p_idempotency_hash IS NULL OR p_idempotency_hash !~ '^[0-9a-f]{64}$'
+               OR p_request_hash IS NULL OR p_request_hash !~ '^[0-9a-f]{64}$'
+               OR p_action NOT IN ('API_KEY_CREATE', 'API_KEY_REVOKE', 'API_KEY_ROTATE')
+               OR p_outcome IS NULL OR length(p_outcome) > 64
+               OR p_result_json IS NULL OR length(p_result_json) > 8192
+               OR p_route IS NULL OR length(p_route) > 256
+               OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64)
+               OR p_timestamp IS NULL
+               OR p_timestamp::text IN ('NaN', 'Infinity', '-Infinity')
+               OR (p_secret_expires_at IS NOT NULL AND
+                   p_secret_expires_at::text IN ('NaN', 'Infinity', '-Infinity'))
+               OR NOT public.synapse_auth_context_valid(p_organization_id) THEN
+                RETURN pg_catalog.jsonb_build_object('denied', TRUE);
+            END IF;
+            IF (p_secret_ciphertext IS NULL) <> (p_secret_nonce IS NULL)
+               OR (p_secret_ciphertext IS NULL) <> (p_secret_key_id IS NULL)
+               OR (p_secret_ciphertext IS NOT NULL AND (
+                    p_secret_expires_at IS NULL OR p_secret_nonce !~ '^[A-Za-z0-9_=-]{16,64}$'
+                    OR length(p_secret_ciphertext) > 4096
+                    OR length(p_secret_key_id) > 64
+               )) THEN
+                RETURN pg_catalog.jsonb_build_object('invalid', TRUE);
+            END IF;
+
+            -- Ensure the affected key rows really belong to the signed org and
+            -- the exact tenant being attributed. This also rejects mismatched
+            -- actor-supplied tenant metadata before audit evidence is written.
+            IF p_action = 'API_KEY_CREATE' THEN
+                SELECT count(*) INTO v_key_count
+                  FROM public.api_keys k
+                 WHERE k.key_id = p_target_key_id
+                   AND k.organization_id = p_organization_id
+                   AND k.tenant_id = p_tenant_id;
+                IF v_key_count <> 1 OR p_replacement_key_id IS NOT NULL THEN
+                    RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
+                END IF;
+            ELSIF p_action = 'API_KEY_REVOKE' THEN
+                SELECT count(*) INTO v_key_count
+                  FROM public.api_keys k
+                 WHERE k.key_id = p_target_key_id
+                   AND k.organization_id = p_organization_id
+                   AND k.tenant_id = p_tenant_id;
+                IF v_key_count <> 1 OR p_replacement_key_id IS NOT NULL
+                   OR p_secret_ciphertext IS NOT NULL THEN
+                    RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
+                END IF;
+            ELSE
+                SELECT count(*) INTO v_key_count
+                  FROM public.api_keys k
+                 WHERE k.key_id IN (p_target_key_id, p_replacement_key_id)
+                   AND k.organization_id = p_organization_id
+                   AND k.tenant_id = p_tenant_id;
+                IF v_key_count <> 2 OR p_target_key_id IS NULL
+                   OR p_replacement_key_id IS NULL OR p_target_key_id = p_replacement_key_id THEN
+                    RETURN pg_catalog.jsonb_build_object('invalid_target', TRUE);
+                END IF;
+            END IF;
+
+            INSERT INTO public.auth_key_operations (
+                operation_id, actor_key_id, organization_id, tenant_id,
+                idempotency_hash, request_hash, action, outcome,
+                target_key_id, replacement_key_id, result_json,
+                secret_key_id, secret_nonce, secret_ciphertext,
+                secret_expires_at, created_at, updated_at
+            ) VALUES (
+                p_operation_id, p_actor_key_id, p_organization_id, p_tenant_id,
+                p_idempotency_hash, p_request_hash, p_action, p_outcome,
+                p_target_key_id, p_replacement_key_id, p_result_json,
+                p_secret_key_id, p_secret_nonce, p_secret_ciphertext,
+                p_secret_expires_at, p_timestamp, p_timestamp
+            )
+            ON CONFLICT (actor_key_id, idempotency_hash) DO NOTHING
+            RETURNING operation_id INTO v_inserted_id;
+
+            IF v_inserted_id IS NULL THEN
+                SELECT * INTO v_existing
+                  FROM public.auth_key_operations
+                 WHERE actor_key_id = p_actor_key_id
+                   AND idempotency_hash = p_idempotency_hash;
+                IF NOT FOUND OR v_existing.organization_id <> p_organization_id
+                   OR v_existing.tenant_id <> p_tenant_id THEN
+                    RETURN pg_catalog.jsonb_build_object('scope_conflict', TRUE);
+                END IF;
+                RETURN pg_catalog.jsonb_build_object(
+                    'created', FALSE,
+                    'operation_id', v_existing.operation_id,
+                    'request_hash', v_existing.request_hash,
+                    'action', v_existing.action,
+                    'outcome', v_existing.outcome,
+                    'target_key_id', v_existing.target_key_id,
+                    'replacement_key_id', v_existing.replacement_key_id,
+                    'result_json', v_existing.result_json,
+                    'secret_key_id', v_existing.secret_key_id,
+                    'secret_nonce', v_existing.secret_nonce,
+                    'secret_ciphertext', v_existing.secret_ciphertext,
+                    'secret_expires_at', v_existing.secret_expires_at
+                );
+            END IF;
+
+            INSERT INTO public.auth_audit_logs (
+                id, timestamp, key_id, tenant_id, route, action, outcome,
+                client_ip, metadata_json, operation_id
+            ) VALUES (
+                'audit_' || p_operation_id, p_timestamp, p_actor_key_id,
+                p_tenant_id, p_route, p_action, p_action || ':' || p_outcome,
+                p_client_ip,
+                pg_catalog.jsonb_build_object(
+                    'operation_id', p_operation_id,
+                    'target_key_id', p_target_key_id,
+                    'replacement_key_id', p_replacement_key_id
+                )::text,
+                p_operation_id
+            );
+            RETURN pg_catalog.jsonb_build_object(
+                'created', TRUE,
+                'operation_id', p_operation_id,
+                'request_hash', p_request_hash,
+                'action', p_action,
+                'outcome', p_outcome,
+                'target_key_id', p_target_key_id,
+                'replacement_key_id', p_replacement_key_id,
+                'result_json', p_result_json,
+                'secret_key_id', p_secret_key_id,
+                'secret_nonce', p_secret_nonce,
+                'secret_ciphertext', p_secret_ciphertext,
+                'secret_expires_at', p_secret_expires_at
+            );
+        END;
+        $synapse_auth_operation_record$;
+    """)
+
+    function_specs = (
+        (
+            "synapse_auth_lookup_key_operation",
+            "text, text, text, text",
+        ),
+        (
+            "synapse_auth_record_key_operation",
+            "text, text, text, text, text, text, text, text, text, text, text, "
+            "text, text, text, double precision, text, text, double precision",
+        ),
+    )
+    for function_name, identity_args in function_specs:
+        signature = f"public.{function_name}({identity_args})"
+        cur.execute(f"ALTER FUNCTION {signature} OWNER TO " + migration_role)
+        cur.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+        cur.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO " + runtime)
+
+    # Verify the runtime cannot bypass the functions, and every entry point is
+    # migration-owned, SECURITY DEFINER, fixed-path and non-PUBLIC.
+    cur.execute(
+        "SELECT has_table_privilege(%s, 'public.auth_key_operations', 'SELECT'), "
+        "has_table_privilege(%s, 'public.auth_key_operations', 'INSERT'), "
+        "has_table_privilege(%s, 'public.auth_key_operations', 'UPDATE'), "
+        "has_table_privilege(%s, 'public.auth_key_operations', 'DELETE')",
+        (runtime, runtime, runtime, runtime),
+    )
+    privileges = cur.fetchone()
+    if not privileges or any(bool(value) for value in privileges):
+        raise RuntimeError("v20 unexpectedly grants runtime direct access to auth_key_operations")
+
+    for function_name, identity_args in function_specs:
+        signature = f"public.{function_name}({identity_args})"
+        cur.execute(
+            "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+            "has_function_privilege(%s, p.oid, 'EXECUTE'), "
+            "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+            "pg_catalog.acldefault('f', p.proowner))) acl "
+            "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+            "FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure(%s)",
+            (runtime, signature),
+        )
+        fn = cur.fetchone()
+        if (
+            not fn or not bool(fn[0]) or fn[1] != migration_role
+            or list(fn[2] or []) != ["search_path=pg_catalog"]
+            or not bool(fn[3]) or bool(fn[4])
+        ):
+            raise RuntimeError(
+                f"v20 function failed owner/path/ACL validation: {signature}"
+            )
+
+    cur.execute(
+        "SELECT c.relowner = r.oid, c.relrowsecurity, c.relforcerowsecurity "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_roles r ON r.rolname = %s "
+        "WHERE c.oid = 'public.auth_key_operations'::pg_catalog.regclass",
+        (migration_role,),
+    )
+    table_state = cur.fetchone()
+    if not table_state or not bool(table_state[0]) or not bool(table_state[1]) or bool(table_state[2]):
+        raise RuntimeError("v20 operation table owner or RLS configuration is invalid")
