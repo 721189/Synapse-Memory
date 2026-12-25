@@ -492,6 +492,7 @@ class PGVectorMemoryStore:
                     or subject_guard[7] != "synapse_guard_subject_memory_attribution"
                     or not bool(subject_guard[8])
                     or subject_guard[9] != ""
+                    or not bool(subject_guard[11])
                 ):
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
