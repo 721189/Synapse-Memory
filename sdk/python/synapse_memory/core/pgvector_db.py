@@ -564,7 +564,7 @@ class PGVectorMemoryStore:
                     or bool(policy_security[3])
                     or not bool(policy_security[4])
                     or policy_security[5] != self.admin_role
-                    or "search_path=pg_catalog" not in str(policy_config)
+                    or list(policy_config or []) != ["search_path=pg_catalog"]
                     or not bool(policy_security[7])
                     or bool(policy_security[8])
                 ):
