@@ -54,7 +54,9 @@ class TestPGVectorMemoryStore(unittest.TestCase):
     def test_fallback_delete_refuses_subject_attributed_memory(self):
         from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
-        self.store.insert_memory({
+        # Seed a legacy/corrupt offline cache entry directly. New
+        # subject-attributed writes are deliberately rejected while offline.
+        self.store._fallback_cache["subject_memory"] = {
             "id": "subject_memory",
             "tenant_id": "tenant-a",
             "subject_ref": "v1:" + "a" * 64,
@@ -64,7 +66,7 @@ class TestPGVectorMemoryStore(unittest.TestCase):
             "confidence": 0.9,
             "created_at": 100.0,
             "embedding": [0.1] * 128,
-        })
+        }
         with self.assertRaises(SubjectErasureRequiredError):
             self.store.delete_memory("subject_memory", tenant_id="tenant-a")
         self.assertIsNotNone(
@@ -83,7 +85,9 @@ class TestPGVectorMemoryStore(unittest.TestCase):
             "created_at": 100.0,
             "embedding": [0.1] * 128,
         })
-        self.store.insert_memory({
+        # Seed a legacy/corrupt offline cache entry directly. New
+        # subject-attributed writes are deliberately rejected while offline.
+        self.store._fallback_cache["subject_memory"] = {
             "id": "subject_memory",
             "tenant_id": "tenant-a",
             "subject_ref": "v1:" + "a" * 64,
@@ -93,7 +97,7 @@ class TestPGVectorMemoryStore(unittest.TestCase):
             "confidence": 0.9,
             "created_at": 100.0,
             "embedding": [0.1] * 128,
-        })
+        }
         with self.assertRaises(SubjectErasureRequiredError):
             self.store.clear_memories(tenant_id="tenant-a")
         self.assertEqual(self.store.count_memories(tenant_id="tenant-a"), 2)
