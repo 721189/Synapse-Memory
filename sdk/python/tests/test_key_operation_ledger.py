@@ -485,6 +485,14 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
+    def test_fail_closed_audit_pruning_requires_actor_and_event(self):
+        self._create(idem="create-before-prune-guard-0001")
+        before = self._count("auth_audit_logs")
+        with self.assertRaisesRegex(PermissionError, "authenticated actor"):
+            self.manager.prune_audit_logs(older_than_seconds=0)
+        self.assertEqual(self._count("auth_audit_logs"), before)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+
     def test_audit_pruning_and_its_audit_event_are_atomic(self):
         conn = sqlite3.connect(self.db_path)
         try:
