@@ -45,6 +45,11 @@ def _m20_create_operations_sqlite(cur: Any) -> None:
         "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
         "ON auth_key_operations(tenant_id, created_at DESC)"
     )
+    cur.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_key_operations_one_pending_rotation "
+        "ON auth_key_operations(target_key_id) "
+        "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION'"
+    )
 
 
 def _m20_create_operations_postgres(
@@ -111,6 +116,11 @@ def _m20_create_operations_postgres(
     cur.execute(
         "CREATE INDEX IF NOT EXISTS idx_auth_key_operations_tenant_created "
         "ON public.auth_key_operations(tenant_id, created_at DESC)"
+    )
+    cur.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_key_operations_one_pending_rotation "
+        "ON public.auth_key_operations(target_key_id) "
+        "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION'"
     )
     cur.execute("DROP INDEX IF EXISTS public.idx_auth_audit_operation_id_unique")
     cur.execute(
