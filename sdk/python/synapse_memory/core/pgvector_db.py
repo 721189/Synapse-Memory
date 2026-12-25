@@ -597,7 +597,7 @@ class PGVectorMemoryStore:
                     or int(strict_guard[1]) != 7
                     or not bool(strict_guard[2])
                     or strict_guard[3] != self.admin_role
-                    or "search_path=pg_catalog" not in str(strict_guard_config)
+                    or list(strict_guard_config or []) != ["search_path=pg_catalog"]
                     or bool(strict_guard[5])
                     or strict_guard[6] != "synapse_require_subject_attribution"
                     or not bool(strict_guard[7])
