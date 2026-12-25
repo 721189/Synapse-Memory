@@ -163,7 +163,7 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 2)
         self.assertEqual(self._count("auth_audit_logs"), 2)
 
-    def test_rotation_is_atomic_and_retry_recovers_same_replacement(self):
+    def test_rotation_prepare_retry_and_confirm_are_two_phase_and_idempotent(self):
         created = self._create(idem="create-before-rotate-0001")
         original = {
             "key_id": created["result"]["key_id"],
@@ -188,16 +188,155 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
 
         self.assertEqual(first["operation_id"], retry["operation_id"])
         self.assertEqual(first["api_key"], retry["api_key"])
+        self.assertEqual(first["status"], "PENDING_CONFIRMATION")
         self.assertTrue(retry["replayed"])
-        ids = self._rows(
-            "SELECT key_id, is_active FROM api_keys ORDER BY created_at"
-        )
-        state = {row[0]: row[1] for row in ids}
-        self.assertEqual(state[original["key_id"]], 0)
         replacement_id = first["result"]["key_id"]
-        self.assertEqual(state[replacement_id], 1)
+        pending = self._rows(
+            "SELECT key_id, is_active, expires_at FROM api_keys WHERE key_id IN (?, ?)",
+            (original["key_id"], replacement_id),
+        )
+        pending_state = {row[0]: (row[1], row[2]) for row in pending}
+        self.assertEqual(pending_state[original["key_id"]][0], 1)
+        self.assertEqual(pending_state[replacement_id][0], 1)
+        self.assertLessEqual(pending_state[replacement_id][1], time.time() + 86400.0)
         self.assertEqual(self._count("auth_key_operations"), 2)
         self.assertEqual(self._count("auth_audit_logs"), 2)
+
+        confirm_kwargs = dict(
+            operation_id=first["operation_id"],
+            replacement_key_id=replacement_id,
+            replacement_key_hash=SecurityManager.hash_secret(first["api_key"]),
+            organization_id="org_alpha",
+            tenant_id="tenant_alpha",
+            route="/api/auth/keys/operations/confirm",
+        )
+        confirmed = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        confirmed_retry = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        self.assertEqual(confirmed["status"], "ROTATED")
+        self.assertEqual(confirmed_retry["status"], "ROTATED")
+        self.assertEqual(confirmed["operation_id"], confirmed_retry["operation_id"])
+
+        states = self._rows(
+            "SELECT key_id, is_active, expires_at FROM api_keys WHERE key_id IN (?, ?)",
+            (original["key_id"], replacement_id),
+        )
+        state = {row[0]: (row[1], row[2]) for row in states}
+        self.assertEqual(state[original["key_id"]][0], 0)
+        self.assertEqual(state[replacement_id][0], 1)
+        self.assertAlmostEqual(
+            state[replacement_id][1], original["expires_at"], delta=0.001
+        )
+        audit = self._rows(
+            "SELECT outcome FROM auth_audit_logs WHERE operation_id = ? ORDER BY timestamp",
+            (first["operation_id"],),
+        )
+        self.assertEqual(
+            [row[0] for row in audit],
+            ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
+        )
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 3)
+
+    def test_rotation_confirmation_requires_exact_replacement_key_hash(self):
+        created = self._create(idem="create-before-rotate-proof-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-proof-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with self.assertRaises(PermissionError):
+            self.manager.confirm_api_key_rotation_operation(
+                operation_id=pending["operation_id"],
+                replacement_key_id=pending["result"]["key_id"],
+                replacement_key_hash="0" * 64,
+                organization_id="org_alpha",
+                tenant_id="tenant_alpha",
+                route="/api/auth/keys/operations/confirm",
+            )
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], pending["result"]["key_id"]),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {
+            old["key_id"]: 1,
+            pending["result"]["key_id"]: 1,
+        })
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "PENDING_CONFIRMATION",
+        )
+
+    def test_expired_pending_rotation_revokes_replacement_but_keeps_old_key(self):
+        created = self._create(idem="create-before-rotate-expiry-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        kwargs = dict(
+            old=old,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-expiry-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        pending = self.manager.rotate_api_key_operation(**kwargs)
+        replacement_id = pending["result"]["key_id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(APIKeyOperationRecoveryExpired):
+            self.manager.rotate_api_key_operation(**kwargs)
+
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        )
+        state = {row[0]: row[1] for row in states}
+        self.assertEqual(state[old["key_id"]], 1)
+        self.assertEqual(state[replacement_id], 0)
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_audit_logs WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "API_KEY_ROTATE:EXPIRED",
+        )
 
     def test_rotation_audit_failure_rolls_back_both_key_changes(self):
         created = self._create(idem="create-before-rotate-0002")
@@ -227,6 +366,38 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         states = self._rows("SELECT key_id, is_active FROM api_keys")
         self.assertEqual(len(states), 1)
         self.assertEqual(states[0][1], 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_commit_acknowledgement_loss_recovers_committed_create(self):
+        class CommitThenRaise:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def commit(self):
+                self.connection.commit()
+                raise sqlite3.OperationalError("simulated lost commit acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        real_get_connection = self.manager._get_connection
+        call_count = {"value": 0}
+
+        def get_connection():
+            call_count["value"] += 1
+            connection = real_get_connection()
+            # First connection is the idempotency preflight; wrap the mutation connection.
+            if call_count["value"] == 2:
+                return CommitThenRaise(connection)
+            return connection
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection):
+            result = self._create(idem="commit-ack-loss-operation-0001")
+
+        self.assertTrue(result["replayed"])
+        self.assertTrue(result["api_key"].startswith("syn_live_key_"))
+        self.assertEqual(self._count("api_keys"), 1)
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
