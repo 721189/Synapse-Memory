@@ -1804,8 +1804,8 @@ class SecurityManager:
             else:
                 cur.execute(
                     "UPDATE api_keys SET is_active = 0 "
-                    "WHERE key_id = ? AND organization_id = ? AND is_active = 1",
-                    (key_id, organization_id),
+                    "WHERE key_id = ? AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                    (key_id, organization_id, tenant_id),
                 )
                 changed = cur.rowcount > 0
             operation["outcome"] = "REVOKED" if changed else "ALREADY_REVOKED"
