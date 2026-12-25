@@ -130,7 +130,7 @@ VERIFY_SUBJECT_DELETE_GUARD_SQL = (
     "pg_catalog.acldefault('f', p.proowner))) acl "
     "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
     "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
-    "pg_catalog.pg_get_function_identity_arguments(p.oid), t.tgqual IS NULL "
+    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, t.tgqual IS NULL "
     "FROM pg_catalog.pg_trigger t "
     "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -768,7 +768,23 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 or subject_guard[7] != "synapse_guard_subject_memory_attribution"
                 or not bool(subject_guard[8])
                 or subject_guard[9] != ""
-                or not bool(subject_guard[10])
+                or not bool(subject_guard[11])
+                or not all(
+                    fragment in str(subject_guard[10])
+                    for fragment in (
+                        "IF TG_OP = 'UPDATE' THEN",
+                        "NEW.subject_ref IS DISTINCT FROM OLD.subject_ref",
+                        "IF TG_OP = 'INSERT' THEN",
+                        "app.subject_attribution_signature",
+                        "synapse-memory-subject-attribution-insert-v1",
+                        "synapse-memory-subject-erasure-delete-v1",
+                        "pg_advisory_xact_lock_shared",
+                        "pg_advisory_xact_lock",
+                        "subject_erasure_tombstones",
+                        "OLD.tenant_id::text",
+                        "RETURN OLD",
+                    )
+                )
             ):
                 failures.append(
                     "subject-attribution DELETE guard must be migration-role-owned, "
