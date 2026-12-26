@@ -43,6 +43,30 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
           )
         """
     )
+    cur.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM memories AS source
+            WHERE (source.supersedes IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM memories AS target
+                WHERE target.id = source.supersedes
+                  AND target.id <> source.id
+                  AND target.tenant_id = source.tenant_id
+                  AND target.tombstone_ref IS source.tombstone_ref
+            ))
+            OR (source.superseded_by IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM memories AS target
+                WHERE target.id = source.superseded_by
+                  AND target.id <> source.id
+                  AND target.tenant_id = source.tenant_id
+                  AND target.tombstone_ref IS source.tombstone_ref
+            ))
+        )
+        """
+    )
+    if bool(cur.fetchone()[0]):
+        raise RuntimeError("v21 SQLite lineage backfill postcondition failed")
+
     guard = """
         (
             NEW.supersedes IS NOT NULL
@@ -199,6 +223,30 @@ def m21_memory_lineage_guard_postgres(
           )
         """
     )
+    cur.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM public.memories AS source
+            WHERE (source.supersedes IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM public.memories AS target
+                WHERE target.id = source.supersedes
+                  AND target.id <> source.id
+                  AND target.tenant_id = source.tenant_id
+                  AND target.tombstone_ref IS NOT DISTINCT FROM source.tombstone_ref
+            ))
+            OR (source.superseded_by IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM public.memories AS target
+                WHERE target.id = source.superseded_by
+                  AND target.id <> source.id
+                  AND target.tenant_id = source.tenant_id
+                  AND target.tombstone_ref IS NOT DISTINCT FROM source.tombstone_ref
+            ))
+        )
+        """
+    )
+    if bool(cur.fetchone()[0]):
+        raise RuntimeError("v21 PostgreSQL lineage backfill postcondition failed")
+
     cur.execute("ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY")
     cur.execute("ALTER TABLE public.memories FORCE ROW LEVEL SECURITY")
     cur.execute(
