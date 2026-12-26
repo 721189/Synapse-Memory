@@ -2089,7 +2089,8 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         """The least-privilege runtime role must not expose corrupt trace metadata."""
         tenant = self.TENANT_A
         run_id = "trace_metadata_" + uuid.uuid4().hex
-        admin_traces = RunTraceStore(self.admin)
+        runtime_store = self._runtime_store()
+        admin_traces = RunTraceStore(runtime_store)
         timestamp = datetime.now(timezone.utc).isoformat()
         admin_traces.create_run(tenant, run_id)
         admin_traces.append_event(
@@ -2123,17 +2124,29 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         try:
             with conn.cursor() as cur:
                 self.admin._set_tenant_context(cur, tenant)
+                # Simulate a legacy row written before schema v24. The live
+                # trigger normally rejects this metadata at INSERT/UPDATE time.
                 cur.execute(
-                    "UPDATE agent_run_events SET metadata_json = %s "
-                    "WHERE tenant_id = %s AND run_id = %s AND event_type = 'memory.retrieval'",
-                    (
-                        '{"retrieval_id":"retrieval-corrupt","memory_evidence":[],'
-                        '"prompt":"PRIVATE_TRACE_PAYLOAD_MUST_NOT_ESCAPE"}',
-                        tenant,
-                        run_id,
-                    ),
+                    "ALTER TABLE public.agent_run_events "
+                    "DISABLE TRIGGER trg_agent_run_event_metadata_guard"
                 )
-                self.assertEqual(cur.rowcount, 1)
+                try:
+                    cur.execute(
+                        "UPDATE agent_run_events SET metadata_json = %s "
+                        "WHERE tenant_id = %s AND run_id = %s AND event_type = 'memory.retrieval'",
+                        (
+                            '{"retrieval_id":"retrieval-corrupt","memory_evidence":[],'
+                            '"prompt":"PRIVATE_TRACE_PAYLOAD_MUST_NOT_ESCAPE"}',
+                            tenant,
+                            run_id,
+                        ),
+                    )
+                    self.assertEqual(cur.rowcount, 1)
+                finally:
+                    cur.execute(
+                        "ALTER TABLE public.agent_run_events "
+                        "ENABLE TRIGGER trg_agent_run_event_metadata_guard"
+                    )
             conn.commit()
         finally:
             self.admin._return_connection(conn)
@@ -2152,7 +2165,8 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         """Parent DELETE/cascade is available only through the signed-tenant function."""
         tenant = self.TENANT_A
         run_id = "trace_delete_boundary_" + uuid.uuid4().hex
-        traces = RunTraceStore(self.admin)
+        runtime_store = self._runtime_store()
+        traces = RunTraceStore(runtime_store)
         timestamp = datetime.now(timezone.utc).isoformat()
         traces.create_run(tenant, run_id)
         traces.append_event(
@@ -2225,7 +2239,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
-        traces = RunTraceStore(self.admin)
+        traces = RunTraceStore(self._runtime_store())
         run_id = "trace_rls_" + uuid.uuid4().hex
         event_id = "event_" + uuid.uuid4().hex
         timestamp = datetime.now(timezone.utc).isoformat()
