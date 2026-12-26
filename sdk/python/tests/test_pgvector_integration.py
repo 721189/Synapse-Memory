@@ -23,6 +23,8 @@ from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.migrations import _m19_receipt_trigger_search_path_postgres
+import synapse_memory.core.migrations as migrations_module
+from synapse_memory.core.migrations import Migration, run_migrations
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
     RunTraceError,
@@ -142,6 +144,81 @@ class TestPGVectorIntegration(unittest.TestCase):
     def tearDown(self):
         if self.store.is_connected:
             self.store.clear_memories()
+
+    def test_postgres_migration_ddl_and_ledger_roll_back_then_recover(self):
+        """PostgreSQL DDL and its ledger row must share one recoverable transaction."""
+        version = max(m.version for m in migrations_module.MIGRATIONS) + 1
+        name = "test_transactional_recovery_" + uuid.uuid4().hex
+        table = "migration_recovery_" + uuid.uuid4().hex
+        migration = Migration(
+            version=version,
+            name=name,
+            postgres=lambda cur: (
+                cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
+                cur.execute(f"INSERT INTO {table} (id) VALUES (1)"),
+                (_ for _ in ()).throw(RuntimeError("simulated migration interruption")),
+            ),
+        )
+        migrations_module.MIGRATIONS.append(migration)
+        try:
+            with self.assertRaisesRegex(RuntimeError, f"Migration v{version} failed"):
+                run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                )
+
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass(%s), COUNT(*) FROM schema_migrations "
+                        "WHERE version = %s",
+                        (table, version),
+                    )
+                    relation, ledger_rows = cur.fetchone()
+                    self.assertIsNone(relation, "failed DDL must be rolled back")
+                    self.assertEqual(ledger_rows, 0, "failed migration must not enter ledger")
+                conn.rollback()
+            finally:
+                conn.close()
+
+            def recover(cur):
+                cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+
+            migration.postgres = recover
+            self.assertEqual(
+                run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                ),
+                1,
+            )
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass(%s), COUNT(*) FROM schema_migrations "
+                        "WHERE version = %s",
+                        (table, version),
+                    )
+                    relation, ledger_rows = cur.fetchone()
+                    self.assertIsNotNone(relation, "retry must apply the DDL")
+                    self.assertEqual(ledger_rows, 1, "retry must record exactly one ledger row")
+                conn.rollback()
+            finally:
+                conn.close()
+        finally:
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"DROP TABLE IF EXISTS {table}")
+                    cur.execute("DELETE FROM schema_migrations WHERE version = %s", (version,))
+                conn.commit()
+            finally:
+                conn.close()
+            migrations_module.MIGRATIONS.remove(migration)
 
     def test_v15_auth_functions_enforce_granular_privileges(self):
         """Exercise the SECURITY DEFINER auth API through the real runtime DB role."""
