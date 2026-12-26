@@ -1325,6 +1325,63 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "public." + table + " owner is " + str(trace_owner)
                         + ", expected migration role " + admin_role
                     )
+
+            # Once schema v23 is recorded, the migration-owned scrub function
+            # and the UPDATE denial must remain intact during every role check.
+            schema_version = 0
+            if "schema_migrations" in existing_read_only_tables:
+                version_row = _fetchone(
+                    cur, "SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations", ()
+                )
+                schema_version = int(version_row[0]) if version_row else 0
+            if schema_version >= 23:
+                scrub_function = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                    "p.proconfig, pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "pg_catalog.has_table_privilege(%s, 'public.agent_run_events', 'UPDATE'), "
+                    "pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE'), "
+                    "pg_catalog.has_table_privilege(%s, "
+                    "'synapse_private.tenant_context_keys', 'SELECT'), p.prosrc "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = pg_catalog.to_regprocedure("
+                    "'public.synapse_scrub_agent_run_evidence(text,text[],text[])')",
+                    (runtime_role, runtime_role, runtime_role, runtime_role),
+                )
+                scrub_source = scrub_function[8] if scrub_function else ""
+                if (
+                    not scrub_function
+                    or not bool(scrub_function[0])
+                    or scrub_function[1] != admin_role
+                    or list(scrub_function[2] or []) != ["search_path=pg_catalog"]
+                    or not bool(scrub_function[3])
+                    or bool(scrub_function[4])
+                    or bool(scrub_function[5])
+                    or bool(scrub_function[6])
+                    or bool(scrub_function[7])
+                    or not all(
+                        fragment in str(scrub_source)
+                        for fragment in (
+                            "synapse-memory-subject-erasure-delete-v1",
+                            "public.synapse_tenant_context_valid(p_tenant_id)",
+                            "pg_advisory_xact_lock",
+                            "FOR UPDATE",
+                            "jsonb_array_elements",
+                            "v_remaining_hits",
+                            "UPDATE public.agent_run_events",
+                        )
+                    )
+                ):
+                    failures.append(
+                        "trace evidence scrub function must be migration-owned, "
+                        "SECURITY DEFINER, fixed-search-path, runtime-executable, "
+                        "non-PUBLIC, and unable to expose its private HMAC key; "
+                        "direct runtime UPDATE must be revoked"
+                    )
+
             append_only_table_privs = {}
             for table in existing_append_only_tables:
                 append_privs = {}
