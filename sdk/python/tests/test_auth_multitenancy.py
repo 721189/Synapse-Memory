@@ -264,10 +264,13 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
                     older_than_seconds=0, actor_key_id="test-actor"
                 )
 
-            # Explicit global scope is accepted; concrete tenant scope remains
-            # available for tenant-bound reads, exports, and audited pruning.
-            self.assertEqual(manager.get_audit_logs(system_scope=True), [])
-            self.assertEqual(manager.export_audit_logs(system_scope=True), [])
+            # Explicit global scope includes the durable bootstrap audit event;
+            # tenant-bound reads and exports remain available independently.
+            global_audit = manager.get_audit_logs(system_scope=True)
+            self.assertTrue(any(
+                row["action"] == "API_KEY_BOOTSTRAP" for row in global_audit
+            ))
+            self.assertTrue(manager.export_audit_logs(system_scope=True))
             manager.get_audit_logs(tenant_id="tenant_alpha")
             manager.export_audit_logs(tenant_id="tenant_alpha")
             manager.prune_audit_logs(
