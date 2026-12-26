@@ -48,7 +48,7 @@ _SDK = os.path.join(_ROOT, "sdk", "python")
 if _SDK not in sys.path:
     sys.path.insert(0, _SDK)
 
-from synapse_memory.core.postgres_security import validate_postgres_dsn
+from synapse_memory.core.postgres_security import validate_postgres_dsn  # noqa: E402
 
 # SECURITY: neither role may be SUPERUSER or BYPASSRLS, and NOCREATEROLE /
 # NOCREATEDB stop a leaked credential from minting new roles or databases.
