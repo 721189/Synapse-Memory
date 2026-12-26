@@ -51,7 +51,7 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_APP_DB_PASSWORD
             - name: DATABASE_URL
-              value: "postgresql://{{ .Values.config.dbUser }}:$(SYNAPSE_APP_DB_PASSWORD)@{{ .Values.config.dbHost }}:{{ .Values.config.dbPort }}/{{ .Values.config.dbName }}"
+              value: "postgresql://{{ .Values.config.dbUser }}:$(SYNAPSE_APP_DB_PASSWORD)@{{ .Values.config.dbHost }}:{{ .Values.config.dbPort }}/{{ .Values.config.dbName }}?sslmode=verify-full"
             # "false" = migrate-then-run: schema was applied ahead of start-up by
             # the migration role; the engine connects as the DML-only runtime
             # role (config.dbUser) which cannot execute DDL. See SECURITY.md.
