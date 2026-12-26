@@ -420,6 +420,7 @@ jobs:
         env:
           PYTHONPATH: sdk/python
           DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app

@@ -247,10 +247,11 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     workdir,
                 )
 
-    def test_postgres_clone_acl_revokes_public_connect_and_grants_drill_role(self):
+    def test_postgres_clone_acl_revokes_public_and_grants_admin_and_runtime(self):
         sql = drill._postgres_clone_access_sql(
             "synapse_drill_restore_abcdef123456",
             '"drill operator"',
+            runtime_role_identifier='"synapse_app"',
         )
         self.assertIn(
             'REVOKE CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" FROM PUBLIC',
@@ -260,14 +261,67 @@ class TestBackupRestoreDrill(unittest.TestCase):
             'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "drill operator"',
             sql,
         )
+        self.assertIn(
+            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "synapse_app"',
+            sql,
+        )
+
+    def test_postgres_runtime_drill_dsn_uses_separate_credentials_and_same_source(self):
+        with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
+            admin_source, _admin_target, admin_env = drill._postgres_drill_dsns(
+                "postgresql://synapse_test:admin%3Asecret@db.example:5432/customer"
+                "?sslmode=require",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            runtime_source, runtime_target, runtime_env = (
+                drill._postgres_runtime_drill_dsns(
+                    "postgresql://synapse_app:runtime%3Asecret@db.example:5432/customer"
+                    "?sslmode=require",
+                    "synapse_drill_restore_abcdef123456",
+                    os.path.join(workdir, "runtime"),
+                    admin_source,
+                )
+            )
+            self.assertIsNone(urlsplit(runtime_source).password)
+            self.assertIsNone(urlsplit(runtime_target).password)
+            self.assertEqual(
+                urlsplit(runtime_target).path,
+                "/synapse_drill_restore_abcdef123456",
+            )
+            self.assertNotEqual(admin_env["PGPASSFILE"], runtime_env["PGPASSFILE"])
+            self.assertEqual(os.stat(runtime_env["PGPASSFILE"]).st_mode & 0o777, 0o600)
+            with open(runtime_env["PGPASSFILE"], encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:runtime\\:secret\n")
+
+    def test_postgres_runtime_drill_dsn_rejects_different_source_database(self):
+        with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
+            admin_source, _admin_target, _admin_env = drill._postgres_drill_dsns(
+                "postgresql://synapse_test:secret@db.example:5432/customer",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            with self.assertRaisesRegex(ValueError, "same PostgreSQL server"):
+                drill._postgres_runtime_drill_dsns(
+                    "postgresql://synapse_app:secret@db.example:5432/other",
+                    "synapse_drill_restore_abcdef123456",
+                    os.path.join(workdir, "runtime"),
+                    admin_source,
+                )
 
     def test_postgres_clone_acl_rejects_untrusted_target_name_or_role(self):
         with self.assertRaisesRegex(ValueError, "target database name"):
             drill._postgres_clone_access_sql("production", "drill_user")
-        with self.assertRaisesRegex(ValueError, "role identifier"):
+        with self.assertRaisesRegex(ValueError, "owner role identifier"):
             drill._postgres_clone_access_sql(
                 "synapse_drill_restore_abcdef123456",
                 '"drill user"; GRANT CONNECT ON DATABASE production TO PUBLIC',
+            )
+        with self.assertRaisesRegex(ValueError, "runtime role identifier"):
+            drill._postgres_clone_access_sql(
+                "synapse_drill_restore_abcdef123456",
+                '"synapse_test"',
+                runtime_role_identifier='"runtime role"; GRANT CONNECT TO PUBLIC',
             )
 
     def test_postgres_requires_explicit_source_clone_opt_in(self):

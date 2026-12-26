@@ -365,7 +365,40 @@ def _postgres_drill_dsns(database_url, target_db, workdir):
     return safe_source_dsn, target_dsn, pg_env
 
 
-def _postgres_clone_access_sql(target_db, owner_role_identifier):
+def _postgres_runtime_drill_dsns(runtime_database_url, target_db, workdir, admin_source_dsn):
+    """Build runtime target credentials and require the same PostgreSQL source."""
+    runtime_source, runtime_target, runtime_env = _postgres_drill_dsns(
+        runtime_database_url, target_db, workdir
+    )
+
+    def identity(dsn):
+        parsed = urlsplit(dsn)
+        query_items = _libpq_uri_query_items(parsed.query)
+
+        def values(name):
+            return tuple(
+                value for _raw, key, value in query_items
+                if key.lower() == name
+            )
+
+        db_names = values("dbname")
+        database = db_names[0] if db_names else unquote(parsed.path.lstrip("/"))
+        host = values("host") or ((parsed.hostname or "").lower(),)
+        hostaddr = values("hostaddr")
+        port = values("port") or (str(parsed.port or 5432),)
+        return database, host, hostaddr, port
+
+    if identity(runtime_source) != identity(admin_source_dsn):
+        raise ValueError(
+            "SYNAPSE_APP_DATABASE_URL must address the same PostgreSQL server "
+            "and source database as DATABASE_URL"
+        )
+    return runtime_source, runtime_target, runtime_env
+
+
+def _postgres_clone_access_sql(
+    target_db, owner_role_identifier, runtime_role_identifier=None
+):
     """Restrict a full-source-data clone to the database role running this drill."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
         raise ValueError("refusing an invalid PostgreSQL drill target database name")
@@ -380,12 +413,36 @@ def _postgres_clone_access_sql(target_db, owner_role_identifier):
         or any(ord(character) < 32 for character in owner_role_identifier)
     ):
         raise ValueError("PostgreSQL drill owner role identifier is invalid")
-    # owner_role_identifier is produced by PostgreSQL quote_ident(current_user),
-    # not by concatenating a DSN/user-supplied role string.
-    return (
-        f'REVOKE CONNECT ON DATABASE "{target_db}" FROM PUBLIC; '
-        f'GRANT CONNECT ON DATABASE "{target_db}" TO {owner_role_identifier};'
-    )
+    def valid_role_identifier(value):
+        if not isinstance(value, str):
+            return False
+        return bool(
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", value)
+            or re.fullmatch(r'"(?:[^"]|"")*"', value)
+        ) and not any(ord(character) < 32 for character in value)
+
+    if not valid_role_identifier(owner_role_identifier):
+        raise ValueError("PostgreSQL drill owner role identifier is invalid")
+    if (
+        runtime_role_identifier is not None
+        and not valid_role_identifier(runtime_role_identifier)
+    ):
+        raise ValueError("PostgreSQL drill runtime role identifier is invalid")
+
+    # Identifiers are returned by PostgreSQL quote_ident(current_user), not
+    # assembled from an untrusted username or request parameter.
+    statements = [
+        f'REVOKE CONNECT ON DATABASE "{target_db}" FROM PUBLIC',
+        f'GRANT CONNECT ON DATABASE "{target_db}" TO {owner_role_identifier}',
+    ]
+    if (
+        runtime_role_identifier is not None
+        and runtime_role_identifier != owner_role_identifier
+    ):
+        statements.append(
+            f'GRANT CONNECT ON DATABASE "{target_db}" TO {runtime_role_identifier}'
+        )
+    return "; ".join(statements) + ";"
 
 
 def postgres_drill(database_url):
@@ -421,6 +478,44 @@ def postgres_drill(database_url):
         source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
             database_url, target_db, tmp
         )
+        runtime_database_url = os.environ.get("SYNAPSE_APP_DATABASE_URL", "").strip()
+        if not runtime_database_url:
+            raise AssertionError(
+                "SYNAPSE_APP_DATABASE_URL is required for the PostgreSQL erasure recovery drill"
+            )
+        runtime_tmp = os.path.join(tmp, "runtime")
+        os.makedirs(runtime_tmp, mode=0o700, exist_ok=True)
+        runtime_source_dsn, runtime_target_dsn, runtime_pg_env = (
+            _postgres_runtime_drill_dsns(
+                runtime_database_url, target_db, runtime_tmp, source_dsn
+            )
+        )
+
+        runtime_role_result = subprocess.run(
+            [
+                "psql", "-w", "-d", runtime_source_dsn, "-At",
+                "-F", "|", "-v", "ON_ERROR_STOP=1",
+                "-c", "SELECT current_user, quote_ident(current_user)",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=runtime_pg_env,
+        )  # nosec B603, B607
+        runtime_identity = runtime_role_result.stdout.strip().split("|", 1)
+        expected_runtime_role = os.environ.get(
+            "SYNAPSE_DB_RUNTIME_ROLE", "synapse_app"
+        ).strip()
+        if (
+            len(runtime_identity) != 2
+            or runtime_identity[0] != expected_runtime_role
+            or not runtime_identity[1]
+        ):
+            raise AssertionError(
+                "SYNAPSE_APP_DATABASE_URL must authenticate as SYNAPSE_DB_RUNTIME_ROLE"
+            )
+        runtime_role_identifier = runtime_identity[1]
+
         if pg_env.get("PGPASSFILE") != original_pgpass and "PGPASSFILE" in pg_env:
             os.environ["PGPASSFILE"] = pg_env["PGPASSFILE"]
             if "PGPASSWORD" not in pg_env:
@@ -470,7 +565,9 @@ def postgres_drill(database_url):
         # Revoke that default before restoring the source dump, then allow only
         # the role running this drill to connect if cleanup is interrupted.
         clone_acl_sql = _postgres_clone_access_sql(
-            target_db, source_role_identifier
+            target_db,
+            source_role_identifier,
+            runtime_role_identifier=runtime_role_identifier,
         )
         subprocess.run(
             ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", clone_acl_sql],
@@ -533,12 +630,16 @@ def postgres_drill(database_url):
         signer = ErasureReceiptSigner("postgres-drill-v1", Ed25519PrivateKey.generate())
         subject_ref = keyring.derive(tenant_id, subject_id)
         tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+        if runtime_pg_env.get("PGPASSFILE"):
+            # Pools read libpq's password-file setting when creating connections.
+            os.environ["PGPASSFILE"] = runtime_pg_env["PGPASSFILE"]
         pg_store = PGVectorMemoryStore(
-            connection_string=target_dsn,
+            connection_string=runtime_target_dsn,
             dimension=vector_dimension,
             encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
             auto_init=True,
             fail_closed=True,
+            apply_schema=False,
         )
         pg_store.insert_memory({
             "id": "drill-" + uuid.uuid4().hex,
@@ -581,14 +682,15 @@ def postgres_drill(database_url):
         _restore_postgres_dump(recovery_dump, target_dsn, pg_env)
 
         restored_store = PGVectorMemoryStore(
-            connection_string=target_dsn,
+            connection_string=runtime_target_dsn,
             dimension=vector_dimension,
             encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
             auto_init=True,
             fail_closed=True,
+            apply_schema=False,
         )
         assert restored_store.count_memories(tenant_id=tenant_id) == 0, "restored erased subject has memory rows"
-        verify_conn = psycopg2.connect(target_dsn)
+        verify_conn = psycopg2.connect(runtime_target_dsn)
         try:
             with verify_conn.cursor() as cur:
                 # Raw tenant GUCs are caller-controlled. Use the production
