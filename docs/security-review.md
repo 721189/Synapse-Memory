@@ -239,7 +239,14 @@ compliance. Each item maps to the actual control in this repo. This review descr
   ceiling. PostgreSQL mutation functions additionally verify a signed
   organization context and bind target keys, operations and audit rows to the
   same organization/tenant.
-- The environment master key is opt-in, revocation/expiry checked and audited.
+- The environment master key is opt-in. When a matching key-hash row exists,
+  validation honors its database revocation and expiry state. If no matching row
+  exists, the environment fallback remains valid while both the secret and
+  `SYNAPSE_ALLOW_ENV_MASTER_KEY=true` are present; database revocation cannot
+  revoke a fallback-only credential. To retire it, disable the flag and rotate
+  or remove the secret from every replica. If a database row also exists, revoke
+  that row through the key-lifecycle path as well. In fail-closed PostgreSQL
+  mode, an unavailable revocation lookup denies the fallback.
   A canonical root platform administrator can manage global API keys but is
   not automatically a system principal and does not receive global audit
   access. The reserved system identity is either the environment master or
