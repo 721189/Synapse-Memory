@@ -105,6 +105,7 @@ class TestProvisioningContract(unittest.TestCase):
             trace_tables=self.mod.TRACE_TABLES,
             append_only_tables=("erasure_receipt_heads", "erasure_receipts",
                                  "subject_erasure_tombstones", "subject_ref_key_bindings"),
+            read_only_tables=("schema_migrations",),
         )
         statements = [sql for _label, sql, _params in plan]
         revoke_tables = "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM \"synapse_app\""
@@ -114,6 +115,28 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertLess(statements.index(revoke_tables), statements.index(
             'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.memories TO "synapse_app"'
         ))
+
+    def test_schema_migrations_is_read_only_for_runtime(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            read_only_tables=("schema_migrations",),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT ON TABLE public.schema_migrations TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER '
+            'ON TABLE public.schema_migrations FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
+            'GRANT SELECT, INSERT ON TABLE public.schema_migrations TO "synapse_app"',
+            statements,
+        )
 
     def test_runtime_grants_are_tenant_scoped_dml_only(self):
         dml = [sql for _l, sql, _p in self.plan
@@ -554,6 +577,30 @@ class TestVerificationLogic(unittest.TestCase):
             append_only_table_privs=receipt_privs,
         )
         self.assertIn("must NOT hold UPDATE on public.erasure_receipts", " | ".join(failures))
+
+    def test_evaluate_privileges_requires_read_only_schema_ledger(self):
+        read_only = {
+            "schema_migrations": {
+                "SELECT": True, "INSERT": False, "UPDATE": False, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            }
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, read_only_table_privs=read_only,
+        )
+        self.assertEqual(failures, [])
+        read_only["schema_migrations"]["INSERT"] = True
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN, read_only_table_privs=read_only,
+        )
+        self.assertIn(
+            "must NOT hold INSERT on public.schema_migrations",
+            " | ".join(failures),
+        )
 
     def test_evaluate_privileges_is_clean_for_a_compliant_role(self):
         failures, advisories = self.mod.evaluate_privileges(
