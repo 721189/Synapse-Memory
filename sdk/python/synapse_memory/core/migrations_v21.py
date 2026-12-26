@@ -1,0 +1,194 @@
+"""Database-enforced same-subject memory lineage integrity."""
+
+import os
+import re
+from typing import Any
+
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
+    """Reject dangling, cross-tenant, and cross-subject lineage at the DB boundary."""
+    cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_insert")
+    cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_update")
+    guard = """
+        (
+            NEW.supersedes IS NOT NULL
+            AND (
+                NEW.supersedes = NEW.id
+                OR NOT EXISTS (
+                    SELECT 1 FROM memories AS target
+                    WHERE target.id = NEW.supersedes
+                      AND target.tenant_id = NEW.tenant_id
+                      AND target.tombstone_ref IS NEW.tombstone_ref
+                )
+            )
+        )
+        OR
+        (
+            NEW.superseded_by IS NOT NULL
+            AND (
+                NEW.superseded_by = NEW.id
+                OR NOT EXISTS (
+                    SELECT 1 FROM memories AS target
+                    WHERE target.id = NEW.superseded_by
+                      AND target.tenant_id = NEW.tenant_id
+                      AND target.tombstone_ref IS NEW.tombstone_ref
+                )
+            )
+        )
+    """
+    cur.execute(
+        f"""
+        CREATE TRIGGER trg_synapse_memory_lineage_guard_insert
+        BEFORE INSERT ON memories
+        WHEN {guard}
+        BEGIN
+            SELECT RAISE(ABORT, 'memory_lineage_subject_violation');
+        END
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TRIGGER trg_synapse_memory_lineage_guard_update
+        BEFORE UPDATE OF supersedes, superseded_by ON memories
+        WHEN {guard}
+        BEGIN
+            SELECT RAISE(ABORT, 'memory_lineage_subject_violation');
+        END
+        """
+    )
+
+
+def m21_memory_lineage_guard_postgres(
+    cur: Any, expected_admin_role: str | None = None
+) -> None:
+    """Install a SECURITY DEFINER trigger that enforces subject-bound lineage."""
+    expected_admin = expected_admin_role or os.environ.get(
+        "SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"
+    )
+    if not isinstance(expected_admin, str):
+        raise RuntimeError("configured PostgreSQL migration role is invalid")
+    expected_admin = expected_admin.strip()
+    if not _IDENTIFIER_RE.fullmatch(expected_admin):
+        raise RuntimeError("configured PostgreSQL migration role is invalid")
+
+    cur.execute("SELECT session_user, current_user")
+    identity = cur.fetchone()
+    if not identity or identity[0] != expected_admin or identity[1] != expected_admin:
+        raise RuntimeError("v21 requires the direct configured migration role")
+
+    cur.execute(
+        "SELECT a.attname FROM pg_catalog.pg_attribute a "
+        "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+        "AND a.attnum > 0 AND NOT a.attisdropped"
+    )
+    columns = {row[0] for row in cur.fetchall()}
+    required = {"id", "tenant_id", "tombstone_ref", "supersedes", "superseded_by"}
+    if not required.issubset(columns):
+        raise RuntimeError("public.memories lacks required lineage columns")
+
+    function_sql = """
+        CREATE OR REPLACE FUNCTION public.synapse_guard_memory_lineage()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_memory_lineage_guard$
+        BEGIN
+            PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+                pg_catalog.hashtextextended(
+                    'synapse-memory:subject-inventory:' || NEW.tenant_id::text, 0
+                )
+            );
+
+            IF NEW.supersedes IS NOT NULL AND (
+                NEW.supersedes = NEW.id
+                OR NOT EXISTS (
+                    SELECT 1 FROM public.memories AS target
+                    WHERE target.id = NEW.supersedes
+                      AND target.tenant_id = NEW.tenant_id
+                      AND target.tombstone_ref IS NOT DISTINCT FROM NEW.tombstone_ref
+                )
+            ) THEN
+                RAISE EXCEPTION USING
+                    ERRCODE = '42501',
+                    MESSAGE = 'memory_lineage_subject_violation';
+            END IF;
+
+            IF NEW.superseded_by IS NOT NULL AND (
+                NEW.superseded_by = NEW.id
+                OR NOT EXISTS (
+                    SELECT 1 FROM public.memories AS target
+                    WHERE target.id = NEW.superseded_by
+                      AND target.tenant_id = NEW.tenant_id
+                      AND target.tombstone_ref IS NOT DISTINCT FROM NEW.tombstone_ref
+                )
+            ) THEN
+                RAISE EXCEPTION USING
+                    ERRCODE = '42501',
+                    MESSAGE = 'memory_lineage_subject_violation';
+            END IF;
+
+            RETURN NEW;
+        END
+        $synapse_memory_lineage_guard$;
+    """
+    cur.execute(function_sql)
+    cur.execute(
+        "ALTER FUNCTION public.synapse_guard_memory_lineage() "
+        f"OWNER TO \"{expected_admin}\""
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_guard_memory_lineage() FROM PUBLIC"
+    )
+    cur.execute(
+        "DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard ON public.memories"
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER trg_synapse_memory_lineage_guard
+        BEFORE INSERT OR UPDATE OF supersedes, superseded_by
+        ON public.memories
+        FOR EACH ROW
+        EXECUTE FUNCTION public.synapse_guard_memory_lineage()
+        """
+    )
+    cur.execute(
+        "ALTER TABLE public.memories ENABLE ALWAYS TRIGGER "
+        "trg_synapse_memory_lineage_guard"
+    )
+
+    cur.execute(
+        "SELECT t.tgenabled, t.tgtype, pg_catalog.pg_get_triggerdef(t.oid), "
+        "p.prosecdef, p.proconfig, pg_catalog.pg_get_userbyid(p.proowner), "
+        "EXISTS ("
+        " SELECT 1 FROM pg_catalog.aclexplode("
+        "   COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))"
+        " ) acl WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'"
+        ") "
+        "FROM pg_catalog.pg_trigger t "
+        "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+        "WHERE n.nspname = 'public' AND c.relname = 'memories' "
+        "AND t.tgname = 'trg_synapse_memory_lineage_guard' "
+        "AND NOT t.tgisinternal"
+    )
+    row = cur.fetchone()
+    if not row:
+        raise RuntimeError("v21 memory lineage trigger postcondition failed")
+    enabled, trigger_type, definition, security_definer, config, owner, public_execute = row
+    if (
+        enabled != "A"
+        or int(trigger_type) != 23
+        or "UPDATE OF supersedes, superseded_by" not in definition
+        or not bool(security_definer)
+        or not config
+        or "search_path=pg_catalog" not in config
+        or owner != expected_admin
+        or bool(public_execute)
+    ):
+        raise RuntimeError("v21 memory lineage trigger security postcondition failed")
