@@ -2281,6 +2281,66 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         }
 
 
+    def test_cross_subject_memory_lineage_is_rejected_and_legacy_links_are_scrubbed(self):
+        tenant_id = self.tenant_id
+        subject_a = self.subject_id + "_lineage_a"
+        subject_b = self.subject_id + "_lineage_b"
+        ref_a = self.keyring.derive(tenant_id, subject_a)
+        ref_b = self.keyring.derive(tenant_id, subject_b)
+        tombstone_a = self.keyring.derive_tombstone_ref(tenant_id, subject_a)
+        tombstone_b = self.keyring.derive_tombstone_ref(tenant_id, subject_b)
+        memory_a = "pg_lineage_a_" + uuid.uuid4().hex
+        memory_b = "pg_lineage_b_" + uuid.uuid4().hex
+
+        self.service.verify_tombstone_key_continuity(tenant_id)
+        self.store.insert_memory(self._memory(memory_a, tenant_id, ref_a, tombstone_a))
+        self.store.insert_memory(self._memory(memory_b, tenant_id, ref_b, tombstone_b))
+
+        with self.assertRaisesRegex(RuntimeError, "memory_lineage_subject_violation"):
+            self.store.insert_memory({
+                **self._memory(
+                    "pg_lineage_rejected_" + uuid.uuid4().hex,
+                    tenant_id, ref_b, tombstone_b,
+                ),
+                "supersedes": memory_a,
+            })
+
+        # The update API must enforce the same subject boundary.
+        self.store.mark_superseded(memory_a, memory_b, tenant_id=tenant_id)
+        self.assertIsNone(
+            self.store.get_memory_by_id(memory_a, tenant_id=tenant_id).get("superseded_by")
+        )
+
+        # Simulate a cross-subject pointer written by a pre-hardening release.
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                cur.execute(
+                    "UPDATE memories SET supersedes = %s, superseded_by = %s "
+                    "WHERE id = %s AND tenant_id = %s",
+                    (memory_a, memory_a, memory_b, tenant_id),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.store._return_connection(conn)
+
+        result = self.service.erase_subject(tenant_id, subject_a)
+        self.assertEqual(result["status"], "COMPLETED")
+        memory_target = next(
+            target for target in result["receipt"]["payload"]["targets"]
+            if target["target"] == "memory_store"
+        )
+        self.assertEqual(memory_target["lineage_references_removed"], 2)
+        self.assertEqual(memory_target["remaining_lineage_references"], 0)
+        survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
+
     def test_subject_erasure_service_completes_through_database_capability(self):
         memory_id = "pg_authorized_erasure_" + uuid.uuid4().hex
         subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
