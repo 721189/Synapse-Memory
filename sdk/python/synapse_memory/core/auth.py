@@ -3224,10 +3224,40 @@ class SecurityManager:
             )
             return False
 
+    def _validate_audit_scope(
+        self, tenant_id: Optional[str], *, system_scope: bool, operation: str
+    ) -> None:
+        """Require explicit tenant scope for fail-closed audit operations.
+
+        PostgreSQL enforces the same invariant through signed RLS context.
+        Keep this check at the SecurityManager boundary as well so SQLite and
+        direct library callers cannot bypass the API route's scope checks.
+        """
+        if not self.fail_closed:
+            return
+        if system_scope:
+            if tenant_id is not None:
+                raise ValueError(
+                    f"Global {operation} cannot be combined with a tenant filter."
+                )
+            return
+        if (
+            not isinstance(tenant_id, str)
+            or not tenant_id.strip()
+            or tenant_id == "*"
+        ):
+            raise PermissionError(
+                f"Fail-closed {operation} requires a concrete tenant scope "
+                "or explicit system_scope=True."
+            )
+
     def get_audit_logs(
         self, limit: int = 100, tenant_id: Optional[str] = None, *,
         system_scope: bool = False,
     ) -> List[Dict[str, Any]]:
+        self._validate_audit_scope(
+            tenant_id, system_scope=system_scope, operation="audit read"
+        )
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("audit log limit must be a positive integer")
         limit = min(limit, 50000)
@@ -3290,6 +3320,9 @@ class SecurityManager:
         years-old tenant. Callers stream/export in pages keyed on the rows'
         `timestamp` values.
         """
+        self._validate_audit_scope(
+            tenant_id, system_scope=system_scope, operation="audit export"
+        )
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("audit export limit must be a positive integer")
         limit = min(limit, 50000)
@@ -3347,6 +3380,9 @@ class SecurityManager:
         tenant-bound admins must not destroy other tenants' audit evidence.
         A global pass requires an explicit signed system_scope.
         """
+        self._validate_audit_scope(
+            tenant_id, system_scope=system_scope, operation="audit pruning"
+        )
         if self.fail_closed and not actor_key_id:
             raise PermissionError(
                 "Fail-closed audit pruning requires an authenticated actor and durable audit event."
