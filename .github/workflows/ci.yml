@@ -386,8 +386,6 @@ jobs:
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
           SYNAPSE_API_KEY: "syn_live_ci_test_key"
           NODE_ENV: production
-          # This step targets the isolated, local, non-TLS PostgreSQL CI service.
-          SYNAPSE_REQUIRE_DB_TLS: "false"
           # This is a wiring/readiness smoke, not a semantic retrieval benchmark.
           # Match the pre-migrated 384-d schema with a deterministic test embedder;
           # the separate production-startup guard verifies it is refused without opt-in.
