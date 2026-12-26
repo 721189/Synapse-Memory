@@ -220,12 +220,16 @@ class TestProductionDimension(unittest.TestCase):
     def test_3072_dimensional_hnsw_index_insert_and_query(self) -> None:
         import psycopg2
 
+        # CI provisions the schema with the migration/admin role, then runs
+        # this probe with the least-privilege runtime role. Do not let this
+        # integration test silently attempt DDL as the runtime principal.
         store = PGVectorMemoryStore(
             connection_string=DATABASE_URL,
             dimension=3072,
             fail_closed=True,
-            admin_role="synapse_test",
-            runtime_role="synapse_test",
+            apply_schema=False,
+            admin_role=os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"),
+            runtime_role=os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app"),
         )
         self.assertTrue(store.is_connected, "pgvector store failed to connect")
         tenant = "tenant_3072_ci"
