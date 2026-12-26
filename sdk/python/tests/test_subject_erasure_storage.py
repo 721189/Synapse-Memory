@@ -64,6 +64,48 @@ def test_sqlite_subject_delete_rejects_empty_or_invalid_references():
         store.close()
 
 
+def test_sqlite_lineage_uses_stable_tombstone_across_key_rotation():
+    old_keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+    )
+    new_keyring = SubjectReferenceKeyring(
+        {"v2": b"s" * 32}, "v2", tombstone_key=b"t" * 32
+    )
+    old_ref = old_keyring.derive("tenant-a", "subject-a")
+    new_ref = new_keyring.derive("tenant-a", "subject-a")
+    stable_tombstone = old_keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    assert stable_tombstone == new_keyring.derive_tombstone_ref("tenant-a", "subject-a")
+
+    other_ref = new_keyring.derive("tenant-a", "subject-b")
+    other_tombstone = new_keyring.derive_tombstone_ref("tenant-a", "subject-b")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(_memory("rotation-old", "tenant-a", old_ref, stable_tombstone))
+        store.insert_memory({
+            **_memory("rotation-new", "tenant-a", new_ref, stable_tombstone),
+            "supersedes": "rotation-old",
+        })
+        store.mark_superseded("rotation-old", "rotation-new", tenant_id="tenant-a")
+        assert store.get_memory_by_id(
+            "rotation-old", tenant_id="tenant-a"
+        )["superseded_by"] == "rotation-new"
+
+        with pytest.raises(RuntimeError, match="memory_lineage_subject_violation"):
+            store.insert_memory({
+                **_memory("cross-subject-lineage", "tenant-a", other_ref, other_tombstone),
+                "supersedes": "rotation-old",
+            })
+        store.mark_superseded("rotation-old", "cross-subject-lineage", tenant_id="tenant-a")
+        assert store.get_memory_by_id(
+            "rotation-old", tenant_id="tenant-a"
+        )["superseded_by"] == "rotation-new"
+    finally:
+        store.close()
+
+
 def test_sqlite_subject_retrieval_includes_retained_key_versions_only():
     keyring = SubjectReferenceKeyring(
         {"v1": b"r" * 32, "v2": b"s" * 32},
