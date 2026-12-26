@@ -69,6 +69,15 @@ def _signature_message(canonical_payload: bytes, key_id: str) -> bytes:
     )
 
 
+def _raw_ed25519_public_bytes(public_key: Ed25519PublicKey) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return public_key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+
+
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Reject duplicate key IDs instead of silently accepting the last value."""
     result: dict[str, Any] = {}
@@ -112,7 +121,8 @@ class ErasureReceiptSigner:
 
         configured_active = self._verification_keys.get(key_id)
         if configured_active is not None and (
-            configured_active.public_bytes_raw() != active_public_key.public_bytes_raw()
+            _raw_ed25519_public_bytes(configured_active)
+            != _raw_ed25519_public_bytes(active_public_key)
         ):
             raise ValueError("active signing key ID conflicts with its configured verification key")
         self._verification_keys[key_id] = active_public_key
@@ -176,12 +186,7 @@ class ErasureReceiptSigner:
         return cls(key_id, private_key, verification_keys=verification_keys)
 
     def public_key_bytes(self) -> bytes:
-        from cryptography.hazmat.primitives import serialization
-
-        return self._private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
+        return _raw_ed25519_public_bytes(self._private_key.public_key())
 
     def sign(self, payload: Mapping[str, Any]) -> dict:
         """Validate and sign one receipt payload."""
