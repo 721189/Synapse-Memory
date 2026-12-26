@@ -32,9 +32,13 @@ _PAYLOAD_KEYS_V1 = {
     "previous_receipt_hash",
 }
 _PAYLOAD_KEYS_V2 = _PAYLOAD_KEYS_V1 | {"tenant_ref"}
+_PAYLOAD_KEYS_V3 = _PAYLOAD_KEYS_V2
 _TENANT_REF_RE = re.compile(r"^tr1:[a-f0-9]{64}$")
 _MEMORY_TARGET_KEYS = {
     "target", "status", "attempted_count", "deleted_count", "remaining_count",
+}
+_MEMORY_TARGET_KEYS_V3 = _MEMORY_TARGET_KEYS | {
+    "lineage_references_removed", "remaining_lineage_references",
 }
 _TRACE_TARGET_KEYS = {
     "target", "status", "attempted_events", "updated_events",
@@ -138,7 +142,12 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
     if not isinstance(payload, Mapping):
         raise ValueError("receipt payload must be an object")
     version = payload.get("schema_version")
-    expected_keys = _PAYLOAD_KEYS_V1 if version == 1 else _PAYLOAD_KEYS_V2 if version == 2 else None
+    expected_keys = (
+        _PAYLOAD_KEYS_V1 if version == 1
+        else _PAYLOAD_KEYS_V2 if version == 2
+        else _PAYLOAD_KEYS_V3 if version == 3
+        else None
+    )
     if expected_keys is None or isinstance(version, bool):
         raise ValueError("unsupported receipt schema_version")
     _require_exact_keys(payload, expected_keys, "receipt payload")
@@ -172,8 +181,15 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         name = target.get("target")
         count_keys: tuple[str, ...]
         if name == "memory_store":
-            _require_exact_keys(target, _MEMORY_TARGET_KEYS, "memory_store target")
-            count_keys = ("attempted_count", "deleted_count", "remaining_count")
+            if version == 3:
+                _require_exact_keys(target, _MEMORY_TARGET_KEYS_V3, "memory_store target")
+                count_keys = (
+                    "attempted_count", "deleted_count", "remaining_count",
+                    "lineage_references_removed", "remaining_lineage_references",
+                )
+            else:
+                _require_exact_keys(target, _MEMORY_TARGET_KEYS, "memory_store target")
+                count_keys = ("attempted_count", "deleted_count", "remaining_count")
         elif name == "agent_run_evidence":
             _require_exact_keys(target, _TRACE_TARGET_KEYS, "agent_run_evidence target")
             count_keys = (
@@ -199,8 +215,14 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
             if (
                 target["deleted_count"] != target["attempted_count"]
                 or target["remaining_count"] != 0
+                or (
+                    version == 3
+                    and target["remaining_lineage_references"] != 0
+                )
             ):
-                raise ValueError("verified memory_store counts must prove complete deletion")
+                raise ValueError(
+                    "verified memory_store counts must prove complete deletion and clean lineage"
+                )
         if target["status"] == "VERIFIED" and name == "agent_run_evidence":
             if (
                 target["updated_events"] > target["attempted_events"]
@@ -280,7 +302,7 @@ def build_receipt_payload(
         return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "receipt_id": "ers_" + uuid.uuid4().hex,
         "tenant_ref": tenant_ref,
         "subject_ref": subject_ref,
@@ -337,7 +359,7 @@ def verify_signed_receipt(
     if expected_tenant_ref is not None:
         if not isinstance(expected_tenant_ref, str) or not _TENANT_REF_RE.fullmatch(expected_tenant_ref):
             raise ReceiptVerificationError("expected tenant reference is invalid")
-        if payload["schema_version"] != 2:
+        if payload["schema_version"] not in {2, 3}:
             raise ReceiptVerificationError(
                 "legacy schema-v1 receipt does not contain a verifiable tenant binding"
             )
