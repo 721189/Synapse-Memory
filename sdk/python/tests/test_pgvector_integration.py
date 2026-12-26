@@ -2341,6 +2341,40 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertIsNone(survivor.get("supersedes"))
         self.assertIsNone(survivor.get("superseded_by"))
 
+    def test_same_subject_lineage_survives_subject_reference_key_rotation(self):
+        tenant_id = self.tenant_id
+        old_keyring = self.keyring
+        rotated_keyring = SubjectReferenceKeyring(
+            {
+                "v1": b"postgres-subject-reference-key-32",
+                "v2": b"postgres-subject-reference-key-32-v2",
+            },
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        old_ref = old_keyring.derive(tenant_id, self.subject_id)
+        new_ref = rotated_keyring.derive(tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(tenant_id, self.subject_id)
+        self.assertEqual(
+            tombstone_ref,
+            old_keyring.derive_tombstone_ref(tenant_id, self.subject_id),
+        )
+        old_id = "pg_lineage_rotation_old_" + uuid.uuid4().hex
+        new_id = "pg_lineage_rotation_new_" + uuid.uuid4().hex
+
+        self.store.insert_memory(self._memory(old_id, tenant_id, old_ref, tombstone_ref))
+        self.store.insert_memory({
+            **self._memory(new_id, tenant_id, new_ref, tombstone_ref),
+            "supersedes": old_id,
+        })
+        self.store.mark_superseded(old_id, new_id, tenant_id=tenant_id)
+
+        old_memory = self.store.get_memory_by_id(old_id, tenant_id=tenant_id)
+        new_memory = self.store.get_memory_by_id(new_id, tenant_id=tenant_id)
+        self.assertEqual(old_memory.get("superseded_by"), new_id)
+        self.assertEqual(new_memory.get("supersedes"), old_id)
+
+
     def test_subject_erasure_service_completes_through_database_capability(self):
         memory_id = "pg_authorized_erasure_" + uuid.uuid4().hex
         subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
