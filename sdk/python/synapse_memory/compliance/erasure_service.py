@@ -683,6 +683,7 @@ class SubjectErasureService:
             if remaining_count or deleted_count != len(memory_ids):
                 raise ErasureOperationError("verification_failed")
 
+            memory_lineage = self._scrub_memory_lineage(cur, tenant_id)
             trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
@@ -694,6 +695,7 @@ class SubjectErasureService:
                     "attempted_count": len(memory_ids),
                     "deleted_count": deleted_count,
                     "remaining_count": remaining_count,
+                    **memory_lineage,
                 },
                 trace_target={
                     "target": "agent_run_evidence", "status": "VERIFIED",
@@ -746,6 +748,8 @@ class SubjectErasureService:
                 memory_target={
                     "target": "memory_store", "status": "FAILED",
                     "attempted_count": None, "deleted_count": None, "remaining_count": None,
+                    "lineage_references_removed": None,
+                    "remaining_lineage_references": None,
                 },
                 trace_target={
                     "target": "agent_run_evidence", "status": "FAILED",
