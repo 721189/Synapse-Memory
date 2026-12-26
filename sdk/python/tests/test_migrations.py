@@ -110,7 +110,7 @@ class TestMigrations(unittest.TestCase):
             _m11_receipt_head_advance_postgres(cursor)
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
-    def test_v19_through_v22_migrations_remain_registered_in_order(self):
+    def test_v19_through_v23_migrations_remain_registered_in_order(self):
         self.assertEqual(MIGRATIONS[-4].version, 19)
         self.assertEqual(MIGRATIONS[-4].name, "receipt_trigger_fixed_search_path")
         self.assertIsNotNone(MIGRATIONS[-4].sqlite)
