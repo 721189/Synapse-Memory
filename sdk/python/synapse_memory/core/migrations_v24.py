@@ -68,14 +68,10 @@ def m24_trace_metadata_guard_postgres(
             v_item jsonb;
             v_scores jsonb;
             v_memory_id text;
-            v_subject_ref text;
-            v_supersedes text;
-            v_superseded_by text;
             v_seen_ids text[] := ARRAY[]::text[];
             v_memory record;
-            v_count integer := 0;
-            v_value jsonb;
             v_key text;
+            v_pair record;
         BEGIN
             -- SECURITY DEFINER bypasses forced RLS for its owner. Re-establish
             -- the signed tenant boundary before reading any tenant data.
@@ -166,7 +162,6 @@ def m24_trace_metadata_guard_postgres(
                 SELECT element
                 FROM pg_catalog.jsonb_array_elements(v_metadata -> 'memory_evidence') AS evidence(element)
             LOOP
-                v_count := v_count + 1;
                 IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object'
                    OR (v_item - ARRAY[
                         'memory_id', 'rank', 'score_components', 'token_cost', 'packed',
@@ -215,9 +210,9 @@ def m24_trace_metadata_guard_postgres(
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'memory evidence contains unsupported score components';
                 END IF;
-                FOR v_key, v_value IN SELECT key, value FROM pg_catalog.jsonb_each(v_scores)
+                FOR v_pair IN SELECT key, value FROM pg_catalog.jsonb_each(v_scores)
                 LOOP
-                    IF pg_catalog.jsonb_typeof(v_value) IS DISTINCT FROM 'number' THEN
+                    IF pg_catalog.jsonb_typeof(v_pair.value) IS DISTINCT FROM 'number' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory score components must be finite numbers';
                     END IF;
