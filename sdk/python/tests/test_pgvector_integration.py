@@ -2405,6 +2405,38 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(new_memory.get("supersedes"), old_id)
 
 
+    def test_runtime_delete_guard_blocks_orphans_and_api_delete_cleans_links(self):
+        tenant_id = self.tenant_id
+        memory_a = "pg_delete_lineage_a_" + uuid.uuid4().hex
+        memory_b = "pg_delete_lineage_b_" + uuid.uuid4().hex
+        self.store.insert_memory(self._memory(memory_a, tenant_id, None, None))
+        self.store.insert_memory({
+            **self._memory(memory_b, tenant_id, None, None),
+            "supersedes": memory_a,
+        })
+        self.store.mark_superseded(memory_a, memory_b, tenant_id=tenant_id)
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                with self.assertRaises(psycopg2.Error) as raised:
+                    cur.execute(
+                        "DELETE FROM public.memories WHERE id = %s AND tenant_id = %s",
+                        (memory_a, tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "23503")
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        self.store.delete_memory(memory_a, tenant_id=tenant_id)
+        survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
+
+
     def test_subject_erasure_service_completes_through_database_capability(self):
         memory_id = "pg_authorized_erasure_" + uuid.uuid4().hex
         subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
