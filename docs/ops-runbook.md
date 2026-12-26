@@ -71,6 +71,16 @@ Envelope: successes `{success: true, data, request_id}`; failures
    ```
    The bootstrap connection installs extensions and creates roles, schema DDL
    runs as the non-superuser migration role, and only `synapse_app` serves API
+   **Database transport security:** for external PostgreSQL, set
+   `SYNAPSE_REQUIRE_DB_TLS=true` and append `sslmode=verify-full` to bootstrap,
+   migration, and runtime DSNs. Use `sslrootcert=/path/to/ca.pem` when the server
+   certificate chains to a private CA not present in the system trust store.
+   `sslmode=require` encrypts traffic but does not verify the server hostname and
+   is not accepted by the production guard. Helm enables this guard by default.
+   The repository's single-host Compose topology uses a private bridge network
+   and explicitly opts out because its bundled PostgreSQL container is not TLS-
+   configured; that exception is not suitable for remote/shared database links.
+
    traffic. The forward-only schema migration v17 installs the subject-attribution
    INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
    for attributed inserts and erasure deletes using the existing private
