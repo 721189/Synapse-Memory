@@ -193,9 +193,22 @@ def test_subject_erasure_scrubs_memory_lineage_and_proves_post_check():
                 "UPDATE memories SET supersedes = ?, superseded_by = ? WHERE id = ?",
                 ("mem_lineage_a", "mem_lineage_a", "mem_lineage_b"),
             )
-            # Reinstall the current guard after simulating pre-v21 persisted data.
+            # Reinstall the current migration after simulating pre-v21 persisted data.
+            # The v21 backfill must clear the cross-subject pointers immediately.
             m21_memory_lineage_guard_sqlite(cur)
             conn.commit()
+
+        legacy_survivor = store.get_memory_by_id("mem_lineage_b", tenant_id=tenant_id)
+        assert legacy_survivor is not None
+        assert legacy_survivor["supersedes"] is None
+        assert legacy_survivor["superseded_by"] is None
+
+        # Valid same-subject lineage is still counted in the signed erasure receipt.
+        store.insert_memory({
+            **_memory("mem_lineage_a2", tenant_id, ref_a, tombstone_a),
+            "supersedes": "mem_lineage_a",
+        })
+        store.mark_superseded("mem_lineage_a", "mem_lineage_a2", tenant_id=tenant_id)
 
         result = service.erase_subject(tenant_id, subject_a)
         assert result["status"] == "COMPLETED"
