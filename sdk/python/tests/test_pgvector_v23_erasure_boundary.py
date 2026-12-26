@@ -145,6 +145,15 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         self.assertTrue(any(event.get("event_id") == event_id for event in events))
 
     def test_v24_runtime_raw_insert_rejects_forged_or_unbounded_metadata(self):
+        cross_tenant_memory_id = "v24_cross_tenant_" + uuid.uuid4().hex
+        cross_tenant_ref = self.keyring.derive(self.other_tenant, self.subject_id)
+        cross_tenant_tombstone = self.keyring.derive_tombstone_ref(
+            self.other_tenant, self.subject_id
+        )
+        self.store.insert_memory(self._memory(
+            cross_tenant_memory_id, self.other_tenant,
+            cross_tenant_ref, cross_tenant_tombstone,
+        ))
         invalid_cases = [
             (
                 '{"retrieval_id":"bad-extra","memory_evidence":[],"arbitrary":"forged"}',
@@ -159,6 +168,16 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             (
                 '{"retrieval_id":"bad-memory","memory_evidence":['
                 '{"memory_id":"' + self.tenant_id + '_missing","rank":1}]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"cross-tenant","memory_evidence":['
+                '{"memory_id":"' + cross_tenant_memory_id + '","rank":1}]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"bad-rank","memory_evidence":['
+                '{"memory_id":"' + self.memory_id + '","rank":0}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
