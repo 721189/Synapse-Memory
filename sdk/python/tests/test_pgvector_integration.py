@@ -1008,6 +1008,42 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                         "scripts/provision_db_roles.py run?")
         return store
 
+    def test_runtime_startup_refuses_disabled_v24_trace_metadata_guard(self):
+        # A migration can succeed and the trigger can later be disabled by
+        # privileged database maintenance. Runtime startup must detect that
+        # drift before accepting traffic.
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "ALTER TABLE public.agent_run_events "
+                    "DISABLE TRIGGER trg_agent_run_event_metadata_guard"
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(RuntimeError, "schema v24 trace metadata guard"):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            restore = psycopg2.connect(self.admin_url)
+            try:
+                with restore.cursor() as cur:
+                    cur.execute(
+                        "ALTER TABLE public.agent_run_events "
+                        "ENABLE TRIGGER trg_agent_run_event_metadata_guard"
+                    )
+                restore.commit()
+            finally:
+                restore.close()
+
     def _raw_rows(self, tenant_context=None):
         """Read `memories` over a raw runtime-role connection (app layer bypassed)."""
         conn = psycopg2.connect(self.app_url)
