@@ -2,7 +2,26 @@
 
 from __future__ import annotations
 
+import os
 from typing import Optional
+
+
+def parse_bool_env(name: str, default: bool = False) -> bool:
+    """Parse a boolean environment setting without silently accepting typos.
+
+    Empty strings remain false for compatibility with the database writers.
+    Any other unrecognized value raises so security-sensitive configuration
+    cannot quietly fall back to a permissive default.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"", "0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be a boolean value.")
 
 
 def resolve_apply_db_schema(
