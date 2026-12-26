@@ -31,9 +31,9 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger("SynapseRateLimit")
-
 from synapse_memory.core.redis_security import validate_redis_url
+
+logger = logging.getLogger("SynapseRateLimit")
 
 # Atomic sliding-window check:
 #   KEYS[1] = bucket key
