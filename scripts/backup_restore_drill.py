@@ -273,6 +273,8 @@ def _restore_postgres_dump(dump_path, target_dsn, pg_env):
 
 def _postgres_drill_dsns(database_url, target_db, workdir):
     """Parse a PostgreSQL URI, preserve libpq options, and keep credentials out of argv."""
+    os.makedirs(workdir, mode=0o700, exist_ok=True)
+    os.chmod(workdir, 0o700)
     parsed = urlsplit(database_url)
     if parsed.scheme not in {"postgres", "postgresql"}:
         raise ValueError("PostgreSQL drill requires a postgresql:// or postgres:// DATABASE_URL")
@@ -402,6 +404,7 @@ def _postgres_clone_access_sql(
     """Restrict a full-source-data clone to the database role running this drill."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
         raise ValueError("refusing an invalid PostgreSQL drill target database name")
+
     def valid_role_identifier(value):
         if not isinstance(value, str):
             return False
