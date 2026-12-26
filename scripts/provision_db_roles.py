@@ -41,6 +41,8 @@ import os
 import re
 import sys
 
+from synapse_memory.core.postgres_security import validate_postgres_dsn
+
 # SECURITY: neither role may be SUPERUSER or BYPASSRLS, and NOCREATEROLE /
 # NOCREATEDB stop a leaked credential from minting new roles or databases.
 # NOINHERIT prevents accidental privilege pickup via role membership.
@@ -515,6 +517,7 @@ def safe_database_error(error):
 
 def _connect(dsn):
     import psycopg2  # type: ignore
+    validate_postgres_dsn(dsn)
     # Bound bootstrap connection establishment just like migration and runtime
     # connections; unreachable database endpoints must not hang provisioning.
     conn = psycopg2.connect(dsn, connect_timeout=5)
@@ -1326,6 +1329,7 @@ def validate_migration_role(
 def _verify_migration_role(dsn, expected_role):
     """Verify the actual DSN identity before any schema DDL is issued."""
     import psycopg2
+    validate_postgres_dsn(dsn)
 
     with psycopg2.connect(dsn, connect_timeout=5) as conn:
         with conn.cursor() as cur:
