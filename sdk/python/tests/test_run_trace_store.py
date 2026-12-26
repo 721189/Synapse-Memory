@@ -281,6 +281,46 @@ class TestRunTraceStore(unittest.TestCase):
         original = self.backend.get_memory_by_id("lineage-a-1", tenant_id=tenant_id)
         self.assertEqual(original.get("superseded_by"), "lineage-a-2")
 
+    def test_sqlite_delete_guard_blocks_orphans_and_store_delete_cleans_links(self):
+        tenant_id = "tenant-delete-lineage"
+        self.backend.insert_memory({
+            "id": "delete-lineage-a",
+            "content": "synthetic delete fixture A",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000000.0,
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_id,
+        })
+        self.backend.insert_memory({
+            "id": "delete-lineage-b",
+            "content": "synthetic delete fixture B",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000001.0,
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_id,
+            "supersedes": "delete-lineage-a",
+        })
+        self.backend.mark_superseded(
+            "delete-lineage-a", "delete-lineage-b", tenant_id=tenant_id
+        )
+
+        with self.assertRaisesRegex(
+            sqlite3.IntegrityError, "memory_lineage_references_exist"
+        ):
+            with self.backend._get_connection() as conn:
+                conn.execute(
+                    "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
+                    ("delete-lineage-a", tenant_id),
+                )
+
+        self.backend.delete_memory("delete-lineage-a", tenant_id=tenant_id)
+        survivor = self.backend.get_memory_by_id("delete-lineage-b", tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
+
     def test_create_run_and_event_replay_are_idempotent(self):
         run = self._completed_run("trace-idempotent")
         first_create = self.traces.create_run("tenant-alpha", run.run_id)
