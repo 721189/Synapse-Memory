@@ -2,36 +2,51 @@ name: Synapse CI/CD Matrix Pipeline
 
 on:
   push:
-    branches: [main, master, develop, 'production-*']
+    branches: [main, master, develop, 'production-*', 'security/**']
   pull_request:
-    branches: [main, master]
+    # Include the DPDP feature branch so its stacked assurance PR receives CI.
+    branches: [main, master, 'feat/dpdp-erasure-receipt', 'security/**']
+  schedule:
+    # Expensive retrieval and deployment validation runs once daily, not on every commit.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      full_validation:
+        description: 'Run extended benchmarks and full deployment smoke tests'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.label || github.ref }}
   cancel-in-progress: true
 
 jobs:
   python-lint-and-type:
-    name: Python ${{ matrix.python-version }} Lint & Type Check
+    # Static analysis is interpreter-independent; run it once. Runtime compatibility
+    # remains covered by the full Python 3.10/3.11/3.12 test matrix below.
+    name: Python 3.11 Lint & Type Check
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.10', '3.11', '3.12']
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.11
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.11'
           cache: 'pip'
 
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpq-dev
+          sudo apt-get install -y libpq-dev postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          pg_dump --version
+          pg_restore --version
 
       - name: Install Python Package (lean, no heavy ML)
         run: |
@@ -146,6 +161,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure ephemeral CI tenant-context HMAC key
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          key = hashlib.sha256(b"SynapseMemory ephemeral CI tenant-context key").hexdigest()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write("SYNAPSE_TENANT_CONTEXT_HMAC_KEY=" + key + "\n")
+          PY
+
 
       - name: Set up Python 3.11
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -172,10 +197,47 @@ jobs:
             -c "CREATE EXTENSION IF NOT EXISTS vector;" \
             -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
 
+      - name: Provision least-privilege roles for 3072 test
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+
+      - name: Migrate 3072 schema as admin role
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_3072
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_APPLY_DB_SCHEMA: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=3072, fail_closed=True, admin_role='synapse_admin', runtime_role='synapse_app'); print('3072 schema provisioned; connected =', s.is_connected)"
+
+      - name: Grant and verify 3072 runtime DML privileges
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app --admin-role synapse_admin --verify-only
+
       - name: Verify 3072-dimensional halfvec HNSW path with synthetic data
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_3072
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_APPLY_DB_SCHEMA: "false"
+          SYNAPSE_ALLOW_DB_FALLBACK: "false"
           SYNAPSE_LIVE_PGVECTOR_3072: "1"
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
           SYNAPSE_API_KEY: "syn_live_ci_test_key"
@@ -206,10 +268,9 @@ jobs:
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: |
           python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=384, fail_closed=True); print('schema provisioned; connected =', s.is_connected)"
-          # The auth schema is created by SecurityManager, not by the memories
-          # migrations. The engine runs with SYNAPSE_APPLY_DB_SCHEMA=false and
-          # only validates it, so it must be created here as the admin role or
-          # startup fails closed with "Auth table 'public.api_keys' is missing".
+          # Migration v14 creates and secures the auth tables/functions.
+          # SecurityManager then performs admin-only bootstrap of the root key.
+          # Runtime startup uses validate_schema_only and never runs auth DDL.
           python -c "from synapse_memory.core.auth import SecurityManager; SecurityManager(connection_string='$DATABASE_URL', fail_closed=True); print('auth schema provisioned')"
 
       - name: Re-run provisioning to grant DML on the created tables (idempotency check)
@@ -235,7 +296,88 @@ jobs:
           DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test
           SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
-        run: pytest sdk/python/tests/test_pgvector_integration.py -v
+        run: pytest sdk/python/tests/test_pgvector_integration.py sdk/python/tests/test_pgvector_v23_erasure_boundary.py -v
+
+      - name: Create isolated strict-attribution PostgreSQL database
+        env:
+          PGPASSWORD: synapse_test
+        run: |
+          createdb -h localhost -U synapse_test synapse_test_strict
+          psql -h localhost -U synapse_test -d synapse_test_strict -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS vector;" \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+
+      - name: Provision strict-attribution runtime and migration roles
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+
+      - name: Apply current schema (v23) in strict-attribution mode
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+          SYNAPSE_APPLY_DB_SCHEMA: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=384, fail_closed=True); print('strict schema provisioned; connected =', s.is_connected)"
+
+      - name: Re-verify strict-attribution runtime grants
+        env:
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+        run: |
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app \
+            --admin-role synapse_admin \
+            --runtime-password synapse_app_ci \
+            --admin-password synapse_admin_ci
+          python scripts/provision_db_roles.py \
+            --runtime-role synapse_app --admin-role synapse_admin --verify-only
+
+      - name: Prove runtime raw SQL cannot bypass strict attribution
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_strict
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+        run: |
+          pytest sdk/python/tests/test_pgvector_integration.py \
+            -k runtime_role_raw_sql_cannot_insert_unattributed_memory_in_strict_mode -v
+
+      - name: Verify audit access durability on PostgreSQL runtime role
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          # This job uses a local ephemeral PostgreSQL container without TLS.
+          SYNAPSE_REQUIRE_DB_TLS: "false"
+          SYNAPSE_STORAGE_BACKEND: pgvector
+          SYNAPSE_APPLY_DB_SCHEMA: "false"
+          SYNAPSE_ALLOW_DB_FALLBACK: "false"
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+          SYNAPSE_EMBEDDING_PROVIDER: deterministic
+          SYNAPSE_EMBEDDING_DIMENSION: "384"
+          SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING: "true"
+          NODE_ENV: production
+        run: >-
+          pytest sdk/python/tests/test_authz_granular_scopes.py
+          -k "audit_read_and_export_events_are_persisted_before_response or
+          system_audit_access_events_are_persisted_in_global_partition" -v
 
       - name: Production topology /readiness smoke (migrate-then-run, DML-only runtime role)
         env:
@@ -243,6 +385,8 @@ jobs:
           # Runtime role DSN: schema was migrated by synapse_admin above; the
           # engine must boot with DDL disabled and prove /readiness READY.
           DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          # The test service is a private local PostgreSQL container without TLS.
+          SYNAPSE_REQUIRE_DB_TLS: "false"
           SYNAPSE_APPLY_DB_SCHEMA: "false"
           SYNAPSE_ALLOW_DB_FALLBACK: "false"
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
@@ -272,6 +416,15 @@ jobs:
             echo "/readiness never became READY under the production (migrate-then-run) topology"
             exit 1
           fi
+      - name: Verify PostgreSQL backup and erasure recovery
+        env:
+          PYTHONPATH: sdk/python
+          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
+          SYNAPSE_DB_ADMIN_ROLE: synapse_admin
+          SYNAPSE_DB_RUNTIME_ROLE: synapse_app
+        run: python scripts/backup_restore_drill.py --postgres --allow-source-clone
 
   split-image-build:
     name: Split Docker Images + Compose Smoke
@@ -290,6 +443,7 @@ jobs:
         env:
           SYNAPSE_API_KEY: ci-dummy-key
           SYNAPSE_ENCRYPTION_KEY: 2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0=
+          SYNAPSE_TENANT_CONTEXT_HMAC_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           POSTGRES_PASSWORD: ci-dummy-postgres
           SYNAPSE_ADMIN_DB_PASSWORD: ci-dummy-admin-password
           SYNAPSE_APP_DB_PASSWORD: ci-dummy-app-password
@@ -395,6 +549,7 @@ jobs:
         env:
           SYNAPSE_API_KEY: ci-placeholder
           SYNAPSE_ENCRYPTION_KEY: ci-placeholder
+          SYNAPSE_TENANT_CONTEXT_HMAC_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           SYNAPSE_APP_DB_PASSWORD: ci-placeholder
           SYNAPSE_ADMIN_DB_PASSWORD: ci-placeholder
           POSTGRES_PASSWORD: ci-placeholder
@@ -418,6 +573,8 @@ jobs:
           echo "OK: helm refuses deterministic, renders with the default provider"
 
   deployment-smoke:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Deployment Smoke (Compose)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -495,6 +652,8 @@ jobs:
           retention-days: 30
 
   retrieval-benchmark:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Reproducible Retrieval Benchmark (measured)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -545,6 +704,8 @@ jobs:
           retention-days: 30
 
   semantic-retrieval-benchmark:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Semantic Retrieval + Packing Evaluation
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -791,3 +952,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  python-wheel-install-smoke:
+    name: Python Wheel Install + Erasure CLI Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build distributable wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist sdk/python
+
+      - name: Install wheel into a clean environment and verify erasure CLI
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/synapse-wheel-smoke
+          /tmp/synapse-wheel-smoke/bin/python -m pip install --upgrade pip
+          /tmp/synapse-wheel-smoke/bin/python -m pip install dist/*.whl
+          VERIFIER="/tmp/synapse-wheel-smoke/bin/synapse-memory-verify-erasure-receipt"
+          test -x "$VERIFIER" || {
+            echo "::error::Erasure receipt verifier is missing from the built wheel."
+            exit 1
+          }
+          "$VERIFIER" --help
+          /tmp/synapse-wheel-smoke/bin/python - <<'PY'
+          import importlib.metadata as metadata
+          import synapse_memory
+
+          installed = metadata.version("synapse-memory-engine")
+          assert installed == synapse_memory.__version__, (
+              f"wheel metadata {installed} != package version {synapse_memory.__version__}"
+          )
+          print(f"Verified clean wheel install: synapse-memory-engine=={installed}")
+          PY
+          echo "OK: erasure verifier is installed and starts from the built wheel."

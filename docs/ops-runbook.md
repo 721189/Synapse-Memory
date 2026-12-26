@@ -46,19 +46,21 @@ Envelope: successes `{success: true, data, request_id}`; failures
    migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, and runtime-role
    `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
    (`GEMINI_API_KEY` for gemini or `OPENAI_API_KEY` for openai). In Kubernetes,
-   the runtime Secret contains only the API key, encryption key, runtime DB
-   password, optional Redis password and selected provider key. Never put
-   bootstrap/migration credentials in the app Secret.
+   the runtime Secret contains the API key, encryption key, runtime DB password,
+   tenant-context HMAC key, optional DPDP subject/tombstone/receipt-signing keys,
+   optional Redis password, and selected provider key. Never put bootstrap or
+   migration database credentials in the runtime Secret.
 2. **Database.** Provision pgvector PostgreSQL (managed service or `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose uses `POSTGRES_USER=postgres` as bootstrap, `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
    For 3,072-dimensional Gemini embeddings, the PostgreSQL `vector` extension must be **0.7.0 or newer** for halfvec HNSW support; verify with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
 
    **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and `SYNAPSE_ENCRYPTION_KEY` before provisioning. Bootstrap and migration role names must differ.
 3. **Roles — migrate-then-run (once per cluster):**
    ```bash
-   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>"
-   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
+   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>?sslmode=verify-full"
+   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>?sslmode=verify-full"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+   export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-random-key>"
    export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
    export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
    python scripts/provision_db_roles.py \
@@ -68,21 +70,78 @@ Envelope: successes `{success: true, data, request_id}`; failures
    python scripts/provision_db_roles.py --verify-only
    ```
    The bootstrap connection installs extensions and creates roles, schema DDL
-   runs as the non-superuser migration role, and only `synapse_app` serves API
-   traffic. Set `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
+   runs as the non-superuser migration role, and only `synapse_app` serves API traffic.
+   **Database transport security:** for external PostgreSQL, set
+   `SYNAPSE_REQUIRE_DB_TLS=true` and append `sslmode=verify-full` to bootstrap,
+   migration, and runtime DSNs. Use `sslrootcert=/path/to/ca.pem` when the server
+   certificate chains to a private CA not present in the system trust store.
+   `sslmode=require` encrypts traffic but does not verify the server hostname and
+   is not accepted by the production guard. Helm enables this guard by default.
+   The repository's single-host Compose topology uses a private bridge network
+   and explicitly opts out because its bundled PostgreSQL container is not TLS-
+   configured; that exception is not suitable for remote/shared database links.
+   **Redis transport security:** Helm deployments require an external
+   TLS-enabled Redis endpoint. Configure `REDIS_URL` with the `rediss://`
+   scheme and set `SYNAPSE_REQUIRE_REDIS_TLS=true`. The application enforces
+   certificate and hostname verification and rejects URL parameters that
+   disable either check. The bundled Compose Redis service is on a private
+   bridge network and uses an explicit local-only `false` override; never use
+   that exception for remote/shared Redis links.
+
+   The forward-only schema migration v17 installs the subject-attribution
+   INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
+   for attributed inserts and erasure deletes using the existing private
+   `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex characters)
+   identical across the application and migration environment. The trigger also
+   acquires the tenant-inventory and tombstone advisory locks in the same order
+   as the application and erasure service, then checks the append-only tombstone
+   ledger before accepting an attributed insert. After migration, rerun
+   `python scripts/provision_db_roles.py --verify-only` and restart the runtime.
+   Startup fails closed if the migration-owned, fixed-search-path,
+   ALWAYS-enabled trigger or its exact function identity is absent/misconfigured.
+   Raw SQL attributed INSERT/DELETE without the matching transaction-bound
+   capability must fail with SQLSTATE `42501`; arbitrary GUC values are not
+   authorization. Runtime `TRUNCATE` remains revoked. Set
+   `SYNAPSE_APPLY_DB_SCHEMA=false` for runtime traffic.
 4. **Env parity.** Production must set: `NODE_ENV=production`,
    `SYNAPSE_STORAGE_BACKEND=pgvector`, `SYNAPSE_ALLOW_DB_FALLBACK=false`,
-   `ENABLE_DEMO_ROUTES=false`, `REDIS_URL` (cross-replica limits),
-   `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, `TOKEN_BUDGET_MAX`
-   (default 1500, cap 8000).
+   `ENABLE_DEMO_ROUTES=false`, `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` (64 hex
+   characters; shared only through trusted application/migration secret stores,
+   never exposed to untrusted database clients), `REDIS_URL` (cross-replica limits),
+   `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, and
+   `TOKEN_BUDGET_MAX` (default 1500, cap 8000).
+
+   When DPDP subject erasure is enabled, also configure
+   `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`,
+   `SYNAPSE_SUBJECT_REF_KEYS`, `SYNAPSE_SUBJECT_REF_CURRENT_VERSION`,
+   `SYNAPSE_SUBJECT_TOMBSTONE_KEY`, `SYNAPSE_ERASURE_SIGNING_KEY`, and
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve retired reference-key versions
+   and receipt-verification public keys during rotation.
 
 ## 4. Day-2 operations
 
-### 4a. API key rotation (zero downtime)
+### 4a. API key rotation (prepare / confirm)
 
-`POST /api/auth/keys/rotate {key_id}` (scope `admin`): issues a new key with
-the same metadata, then revokes the old. Revocation is immediate. List keys via
-`GET /api/auth/keys` (hashes only, never plaintext).
+Key create, revoke and rotate requests require an `Idempotency-Key` header
+(16–200 printable characters). Reuse the same value after a timeout or 503;
+never retry an uncertain mutation with a fresh idempotency value.
+
+`POST /api/auth/keys/rotate` (scope `auth:keys:rotate`) prepares a replacement
+credential and returns an `operation_id`. The old key remains active at this
+stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEY` (32 random bytes, 64 hex
+characters) and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` before using key creation or
+rotation; it protects the one-time response envelope with AES-256-GCM.
+
+After securely receiving the replacement secret, authenticate with that
+replacement and call
+`POST /api/auth/keys/operations/{operation_id}/confirm`. Only that exact
+replacement credential may confirm. The confirmation transaction revokes the
+old key and writes its audit event. If the prepare response is lost, retry the
+same request with the same idempotency key to recover the same replacement
+secret for up to 24 hours. An unconfirmed replacement is short-lived and is
+revoked after its recovery deadline; the old key remains active.
+
+List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
 ### 4b. Encryption key rotation (no silent re-encryption)
 
@@ -96,17 +155,42 @@ ciphertext** (reads raise `RuntimeError`, fail safe).
 
 ### 4c. Backup / restore
 
-Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
-exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+Back up the Postgres data, the schema ledger (inside the dump), and every
+required encryption, tenant-context HMAC, subject-reference, tombstone, and
+receipt-signing key described in `docs/backup-recovery.md`. Keep key material
+in a separate secret-management system, never alongside the database dump.
+After restore, verify `SELECT version FROM schema_migrations;` reports the
+schema version required by the deployed build (v23 for this candidate) and
+complete the clean-environment restore drill before resuming traffic.
+
 Drill before every release:
-`python scripts/backup_restore_drill.py` (SQLite, anywhere) and
-`python scripts/backup_restore_drill.py --postgres` (+ client tools).
+`python scripts/backup_restore_drill.py` (SQLite, anywhere).
+
+For PostgreSQL, use a sanitized disposable source database only. Configure
+`DATABASE_URL` for the privileged backup/restore role and
+`SYNAPSE_APP_DATABASE_URL` for the least-privilege runtime role; both must
+address the same source server/database. Then run
+`python scripts/backup_restore_drill.py --postgres --allow-source-clone`
+with PostgreSQL client tools installed. The explicit flag acknowledges that
+the drill copies the full source database into a disposable clone; never use a
+production or irreplaceable database. The runtime DSN is used for synthetic
+erasure and restored-state verification. See `docs/backup-recovery.md` for
+the complete safety contract and credential handling.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
-(`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
-the real `deleted_count`; no background hard-delete job ships — retention
-windows are operator policy.
+pass). Retention: `clear_memories(tenant_id)` / legacy GDPR delete
+(`POST /api/security/gdpr-delete`) operate only on ordinary, unattributed
+memory rows. They return HTTP 409 if subject-attributed rows are present; use
+the verified `POST /api/memories/erase-subject` workflow for those subjects.
+No background hard-delete job ships — retention windows are operator policy.
+
+PostgreSQL migration v17 adds a database-level subject-attribution guard. Do not
+disable it, change its owner, alter its fixed `search_path`, or use an owner /
+superuser connection to bypass the supported erasure workflow. The runtime
+role's direct DELETE against an attributed row must fail; operators should
+verify this with `python scripts/provision_db_roles.py --verify-only` and the
+PostgreSQL runtime-role integration suite after every migration or restore.
+If the guard is absent or weakened, keep runtime traffic fenced and repair the
+schema through a reviewed forward migration before reopening traffic.
 
 ### 4d. Rate limiting
 
@@ -154,3 +238,7 @@ log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
 5. **Verify.** Engine `GET /readiness` → `READY`; gateway `GET /api/ready` →
    200; `GET /metrics` shows `synapse_up 1` and the expected
    `synapse_rate_limit_backend{backend="redis"}` (or `"in-process"`).
+
+### 4f. Strict subject-attribution rollout (PostgreSQL v18)
+
+Set `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identically in the migration and runtime environments. Before enabling it, inspect legacy rows for missing or malformed `subject_ref` / `tombstone_ref` values; migration v18 takes an ACCESS EXCLUSIVE lock and aborts if any are found. Do not invent references for historical records. Reconcile or erase them through an approved workflow, then rerun the migration. This preflight proves only that references are present and well-formed; it does not prove historical subject-to-key provenance. Retain every subject-reference key version still represented in stored rows, because erasure fails closed when a required version is unavailable. Afterward run `python scripts/provision_db_roles.py --verify-only` and start the engine with schema DDL disabled so runtime startup verifies the persisted policy, private-table boundary, trigger metadata, and exact trigger source. A mismatch is a startup blocker. Do not change the environment variable alone to enable or disable strict mode; policy changes require a reviewed migration and a new validation run.

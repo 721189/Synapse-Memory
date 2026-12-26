@@ -35,6 +35,7 @@ class FakeConnection:
 def _manager_with_connection(connection):
     manager = object.__new__(SecurityManager)
     manager._auth_lock = threading.Lock()
+    manager._is_postgres = False
     manager._audit_buffer = []
     manager._last_audit_flush = time.time()
     manager._get_connection = lambda: connection

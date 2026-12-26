@@ -38,20 +38,25 @@ compatibility shims returning identical envelopes.
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
 | `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
-| `POST /api/auth/keys/create` | `admin` | Secret returned once |
-| `GET /api/auth/keys` | `admin` | Never exposes secrets |
-| `POST /api/auth/keys/revoke` | `admin` | Immediate effect |
-| `POST /api/auth/keys/rotate` | `admin` | Revoke old + issue new |
-| `GET /api/auth/audit` | `admin` | `limit` capped at 200 |
-| `GET /api/auth/audit/export` | `admin` | `limit` capped at 20000 |
-| `POST /api/auth/audit/prune` | `admin` | Body `{"older_than_days": 90}` |
+| `POST /api/auth/keys/create` | `auth:keys:create` | Requires `Idempotency-Key`; durable operation/audit; same-key retry recovers the same one-time secret for up to 24 hours |
+| `GET /api/auth/keys` | `auth:keys:list` | Never exposes secrets; workspace admins see their project+tenant, organization admins see their organization, platform admins see deployment-wide keys |
+| `POST /api/auth/keys/revoke` | `auth:keys:revoke` | Requires `Idempotency-Key`; mutation and audit are atomic; target must be within caller visibility/delegation ceiling |
+| `POST /api/auth/keys/rotate` | `auth:keys:rotate` | Requires `Idempotency-Key`; prepares a replacement and leaves old key active until proof-of-possession confirmation |
+| `POST /api/auth/keys/operations/{operation_id}/confirm` | Authenticated replacement key | Confirms rotation; caller must present the exact replacement credential; commits old-key revocation plus confirmation audit |
+| `GET /api/auth/audit` | `security:audit:read` | Tenant-scoped; `limit` capped at 200 |
+| `GET /api/auth/audit/export` | `security:audit:export` | Tenant-scoped; `limit` capped at 20000 |
+| `POST /api/auth/audit/prune` | `security:audit:prune` | Tenant-scoped retention; prune and audit event commit together; body `{"older_than_days": 90}` |
 
-Tenant resolution: non-admin principals are bound to their own `tenant_id` —
-a mismatch is HTTP 403 `"Tenant mismatch."`. Admin principals must pass an
-explicit `tenant_id` for cross-tenant ops (HTTP 400 otherwise). A dev-open
-bypass exists ONLY for a fully unconfigured local setup (not production, no
-`SYNAPSE_API_KEY`, no keys provisioned); once any auth is configured,
-anonymous requests are 403.
+Authorization compatibility: the legacy `admin` scope is a memory-domain
+capability only; it does not grant API-key management or audit access. The
+legacy `security:audit` grant is recognized only for the canonical
+`org_root` + `proj_root` platform-root binding and does not grant global
+audit visibility. Global audit read/export/prune requires a system principal.
+Tenant resolution remains bound to the caller's authorized tenant selection;
+cross-tenant selectors are rejected unless the principal is explicitly
+authorized for that operation. A dev-open bypass exists ONLY for a fully
+unconfigured local setup (not production, no `SYNAPSE_API_KEY`, no keys
+provisioned); once any auth is configured, anonymous requests are 403.
 
 ## Agent run traces and retrieval provenance
 
@@ -76,7 +81,7 @@ The Node/React dashboard exposes a metadata-only run inspector through the gatew
 
 Event sequence numbers are assigned transactionally per run. Duplicate event IDs are accepted only when the persisted event fields match; conflicting reuse returns HTTP 409. Missing runs return 404; invalid payloads return 422; database failures return 503. Event listing defaults to 100 and caps at 500; run listing defaults to 50 and caps at 100. The API rate limiter uses a normalized run-route bucket so arbitrary run IDs do not create unlimited rate-limit entries.
 
-On PostgreSQL, agent_runs and agent_run_events have ENABLE/FORCE RLS policies tied to app.current_tenant; every SQL operation also includes an explicit tenant predicate. SQLite uses tenant predicates in every operation. Schema migration v6 creates these tables. Apply migrations before booting a least-privilege PostgreSQL runtime role.
+On PostgreSQL, memories, agent_runs, agent_run_events, erasure receipt tables, and subject-erasure tombstones have ENABLE/FORCE RLS policies that call the transaction-bound HMAC verifier. The app.current_tenant GUC alone is not trusted; the signed assertion is bound to the database, session login, backend PID, transaction ID, and tenant. SQLite uses tenant predicates in every operation. Apply schema migration v13 and configure SYNAPSE_TENANT_CONTEXT_HMAC_KEY before enabling a least-privilege PostgreSQL runtime role.
 
 ## Telemetry (no auth)
 
@@ -153,7 +158,10 @@ Response `data`: `{tenant_id, ingested, results: [{id, status, token_cost}]}`.
 Scope: `memories:delete`. Ownership enforced — a principal cannot delete
 another tenant's node. Optional `tenant_id` query param.
 Response `data`: `{status: "DELETED", id}`. Idempotent: success envelope even
-when the row did not exist.
+when the row did not exist. A subject-attributed row is not eligible for this
+generic hard-delete path; it returns HTTP 409 and must be removed through
+`POST /api/memories/erase-subject` so trace evidence and erasure evidence are
+handled together.
 
 ### POST /api/memories/{memory_id}/retract
 Scope: `memories:delete`. Body: `{"reason":"source_corrected"}`, where the
@@ -165,7 +173,9 @@ Response `data`: `{id, status: "RETRACTED"|"ALREADY_RETRACTED", retracted_at, re
 ### POST /api/memories/clear
 Scope: `memories:delete`. Optional body `{"tenant_id": ...}`.
 Response `data`: `{status: "CLEARED", tenant_id, deleted_count}` — the real
-affected-row count. Audited as `MEMORIES_CLEAR`.
+affected-row count. Audited as `MEMORIES_CLEAR`. Returns HTTP 409 without
+deleting anything if the selected scope contains subject-attributed rows;
+complete subject erasure for those subjects first.
 
 ## Retrieval
 
@@ -225,40 +235,61 @@ Response: `{id, feedback_status: "PROCESSED", old_confidence,
 new_confidence, tenant_id}`.
 
 
-## Enterprise security — scope `admin` on all
+## Enterprise security — operation-specific scopes
 
 ### POST /api/auth/keys/create
-Issues an API key; the secret `api_key` is returned **once** at creation.
-`name` (1–128 chars, required). Optional: `organization_id` / `project_id`
-(id pattern, ≤128 chars, default `org_default` / `proj_default`),
-`tenant_id` (id pattern or `"*"`, default `"default"`),
-`scopes` (default `["memories:read","memories:write"]`, 1–16 items),
-`role` (`admin|developer|service|viewer`, default `developer`),
-`ttl_days` (1–3650, default 365).
+Required scope: `auth:keys:create`. Issues an API key; the secret `api_key`
+is returned **once** at creation. `name` (1–128 chars, required).
+Optional: `organization_id`, `project_id`, and `tenant_id` (omitted values
+inherit the caller's bindings); `scopes` (default
+`["memories:read","memories:write"]`, 1–16 items); `role` (canonical roles:
+`platform_admin`, `organization_admin`, `workspace_admin`, `developer`,
+`service`, `viewer`; default `developer`); `ttl_days` (1–3650, default
+365). The legacy `admin` role remains schema-compatible for a clear denial,
+but cannot be assigned. Wildcard tenant bindings (`tenant_id="*"`) may only
+be issued by platform administrators. Existing wildcard-bound non-platform
+keys are not grandfathered: all requests are denied, including requests that
+omit the tenant selector; denials are attributed to the caller's organization,
+never the global `*` tenant partition. Operators must rotate or revoke those credentials
+before upgrading.
 Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
 expires_at}`.
 
 ### GET /api/auth/keys
-Key metadata only — never secrets. Organization-scoped unless `org_root`.
+Required scope: `auth:keys:list`. Key metadata only — never secrets.
+Workspace administrators see only keys in their project+tenant; organization
+administrators see keys within their organization; platform administrators
+may list deployment-wide keys.
 
 ### POST /api/auth/keys/revoke
-Body `{key_id}` (1–128 chars). Immediate effect.
-Response: `{status: "REVOKED"|"NOT_FOUND", key_id}`.
+Required scope: `auth:keys:revoke`. Body `{key_id}` (1–128 chars).
+Only visible targets whose role/scopes are within the caller's delegation
+ceiling may be revoked. Revocation is a one-time state transition.
+Response: `{status: "REVOKED"|"NOT_FOUND"|"ALREADY_REVOKED", key_id}`.
 
 ### POST /api/auth/keys/rotate
-Body `{key_id}`. Revokes the old key, issues a new one with the same metadata
-(zero-downtime rotation; non-idempotent — each call issues a fresh secret).
+Required scope: `auth:keys:rotate`. Body `{key_id}`. The target must be
+visible and within the caller's delegation ceiling. Rotation revokes the old
+key and issues a replacement with the same role, scopes and bindings while
+preserving its original expiry semantics. It is non-idempotent — each
+successful call issues a fresh secret.
 Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
 
 ### GET /api/auth/audit
-Tenant-scoped audit trail, `limit` capped at 200. Response: `{audit_logs}`.
+Required scope: `security:audit:read`. Tenant-scoped audit trail;
+`limit` capped at 200. Global audit reads require a system principal.
+Response: `{audit_logs}`.
 
 ### GET /api/auth/audit/export
-SIEM-ready export. Params: `since` (float timestamp), `limit` (capped 20000).
+Required scope: `security:audit:export`. SIEM-ready tenant-scoped export.
+Params: `since` (float timestamp), `limit` (capped 20000). Global audit
+exports require a system principal.
 Response: `{audit_logs, exported}`.
 
 ### POST /api/auth/audit/prune
-Body `{"older_than_days": 90}` (must be a number). Audited itself as
+Required scope: `security:audit:prune`. Tenant-scoped retention.
+Body `{"older_than_days": 90}` (must be finite and in range). Global audit
+retention requires a system principal. The operation is itself audited as
 `AUDIT_RETENTION_PRUNE`. Response: `{deleted, older_than_days}`.
 
 ## Security utilities

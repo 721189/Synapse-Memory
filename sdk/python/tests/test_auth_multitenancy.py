@@ -1,6 +1,6 @@
 import os
 import unittest
-from synapse_memory.core.auth import SecurityManager
+from synapse_memory.core.auth import APIKeyRecord, SecurityManager
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
@@ -45,6 +45,81 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertFalse(valid)
         self.assertIn("Tenant authorization boundary violation", reason)
 
+    def test_root_platform_admin_is_not_an_infrastructure_system_principal(self):
+        """Root platform role can manage keys globally, but is not auto-granted global audit scope."""
+        root = APIKeyRecord(
+            key_id="key_root_bootstrap",
+            key_hash="0" * 64,
+            name="Root Bootstrap",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="default",
+            scopes=["admin"],
+            role="admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(self.auth.can_manage_global_api_keys(root))
+        self.assertFalse(self.auth.is_system_principal(root))
+        allowed, reason = self.auth.check_hierarchy(
+            root,
+            requested_org="org_customer_b",
+            requested_project="proj_customer_b",
+            requested_tenant="tenant_customer_b",
+        )
+        self.assertTrue(allowed, reason)
+
+        tenant_admin = APIKeyRecord(
+            key_id="key_tenant_admin",
+            key_hash="1" * 64,
+            name="Tenant Admin",
+            organization_id="org_alpha",
+            project_id="proj_alpha",
+            tenant_id="tenant_alpha",
+            scopes=["admin"],
+            role="organization_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(self.auth.can_manage_global_api_keys(tenant_admin))
+        self.assertFalse(self.auth.is_system_principal(tenant_admin))
+
+        non_root_system_binding = APIKeyRecord(
+            key_id="key_system_non_root_project",
+            key_hash="2" * 64,
+            name="Non-root system project",
+            organization_id="org_system",
+            project_id="proj_customer",
+            tenant_id="*",
+            scopes=["security:audit:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(self.auth.is_system_principal(non_root_system_binding))
+
+        canonical_system_binding = APIKeyRecord(
+            key_id="key_system_root_project",
+            key_hash="3" * 64,
+            name="Canonical system project",
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["security:audit:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(self.auth.is_system_principal(canonical_system_binding))
+
     def test_sqlite_tenant_isolation(self):
         mem_a = {
             "id": "mem_tenant_a_1",
@@ -71,12 +146,29 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
 
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory({
+            "id": "mem_a_2",
+            "tenant_id": "tenant_alpha",
+            "content": "Alpha corrected fact",
+            "category": "fact",
+            "confidence": 0.96,
+            "created_at": 1010.0,
+            "access_count": 1,
+            "token_cost": 25,
+            "embedding": [0.15] * 128,
+        })
 
-        # Query tenant alpha
+        # Query tenant alpha; both alpha records must remain isolated here.
         alpha_mems = self.store.get_all_memories(tenant_id="tenant_alpha")
-        self.assertEqual(len(alpha_mems), 1)
-        self.assertEqual(alpha_mems[0]["id"], "mem_tenant_a_1")
-        self.assertEqual(alpha_mems[0]["content"], "Secret credentials for alpha team")
+        alpha_by_id = {memory["id"]: memory for memory in alpha_mems}
+        self.assertEqual(set(alpha_by_id), {"mem_tenant_a_1", "mem_a_2"})
+        self.assertEqual(
+            alpha_by_id["mem_tenant_a_1"]["content"],
+            "Secret credentials for alpha team",
+        )
+        self.assertEqual(
+            alpha_by_id["mem_a_2"]["content"], "Alpha corrected fact"
+        )
 
         # Query tenant beta
         beta_mems = self.store.get_all_memories(tenant_id="tenant_beta")
@@ -115,8 +207,15 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
             "token_cost": 30,
             "embedding": [0.2] * 128,
         }
+        mem_a_2 = {
+            **mem_a,
+            "id": "mem_a_2",
+            "content": "Alpha replacement fact",
+            "created_at": 1010.0,
+        }
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory(mem_a_2)
 
         # Alpha tries to supersede Beta's memory id.
         self.store.mark_superseded("mem_tenant_b_1", "mem_hijack", tenant_id="tenant_alpha")
@@ -129,7 +228,8 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.store.mark_superseded("mem_tenant_a_1", "mem_a_2", tenant_id="tenant_alpha")
         alpha_row = self.store.get_memory_by_id("mem_tenant_a_1")
         self.assertEqual(alpha_row["superseded_by"], "mem_a_2")
-        self.assertEqual(len(self.store.get_all_memories(tenant_id="tenant_alpha")), 0)
+        alpha_memories = self.store.get_all_memories(tenant_id="tenant_alpha")
+        self.assertEqual([memory["id"] for memory in alpha_memories], ["mem_a_2"])
 
     def test_key_rotation_revokes_old_and_issues_same_scope(self):
         """Zero-downtime rotation: new key works, old key is revoked."""
@@ -164,6 +264,101 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertTrue(valid_new)
         self.assertEqual(new_validated.organization_id, "org_alpha")
         self.assertEqual(new_validated.project_id, "proj_1")
+
+    def test_revoke_api_key_honors_supplied_organization_boundary(self):
+        _token_a, _key_a = self.auth.generate_api_key(
+            name="org-alpha-key",
+            organization_id="org_alpha",
+            project_id="proj_1",
+            tenant_id="tenant_alpha",
+            scopes=["memories:read"],
+            role="developer",
+        )
+        token_b, key_b = self.auth.generate_api_key(
+            name="org-beta-key",
+            organization_id="org_beta",
+            project_id="proj_2",
+            tenant_id="tenant_beta",
+            scopes=["memories:read"],
+            role="developer",
+        )
+
+        # A caller scoped to org_alpha must not revoke an org_beta key by ID.
+        self.assertFalse(
+            self.auth.revoke_api_key(key_b.key_id, organization_id="org_alpha")
+        )
+        valid_b, _, reason_b = self.auth.validate_api_key(
+            token=token_b, requested_tenant_id="tenant_beta"
+        )
+        self.assertTrue(valid_b, reason_b)
+
+        # The same target can be revoked when the supplied organization matches.
+        self.assertTrue(
+            self.auth.revoke_api_key(key_b.key_id, organization_id="org_beta")
+        )
+        valid_b_after, _, reason_after = self.auth.validate_api_key(
+            token=token_b, requested_tenant_id="tenant_beta"
+        )
+        self.assertFalse(valid_b_after)
+        self.assertIn("revoked", reason_after.lower())
+
+    def test_fail_closed_audit_methods_require_explicit_scope(self):
+        db_path = "test_auth_audit_scope_fail_closed.db"
+        manager = SecurityManager(db_path=db_path, fail_closed=True)
+        try:
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete organization"):
+                manager.list_api_keys()
+            self.assertIsInstance(manager.list_api_keys(system_scope=True), list)
+            manager.list_api_keys(organization_id="org_alpha")
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs(tenant_id="*")
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.export_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.prune_audit_logs(
+                    older_than_seconds=0, actor_key_id="test-actor"
+                )
+
+            # Explicit global scope includes the durable bootstrap audit event;
+            # tenant-bound reads and exports remain available independently.
+            global_audit = manager.get_audit_logs(system_scope=True)
+            self.assertTrue(any(
+                row["action"] == "API_KEY_BOOTSTRAP" for row in global_audit
+            ))
+            self.assertTrue(manager.export_audit_logs(system_scope=True))
+            manager.get_audit_logs(tenant_id="tenant_alpha")
+            manager.export_audit_logs(tenant_id="tenant_alpha")
+            manager.prune_audit_logs(
+                older_than_seconds=0,
+                tenant_id="tenant_alpha",
+                actor_key_id="test-actor",
+                route="/tests/audit/prune",
+            )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.get_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.export_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.prune_audit_logs(
+                    tenant_id="tenant_alpha",
+                    system_scope=True,
+                    actor_key_id="test-actor",
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.list_api_keys(
+                    organization_id="org_alpha", system_scope=True
+                )
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                path = db_path + suffix
+                if os.path.exists(path):
+                    os.remove(path)
 
     def test_security_manager_fail_closed_on_postgres_unavailable(self):
         with self.assertRaises(RuntimeError):

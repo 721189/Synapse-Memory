@@ -182,6 +182,26 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
     def test_db_fallback_stays_fail_closed(self):
         self.assertRegex(self.engine, r'SYNAPSE_ALLOW_DB_FALLBACK\s*\n\s*value: "false"')
 
+    def test_external_postgres_requires_verified_tls(self):
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_DB_TLS\s+value: "true"',
+        )
+        self.assertEqual(self.engine.count("- name: SYNAPSE_REQUIRE_REDIS_TLS"), 1)
+        self.assertIn("?sslmode=verify-full", self.engine)
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn("rediss://", self.engine)
+
+    def test_external_redis_requires_verified_tls(self):
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn('value: "rediss://:', self.engine)
+
     def test_configmap_no_longer_carries_unexpandable_redis_url(self):
         # envFrom values are passed literally; a passwordless REDIS_URL in the
         # ConfigMap would be a second, wrong definition of the same setting.

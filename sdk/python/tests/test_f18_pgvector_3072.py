@@ -10,7 +10,7 @@ import unittest
 
 import pytest
 
-from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore, TENANT_RLS_POLICY_CONTRACTS
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 LIVE = os.environ.get("SYNAPSE_LIVE_PGVECTOR_3072") == "1" and bool(DATABASE_URL)
@@ -24,6 +24,18 @@ def _store_without_connection(dimension: int) -> PGVectorMemoryStore:
     return store
 
 
+class _FakeIndexCursor:
+    def __init__(self, row):
+        self.row = row
+        self.query = None
+
+    def execute(self, query):
+        self.query = query
+
+    def fetchone(self):
+        return self.row
+
+
 class TestHNSWDimensionContract(unittest.TestCase):
     def test_standard_vector_index_is_used_up_to_2000_dimensions(self) -> None:
         store = _store_without_connection(2000)
@@ -31,17 +43,188 @@ class TestHNSWDimensionContract(unittest.TestCase):
         self.assertNotIn("halfvec_cosine_ops", store._hnsw_index_sql())
         self.assertEqual(store._vector_distance_sql(), "embedding <=> %s::vector")
 
-    def test_halfvec_expression_index_is_used_above_2000_dimensions(self) -> None:
+    def test_halfvec_column_index_is_used_above_2000_dimensions(self) -> None:
         store = _store_without_connection(3072)
         ddl = store._hnsw_index_sql()
-        self.assertIn("(embedding::halfvec(3072)) halfvec_cosine_ops", ddl)
-        self.assertIn("(embedding::halfvec(3072)) <=> (%s)::halfvec(3072)", store._vector_distance_sql())
+        self.assertIn("embedding halfvec_cosine_ops", ddl)
+        self.assertEqual(
+            store._vector_distance_sql(),
+            "embedding <=> %s::halfvec(3072)",
+        )
+
+    def test_full_halfvec_column_index_is_accepted(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "embedding",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
+
+    def test_subvector_index_is_rejected_even_with_expected_column_and_opclass(self) -> None:
+        store = _store_without_connection(3072)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "subvector(embedding, 1, 1536)::halfvec(3072)",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(cursor))
+
+    def test_partial_or_non_hnsw_index_is_rejected(self) -> None:
+        store = _store_without_connection(3072)
+        partial = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, False,
+            "halfvec_cosine_ops", "embedding",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(partial))
+        wrong_method = _FakeIndexCursor((
+            "ivfflat", True, True, 1, 1, True,
+            "halfvec_cosine_ops", "embedding",
+        ))
+        self.assertFalse(store._hnsw_index_is_compatible(wrong_method))
+
+    def test_full_vector_expression_index_is_accepted(self) -> None:
+        store = _store_without_connection(1536)
+        cursor = _FakeIndexCursor((
+            "hnsw", True, True, 1, 1, True,
+            "vector_cosine_ops", "embedding",
+        ))
+        self.assertTrue(store._hnsw_index_is_compatible(cursor))
 
     def test_dimensions_above_halfvec_limit_are_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "1–4000 dimensions"):
             PGVectorMemoryStore(
                 dimension=4001, auto_init=False, encryption_provider=object()
             )
+
+
+    def test_signed_policy_accepts_postgres_deparsed_argument_casts(self) -> None:
+        expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
+        row = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
+
+class _FakePolicyCursor:
+    def __init__(self, rows):
+        self.rows = rows
+        self.query = None
+        self.params = None
+
+    def execute(self, query, params=None):
+        self.query = query
+        self.params = params
+
+    def fetchall(self):
+        return self.rows
+
+
+class TestSignedTenantRLSPolicyContract(unittest.TestCase):
+    def test_startup_contract_covers_every_tenant_scoped_table(self) -> None:
+        self.assertEqual(
+            TENANT_RLS_POLICY_CONTRACTS,
+            (
+                ("memories", "tenant_isolation_policy"),
+                ("agent_runs", "agent_runs_tenant_policy"),
+                ("agent_run_events", "agent_run_events_tenant_policy"),
+                ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+                ("erasure_receipts", "erasure_receipts_tenant_policy"),
+                ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+                ("subject_ref_key_bindings", "subject_ref_key_bindings_tenant_policy"),
+            ),
+        )
+
+
+    def test_tenant_table_policy_requires_signed_verifier(self) -> None:
+        valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
+        valid = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression, valid_expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([valid]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
+        widened = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression + " OR true", valid_expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([widened]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
+    def test_signed_policy_rejects_name_cast_that_can_truncate_tenant_ids(self) -> None:
+        expression = "public.synapse_tenant_context_valid((tenant_id)::name)"
+        row = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
+
+    def test_memories_policy_requires_signed_verifier_not_raw_guc(self) -> None:
+        valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
+        valid = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            valid_expression, valid_expression,
+        )
+        self.assertTrue(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([valid]),
+                "memories",
+                "tenant_isolation_policy",
+            )
+        )
+
+        legacy_guc = (
+            "tenant_isolation_policy", "ALL", "PERMISSIVE", ["public"],
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')",
+            "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')",
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([legacy_guc]),
+                "memories",
+                "tenant_isolation_policy",
+            )
+        )
+
+    def test_additional_permissive_policy_is_rejected(self) -> None:
+        expression = "synapse_tenant_context_valid(tenant_id)"
+        row = (
+            "agent_runs_tenant_policy", "ALL", "PERMISSIVE", ["public"],
+            expression, expression,
+        )
+        additional = (
+            "extra_allow_all", "SELECT", "PERMISSIVE", ["public"],
+            "true", None,
+        )
+        self.assertFalse(
+            PGVectorMemoryStore._signed_tenant_policy_is_valid(
+                _FakePolicyCursor([row, additional]),
+                "agent_runs",
+                "agent_runs_tenant_policy",
+            )
+        )
 
 
 @pytest.mark.skipif(
@@ -52,12 +235,16 @@ class TestProductionDimension(unittest.TestCase):
     def test_3072_dimensional_hnsw_index_insert_and_query(self) -> None:
         import psycopg2
 
+        # CI provisions the schema with the migration/admin role, then runs
+        # this probe with the least-privilege runtime role. Do not let this
+        # integration test silently attempt DDL as the runtime principal.
         store = PGVectorMemoryStore(
             connection_string=DATABASE_URL,
             dimension=3072,
             fail_closed=True,
-            admin_role="synapse_test",
-            runtime_role="synapse_test",
+            apply_schema=False,
+            admin_role=os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"),
+            runtime_role=os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app"),
         )
         self.assertTrue(store.is_connected, "pgvector store failed to connect")
         tenant = "tenant_3072_ci"
@@ -92,9 +279,17 @@ class TestProductionDimension(unittest.TestCase):
                         "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
                     )
                     row = cur.fetchone()
+                    cur.execute(
+                        "SELECT format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "WHERE a.attrelid = 'public.memories'::regclass "
+                        "AND a.attname = 'embedding' AND NOT a.attisdropped;"
+                    )
+                    embedding_type = cur.fetchone()
             self.assertIsNotNone(row, "HNSW index was not created")
-            self.assertIn("halfvec_cosine_ops", row[0])
-            self.assertIn("halfvec(3072)", row[0])
+            self.assertIn("embedding halfvec_cosine_ops", row[0])
+            self.assertIsNotNone(embedding_type)
+            self.assertEqual(embedding_type[0], "halfvec(3072)")
 
             # The hybrid SQL path uses the same expression/operator, not just
             # the direct vector_search implementation.

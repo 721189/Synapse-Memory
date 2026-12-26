@@ -28,6 +28,8 @@ data:
   PYTHON_PORT: {{ .Values.config.pythonPort | quote }}
   # Fail-closed: never silently fall back to in-memory storage in production.
   SYNAPSE_ALLOW_DB_FALLBACK: "false"
+  # Must match SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION in the migration environment.
+  SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: {{ .Values.config.requireSubjectAttribution | default "false" | quote }}
   # NOTE: DATABASE_URL intentionally NOT in the ConfigMap — it contains a
   # secret reference. The engine Deployment builds it from container-level
   # env (where kubelet expands $(DB_PASSWORD) from the Secret). Values

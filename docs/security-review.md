@@ -1,8 +1,16 @@
-# OWASP API Security Review — Synapse Memory 1.2.0
+# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v24)
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo.
+compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v24. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes.
+
+## Schema v24 trace-metadata database guard
+
+- **Why a database guard is required:** Python-side `RunTraceStore` validation is not a trust boundary when the PostgreSQL runtime role can issue direct INSERT/UPDATE statements.
+- **Control:** a PostgreSQL `BEFORE INSERT OR UPDATE OF metadata_json` trigger validates `public.agent_run_events` metadata in the database. Its migration-owned `SECURITY DEFINER` function fixes `search_path = pg_catalog`, validates the transaction-bound signed tenant context before tenant-scoped memory reads, and is not executable by `PUBLIC` or the runtime role.
+- **Validation:** the trigger rejects duplicate JSON keys, malformed/non-object or oversized metadata, unsupported event fields, invalid retrieval evidence, non-finite values, and subject/lineage references that do not match persisted tenant-scoped memory rows. Event-specific allowlists and size/count limits are enforced at the database boundary.
+- **Compatibility:** the v24 guard permits the v23 erasure scrubber's metadata-only cleanup while preserving the evidence allowlist and row binding contract.
+- **Evidence:** live PostgreSQL adversarial tests exercise raw SQL writes that bypass `RunTraceStore`, including forged and cross-tenant evidence. These tests are engineering evidence, not independent security assurance.
 
 ## API1 Broken Object-Level Authorization (BOLA)
 
@@ -10,19 +18,26 @@ compliance. Each item maps to the actual control in this repo.
   `resolve_tenant()` (`fastapi_server.py`) before touching the store.
   `DELETE /api/memories/{id}`, `POST /feedback`, `GET /api/memories` all bind
   the resource lookup to the caller's tenant.
-- **DB layer:** PostgreSQL RLS `tenant_isolation_policy` + `FORCE ROW LEVEL
-  SECURITY` filters by `app.current_tenant`; explicit `tenant_id = %s`
-  predicates on top.
+- **DB layer (schema migration v13):** PostgreSQL RLS calls
+  `public.synapse_tenant_context_valid(tenant_id)`; a raw `app.current_tenant`
+  GUC is not trusted. HMAC-SHA256 assertions bind tenant, database, authenticated
+  login, backend PID, and current transaction ID. The key is held in a private
+  schema inaccessible to the DML-only runtime role.
+- **Runtime startup guard:** the API requires `session_user = current_user =
+  configured runtime role`, checks the full least-privilege role attributes,
+  and rejects direct or indirect memberships that could permit `SET ROLE`.
+  Production PostgreSQL API processes require migrate-then-run
+  (`SYNAPSE_APPLY_DB_SCHEMA=false`); production SQLite remains supported.
 - **Evidence:** `test_pgvector_integration.py::TestRuntimeRoleIsolation`
   (cross-tenant read/write rejection, raw-SQL isolation), load tests assert
   cross-tenant invisibility on a 400-row 2-tenant matrix.
-- **Residual:** RLS admin path is role-gated. `PGVectorMemoryStore` still sets
-  `app.current_tenant = ''` when admin access is requested, but the policy's
-  admin bypass is now `current_user = '<admin_role>'` instead of a GUC sentinel.
-  Raising `app.current_tenant` (or any `app.*` GUC) can no longer bypass RLS —
-  only a session whose database `current_user` is the configured admin role is
-  exempt. App layer remains authoritative for tenant binding (`resolve_tenant`).
-  Fix applied in v1.3.0.
+- **Previous P1 (caller-controlled tenant GUC):** the implementation is closed by
+  schema migration v13 and is covered by live PostgreSQL integration CI. The
+  database-owned SECURITY DEFINER verifier uses a private HMAC key; the
+  application signs database, session login, backend PID, transaction ID, and
+  tenant ID. Raw GUC changes, cross-backend replay, and post-commit replay fail
+  closed. Independent human security review is still outstanding before merge
+  or release.
 
 ## API2 Broken Authentication
 
@@ -33,16 +48,85 @@ compliance. Each item maps to the actual control in this repo.
   `Authorization: Bearer` accepted; secrets never in URLs or logs.
 - **Lifecycle:** create → migrate → revoke (immediate) → rotate (revoke +
   reissue, same metadata). TTL 1–3650 days.
+- **Database isolation (schema migration v14):** the PostgreSQL runtime role has
+  no direct or column-level privileges on `api_keys`; exact-hash authentication
+  and scoped key lifecycle operations use migration-owned, fixed-search-path
+  SECURITY DEFINER functions. The lookup returns no stored hash. API-key and
+  audit data are protected by signed organization/tenant RLS.
+- **Durable lifecycle state (schema migration v20):** the runtime role has no
+  direct privileges on `auth_key_operations`; migration-owned functions perform
+  actor/idempotency-scoped lookup and atomic create/revoke/rotate writes with
+  linked audit rows. Rotation remains two-phase: the original key stays active
+  until the replacement key proves possession, and expiry/abort clears the
+  recoverable one-time secret envelope.
+- **Trace mutation boundaries (schema migrations v22–v23):** PostgreSQL run
+  deletion uses a narrow migration-owned SECURITY DEFINER function; direct
+  runtime DELETE is revoked on both trace tables. Trace-evidence scrubbing uses
+  a separate signed subject-erasure function; direct runtime UPDATE is revoked
+  on `agent_run_events`, which grants the runtime role SELECT/INSERT only.
+- **Subject-reference key continuity (schema migration v16):** each tenant's
+  configured key-version label is bound to an HMAC fingerprint of the actual
+  key bytes, keyed by the independent tombstone key. Reusing a label with
+  different bytes fails closed. The runtime role receives only SELECT/INSERT
+  under signed tenant RLS; it cannot update or delete bindings. Operators must
+  verify historical key material before the first v16 rollout.
+- **Migration history integrity:** before applying pending migrations, the
+  runner compares every known applied version/name pair with the registry.
+  A collision or renamed migration fails closed instead of silently skipping a
+  security migration. Database history must be reconciled through a reviewed
+  recovery procedure, never by editing ledger rows ad hoc.
+- **Audit protection:** runtime SQL can read/append only under a valid signed
+  tenant scope; it cannot update or delete audit rows. Pruning is a narrowly
+  scoped function that rechecks row tenant ownership. Invalid/missing-token
+  events use a separate bounded append function that cannot accept a caller-
+  supplied tenant or metadata.
+- **Startup guard:** verifies migration-role table ownership, RLS policy shape
+  and owner-bypass mode, SECURITY DEFINER ownership/search paths/grants, no
+  PUBLIC function execution, table/column privileges (including TRUNCATE,
+  REFERENCES and TRIGGER), and direct runtime-role authentication. PostgreSQL
+  DDL/root-key bootstrap is restricted to the direct migration role. Global
+  key administration (including the org-root platform binding) is separate
+  from system-wide audit access.
+- **Evidence:** `test_pgvector_integration.py` uses the real `synapse_app`
+  role to assert API-key enumeration/mutation denial, forged-context denial,
+  exact-hash auth, cross-organization key isolation, tenant-scoped audit
+  export, and tenant-bounded retention. Provisioner tests assert the
+  no-direct-key-grant contract.
+- **Admin/maintenance-path review:** key creation checks the caller's effective
+  role, requested role/scopes and target org/project/tenant before writing; the
+  stored owner and operation actor are taken from the authenticated principal.
+  Revoke/rotate targets are filtered to the caller's visible boundary and
+  checked against the caller's delegation ceiling. Rotation confirmation
+  authenticates the replacement key and checks its exact ID/hash plus the
+  pending operation binding. Audit prune requires `security:audit:prune`,
+  a concrete tenant or explicit system scope, an actor key ID, and a linked
+  durable audit event in the same transaction. No scheduled job or support
+  script was found to bypass those API authorization paths in the reviewed
+  repository inventory; independent review of these conclusions remains
+  required.
+- **Assurance status:** these are implementation controls and CI regressions,
+  not an independent human security review or certification. Human review is
+  still required before merge/release.
+- **Deployment:** apply schema migration v14 with the migration role before
+  starting the runtime role. Keep the same 64-hex-character
+  `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` across replicas and migration; v14 fails
+  if it does not match the existing database key.
+- **SQLite limitation:** v14 is a no-op for SQLite. SQLite deployments retain
+  application-level authorization and must protect the database file and its
+  backups with OS permissions and encryption; they do not receive PostgreSQL's
+  separate runtime-role/RLS boundary.
 - **Evidence:** auth contract tests (missing/invalid/expired/revoked/
   insufficient-scope/tenant-mismatch); `/metrics`
   `synapse_auth_failures_total`.
 
 ## API3 Broken Object Property-Level Authorization
 
-- **Control:** Pydantic schemas whitelist every field; `tenant_id` is resolved
-  server-side from the principal, never trusted from the body for non-admins.
-  Admin-only fields (key creation metadata, audit export) sit behind the
-  `admin` scope. `ttl_days`, `role`, `scopes` are range/pattern-bounded.
+- **Control:** Pydantic schemas whitelist every field; tenant selection is
+  resolved against the principal's authorization boundary. Key creation
+  metadata (`organization_id`, `project_id`, `tenant_id`, `role`, `scopes`,
+  and TTL) is protected by `auth:keys:create`; audit export is protected by
+  `security:audit:export`. `ttl_days`, `role`, and `scopes` are
+  range/allowlist-bounded.
 - **Mass-assignment:** extra body fields are ignored by Pydantic defaults;
   no endpoint merges raw request dicts into privileged records.
 
@@ -61,12 +145,26 @@ compliance. Each item maps to the actual control in this repo.
 - **Control:** scope matrix enforced by `require_scope` per route —
   `memories:read` (list/query/scrub), `memories:write` (ingest/feedback),
   `memories:delete` (delete/clear/gdpr-delete), `memories:trust` (medium/high/
-  authoritative provenance labels), `admin` (key + audit management).
-  The legacy `admin` scope does not imply `memories:trust`. See
-  `docs/api-reference.md` permission matrix.
-- **Admin surface:** key create/list/revoke/rotate, audit read/export/prune
-  are `admin`-only; key listing is organization-scoped. Documented in
-  `docs/api-reference.md`.
+  authoritative provenance labels), and operation-specific administrative
+  scopes. The legacy `admin` scope is memory-domain-only; it does not imply
+  key-management, audit, or `memories:trust` access.
+- **Key-management surface:** `auth:keys:create`, `auth:keys:list`,
+  `auth:keys:revoke`, and `auth:keys:rotate` are independently enforced.
+  Workspace administrators are limited to the same project+tenant boundary;
+  organization administrators are limited to their organization; platform
+  administrators may manage keys deployment-wide. Target role and scopes must
+  remain within the caller's delegation ceiling.
+- **Audit surface:** `security:audit:read`, `security:audit:export`, and
+  `security:audit:prune` are independently enforced and tenant-scoped.
+  The legacy `security:audit` compatibility grant is restricted to the
+  canonical `org_root` + `proj_root` platform-root binding; it does not
+  grant global audit access. Global audit operations require a system
+  principal. Legacy wildcard-bound non-platform keys are denied at the
+  authentication boundary for every request, including requests without a
+  tenant selector. Denial events are attributed to the caller's organization,
+  never the global wildcard tenant partition. Inventory and rotate/revoke
+  these credentials before rollout.
+  See `docs/api-reference.md` for the endpoint permission matrix.
 
 
 ## API6 Unrestricted Access to Sensitive Business Flows
@@ -116,13 +214,78 @@ compliance. Each item maps to the actual control in this repo.
   Redis outage degrades to in-process limiting (never fails requests);
   unreachable Redis at startup falls back with a warning, never a crash.
   Embedding-provider errors surface as 503 — never fake success.
-- **Action:** validate TLS + auth on `REDIS_URL` / `DATABASE_URL` in
-  production; pin provider SDK versions (see `pyproject.toml`).
+- **PostgreSQL control:** production runtime, auth, provisioning, and backup/restore
+  DSNs now fail closed unless libpq resolves `sslmode=verify-full`, which verifies
+  both the CA chain and hostname. Helm sets the guard and DSN mode explicitly.
+  The single-host Compose stack opts out only for its private bridge-network DB.
+- **Redis transport control:** production requires `rediss://`; the client
+  enables certificate and hostname verification and rejects query-parameter
+  downgrades. Helm enforces TLS; Compose opts out only on its private bridge.
+- **Trace and erasure control:** when erasure is enabled, retrieval evidence
+  provenance is checked against live memory rows and subject references are
+  database-authored. Schema v17 installs an ALWAYS-enabled, migration-owned
+  SECURITY DEFINER trigger that verifies transaction-bound HMAC capabilities
+  for attributed inserts/deletes and makes subject/tombstone references
+  immutable on update. Schema v18 can require strict attribution for every
+  PostgreSQL memory insert through a separately persisted, migration-owned
+  policy. Schema v21 guards memory lineage in SQLite and PostgreSQL. Schema v22
+  guards agent-run deletion, and schema v23 moves trace evidence scrubbing behind
+  a signed database function while revoking direct runtime UPDATE on
+  `agent_run_events`. Erasure scrubs evidence before hard deletion and performs
+  an in-transaction post-check. New signed receipts use schema v3 and require
+  zero remaining invalid lineage. SQLite retains transaction-level application
+  guards; PostgreSQL database trigger/function privileges are a separate
+  defense-in-depth boundary.
+- **Remaining operator duty:** validate Redis ACL/password authentication and
+  CA trust configuration; pin provider SDK versions (see `pyproject.toml`).
+  PostgreSQL and Redis CA trust remain deployment responsibilities.
+
+## Admin, maintenance and release-path review
+
+- API-key creation, revocation, rotation preparation and confirmation are
+  checked at the API layer against the authenticated principal's delegation
+  ceiling. PostgreSQL mutation functions additionally verify a signed
+  organization context and bind target keys, operations and audit rows to the
+  same organization/tenant.
+- The environment master key is opt-in. When a matching key-hash row exists,
+  validation honors its database revocation and expiry state. If no matching row
+  exists, the environment fallback remains valid while both the secret and
+  `SYNAPSE_ALLOW_ENV_MASTER_KEY=true` are present; database revocation cannot
+  revoke a fallback-only credential. To retire it, disable the flag and rotate
+  or remove the secret from every replica. If a database row also exists, revoke
+  that row through the key-lifecycle path as well. In fail-closed PostgreSQL
+  mode, an unavailable revocation lookup denies the fallback.
+  A canonical root platform administrator can manage global API keys but is
+  not automatically a system principal and does not receive global audit
+  access. The reserved system identity is either the environment master or
+  the exact `org_system/proj_root` binding; other projects in `org_system`
+  do not receive system-principal treatment. Customer/root platform
+  administrators cannot mint into `org_system`, preventing indirect elevation
+  into global audit access. System-wide audit read/export/prune requires both a
+  system principal and the corresponding operation-specific audit scope.
+- Maintenance role provisioning rejects superuser/BYPASSRLS/role memberships,
+  transfers security-table ownership to the migration role, verifies exact
+  privileges, and leaves the runtime role unable to change auth, receipt,
+  operation, or trace-evidence state directly.
+- PyPI publication uses trusted publishing/OIDC and is restricted to a tag
+  matching the exact current `main` commit with successful CI for that SHA.
+  MCP Registry publication has the same tag/main/CI gate; manual dispatch is
+  validation-only.
+- The PostgreSQL recovery drill uses separate backup/admin and runtime DSNs,
+  requires both to point at the same source database, grants the runtime role
+  access only to the disposable clone, and runs subject erasure through the
+  runtime role. The drill does not weaken the v23 session-role check.
+
+This is an author-maintained source and regression-test review, not independent
+assurance. It does not establish that every deployment is correctly configured
+or that all operational environments are safe.
 
 ## Out of scope / deferred
 
 - Independent penetration test before storing regulated data (recommended,
   not yet commissioned).
 - Route-vs-doc drift detection in CI (recommended job).
-- Role-gated RLS admin path (implementing v1.3.0 fix recorded in `SECURITY.md`).
+- Independent external security review/penetration test of signed PostgreSQL RLS,
+  runtime-role isolation, tenant storage boundaries, and DPDP erasure assurance
+  (not yet commissioned).
 - Step-up auth / MFA for destructive admin flows (operator IdP concern).

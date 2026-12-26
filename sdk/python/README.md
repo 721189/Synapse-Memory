@@ -135,6 +135,34 @@ The client uploads the run's ordered events after the run ends. Stable event IDs
 
 This first persistence layer is not yet a live streaming sink, a full observability dashboard, an outcome verifier, or a retention scheduler. Deployments must apply schema migration v6 before starting a PostgreSQL least-privilege runtime role. Use the API's deletion endpoint or a separately configured retention job to remove stored runs.
 
+## Subject-scoped erasure and signed receipts (opt-in)
+
+The SDK supports subject association and deletion for deployments that have
+configured the server-side subject-reference keyring, stable tombstone key,
+and Ed25519 receipt signer. Associate each in-scope memory with the same opaque
+application subject identifier:
+
+```python
+client.create_memory("A memory", subject_id="customer-record-opaque-id")
+client.retrieve("What do we know?", subject_id="customer-record-opaque-id")
+receipt_result = client.erase_subject("customer-record-opaque-id")
+```
+
+The API deletion endpoint requires the `memories:delete` scope. Save the
+returned signed receipt and verify it offline with the
+`synapse-memory-verify-erasure-receipt` command and the separately distributed
+Ed25519 public key. See the
+[DPDP erasure operator guide](../../docs/DPDP_ERASURE_RECEIPT.md) for key
+generation, strict attribution, migrations v8-v10, PostgreSQL role grants,
+receipt-chain verification, and coverage limits.
+
+This is opt-in technical infrastructure, not a legal certification. The
+receipt authenticates the recorded operation; it does not prove erasure from
+backups, replicas, WAL/PITR archives, external processors, logs, model weights,
+infrastructure snapshots, or physical media. Legacy rows without subject
+attribution are not covered. Tombstones and receipt subject references remain
+pseudonymous data, and v0 does not implement a retention/purge workflow.
+
 ## Testing
 
 From the repository root:

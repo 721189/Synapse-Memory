@@ -27,7 +27,7 @@ from synapse_memory.runtime import (
     PostconditionFailed,
 )
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 __api_compat_version__ = "v1"
 
 __all__ = [

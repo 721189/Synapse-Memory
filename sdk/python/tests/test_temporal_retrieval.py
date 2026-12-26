@@ -69,11 +69,12 @@ class TestPythonClientTemporalMethods(unittest.TestCase):
                 constraints = [{"kind": "authorization", "text": "Do not access another tenant."}]
                 result = client.retrieve(
                     "project deployment", as_of=100.0, run_id="run_123",
-                    protected_constraints=constraints,
+                    protected_constraints=constraints, subject_id="subject-opaque",
                 )
             self.assertEqual(request.call_args.args[2]["asOf"], 100.0)
             self.assertEqual(request.call_args.args[2]["run_id"], "run_123")
             self.assertEqual(request.call_args.args[2]["protected_constraints"], constraints)
+            self.assertEqual(request.call_args.args[2]["subject_id"], "subject-opaque")
             self.assertEqual(result.retrieval_as_of, 100.0)
             self.assertEqual(result.retrieval_id, "ret_test")
             self.assertEqual(result.protected_constraints_count, 1)
@@ -241,6 +242,62 @@ class TestPostgresTemporalQueryContract(unittest.TestCase):
         )
 
 
+    def test_hybrid_sql_applies_subject_filter_to_both_candidate_channels(self):
+        store = object.__new__(PGVectorMemoryStore)
+        store._connected = True
+        store.dimension = 3
+        connection = _CaptureConnection()
+        store._get_connection = lambda: connection
+        store._set_tenant_context = lambda _cursor, _tenant: None
+        store._return_connection = lambda _connection: None
+        subject_ref = "v1:" + "a" * 64
+
+        with patch.object(pgvector_db, "HAS_PSYCOPG2", True):
+            store.hybrid_search_sql(
+                query="project deployment",
+                query_vec=[0.1, 0.2, 0.3],
+                top_k=7,
+                category="fact",
+                tenant_id="tenant-a",
+                candidate_pool=11,
+                temporal_as_of=100.0,
+                subject_ref=subject_ref,
+                subject_scoped=True,
+            )
+
+        sql = connection.cursor_instance.sql
+        params = connection.cursor_instance.params
+        self.assertEqual(sql.count("AND subject_ref = %s"), 2)
+        self.assertEqual(
+            params,
+            (
+                "[0.1,0.2,0.3]", 100.0, 100.0, 100.0, "fact", subject_ref,
+                "[0.1,0.2,0.3]", 11, "project deployment", "project deployment",
+                100.0, 100.0, 100.0, "fact", subject_ref,
+                "project deployment", 11, 7,
+            ),
+        )
+
+    def test_hybrid_sql_can_restrict_retrieval_to_unclassified_rows(self):
+        store = object.__new__(PGVectorMemoryStore)
+        store._connected = True
+        store.dimension = 3
+        connection = _CaptureConnection()
+        store._get_connection = lambda: connection
+        store._set_tenant_context = lambda _cursor, _tenant: None
+        store._return_connection = lambda _connection: None
+
+        with patch.object(pgvector_db, "HAS_PSYCOPG2", True):
+            store.hybrid_search_sql(
+                query="project deployment",
+                query_vec=[0.1, 0.2, 0.3],
+                tenant_id="tenant-a",
+                subject_ref=None,
+                subject_scoped=True,
+            )
+
+        self.assertEqual(connection.cursor_instance.sql.count("AND subject_ref IS NULL"), 2)
+
 class TestSQLiteTemporalRetrievalAndRetraction(unittest.TestCase):
     def setUp(self):
         self.store = SQLiteMemoryStore(db_path=":memory:")
@@ -249,6 +306,8 @@ class TestSQLiteTemporalRetrievalAndRetraction(unittest.TestCase):
         self.store.insert_memory(memory("not-yet-valid", valid_from=101.0))
         self.store.insert_memory(memory("not-yet-observed", observed_at=101.0))
         self.store.insert_memory(memory("retracted", retracted_at=90.0))
+        # The lineage target exists in the same tenant but is not valid yet.
+        self.store.insert_memory(memory("mem-successor", valid_from=101.0))
         self.store.insert_memory(memory("superseded", superseded_by="mem-successor"))
 
     def test_temporal_filter_runs_before_dense_and_lexical_top_k(self):

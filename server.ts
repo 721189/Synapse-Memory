@@ -8,6 +8,10 @@ import { spawn } from "child_process";
 
 const app = express();
 const PORT = 3000;
+
+function errorTypeLabel(error: unknown): string {
+  return error instanceof Error ? error.name : "UnknownError";
+}
 const proxy = httpProxy.createProxyServer();
 
 app.use(express.json());
@@ -99,9 +103,11 @@ app.use(async (req, res, next) => {
         }
         return res.status(503).json({ success: false, error: "Cognitive engine unavailable." });
       } catch (err: any) {
-        return res.status(err?.message?.includes("authentication") ? 401 : 502).json({
+        const status = err?.status === 401 ? 401 : 502;
+        return res.status(status).json({
           success: false,
-          error: err?.message || "Engine forwarding failed.",
+          error: status === 401 ? "authentication_failed" : "engine_forwarding_failed",
+          detail: status === 401 ? "Authentication required." : "Engine forwarding failed.",
         });
       }
     }
@@ -119,14 +125,30 @@ app.use(async (req, res, next) => {
   next();
 });
 
-proxy.on("error", (err, req, res) => {
-  // Silent fallback handling
+proxy.on("error", (_err, _req, res: any) => {
+  // Never leave an authenticated proxy request hanging or echo transport details.
+  if (!res || res.headersSent || res.writableEnded) {
+    res?.destroy?.();
+    return;
+  }
+  res.writeHead(503, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({
+    success: false,
+    error: "engine_unavailable",
+    detail: "The Python engine is unavailable.",
+  }));
 });
 
-// Forward /api/py to python FastAPI if called, otherwise fall back
-app.use("/api/py", (req, res, next) => {
+// Forward /api/py to python FastAPI if called, otherwise fail with a generic 503.
+app.use("/api/py", (req, res) => {
   proxy.web(req, res, { target: PYTHON_URL }, () => {
-    res.status(503).json({ error: "Python FastAPI backend currently offline. Use native /api endpoints." });
+    if (!res.headersSent && !res.writableEnded) {
+      res.status(503).json({
+        success: false,
+        error: "engine_unavailable",
+        detail: "The Python engine is unavailable.",
+      });
+    }
   });
 });
 
@@ -202,7 +224,7 @@ async function getEmbedding(ai: any, text: string): Promise<number[] | null> {
       return embeddings[0].values;
     }
   } catch (err) {
-    console.warn("Failed to generate embedding from Gemini API:", err);
+    console.warn("Failed to generate embedding from Gemini API (error_type):", errorTypeLabel(err));
   }
   return null;
 }
@@ -240,31 +262,8 @@ interface CommercialLicense {
   slaTier: 'Enterprise 99.99%';
 }
 
-let telemetryLogs: Array<{
-  timestamp: string;
-  query: string;
-  provider: string;
-  retrievedCount: number;
-  latencyMs: number;
-  tokenSavings: number;
-}> = [
-  {
-    timestamp: new Date(Date.now() - 3600000).toISOString(),
-    query: "How should I structure the vector indexing in Node?",
-    provider: "Claude 3.5 Sonnet",
-    retrievedCount: 3,
-    latencyMs: 42,
-    tokenSavings: 3400
-  },
-  {
-    timestamp: new Date(Date.now() - 7200000).toISOString(),
-    query: "Remember my styling preference for the dashboard",
-    provider: "ChatGPT o3",
-    retrievedCount: 2,
-    latencyMs: 35,
-    tokenSavings: 2850
-  }
-];
+// Raw prompts and process-global per-request telemetry are not retained here.
+
 
 // Unified Python FastAPI Backend Integration Helper
 class EngineUnavailableError extends Error {
@@ -273,6 +272,27 @@ class EngineUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "EngineUnavailableError";
+  }
+}
+
+function safeEngineErrorDetail(status: number): string {
+  switch (status) {
+    case 401:
+    case 403:
+      return "Authentication or authorization failed.";
+    case 400:
+    case 422:
+      return "The engine rejected the request.";
+    case 404:
+      return "The requested engine resource was not found.";
+    case 409:
+      return "The engine request conflicts with the current state.";
+    case 429:
+      return "The engine rate limit was exceeded.";
+    case 503:
+      return "The engine is temporarily unavailable.";
+    default:
+      return "The engine request failed.";
   }
 }
 
@@ -310,13 +330,18 @@ async function callPythonBackend(
   try {
     const res = await fetch(url, { ...options, headers, signal: controller.signal });
     if (!res.ok) {
-      const errText = await res.text();
+      // Upstream error bodies may contain prompts, identifiers, provider diagnostics,
+      // or secrets. Discard the body without buffering or forwarding it.
       try {
-        const errJson = JSON.parse(errText);
-        return { error: true, status: res.status, detail: errJson.detail || errJson.error || errJson.data?.error || errText };
+        await res.body?.cancel();
       } catch {
-        return { error: true, status: res.status, detail: errText };
+        // The response is already unusable; the safe status mapping still applies.
       }
+      return {
+        error: true,
+        status: res.status,
+        detail: safeEngineErrorDetail(res.status),
+      };
     }
     const body = await res.json();
     // Transparently unwrap the canonical Python envelope {success, data, request_id}
@@ -330,12 +355,12 @@ async function callPythonBackend(
     if (err?.code === 'ECONNREFUSED' || err?.cause?.code === 'ECONNREFUSED' || errStr.includes('fetch failed') || err?.name === 'AbortError') {
       // Silent fallback in development mode
     } else {
-      console.warn("Python backend connection notice:", err?.message || err);
+      console.warn("Python backend connection notice (error_type):", err?.name || "Error");
     }
     if (process.env.NODE_ENV === "production" && !process.env.ALLOW_LOCAL_FALLBACK) {
       // Typed so the terminal error middleware can answer 503 consistently
       // instead of letting an unhandled rejection escape (F-09).
-      throw new EngineUnavailableError(err?.message || "Python engine unreachable");
+      throw new EngineUnavailableError("Python engine unavailable");
     }
     return null;
   } finally {
@@ -459,12 +484,13 @@ app.get(["/api/memories", "/api/memories/list"], async (req, res) => {
 
   res.json({
     memories: syncedMemories,
-    telemetry: telemetryLogs,
     stats: {
       totalMemories: syncedMemories.length,
       quarantinedCount: 0,
-      avgRetrievalLatencyMs: 34,
-      totalTokenSavings: telemetryLogs.reduce((acc, l) => acc + l.tokenSavings, 14250),
+      // These metrics are unavailable until they can be measured and stored
+      // with the authenticated tenant context; do not substitute global values.
+      avgRetrievalLatencyMs: null,
+      totalTokenSavings: null,
       storageBackend
     }
   });
@@ -666,7 +692,7 @@ async function generateContentWithRetry(ai: any, params: any, retries = 3, delay
       errorStr.includes("busy");
     
     if (retries > 0 && isTransient) {
-      console.warn(`Gemini API returned transient error. Retrying in ${delayMs}ms... (Retries left: ${retries})`, error?.message || error);
+      console.warn(`Gemini API returned transient error. Retrying in ${delayMs}ms... (Retries left: ${retries}) error_type=${errorTypeLabel(error)}`);
       await new Promise(resolve => setTimeout(resolve, delayMs));
       return generateContentWithRetry(ai, params, retries - 1, delayMs * 2);
     }
@@ -754,23 +780,12 @@ User Query: ${prompt}`;
     });
     responseText = chatResult.text || "No response generated.";
   } catch (err: any) {
-    console.error("Gemini API call failed:", err);
+    console.error("Gemini API call failed (error_type):", errorTypeLabel(err));
     responseText = `[Synapse Memory Substrate Response] Query processed against cognitive graph. Context retrieved: ${retrievedMemories.length} nodes.`;
   }
 
   const latencyMs = Date.now() - startTime;
   const tokenSavings = Math.max(0, Math.round((fusedContextStr?.length || 0) / 4));
-
-  const telemetryEntry = {
-    timestamp: new Date().toISOString(),
-    query: prompt,
-    provider: provider || 'Gemini 3.8 Flash',
-    retrievedCount: retrievedMemories.length,
-    latencyMs,
-    tokenSavings
-  };
-  telemetryLogs.unshift(telemetryEntry);
-  if (telemetryLogs.length > 50) telemetryLogs.pop();
 
   res.json({
     success: true,
@@ -848,7 +863,7 @@ app.post("/api/retrieval/hybrid-search", async (req, res) => {
     const ai = getGenAI();
     queryVector = await getEmbedding(ai, query);
   } catch (err) {
-    console.warn("Could not generate embeddings in hybrid search route:", err);
+    console.warn("Could not generate embeddings in hybrid search route (error_type):", errorTypeLabel(err));
   }
 
   const results = activeMemories.map((node, index) => {
@@ -1050,7 +1065,7 @@ app.post("/api/retrieval/knapsack-pack", async (req, res) => {
       const ai = getGenAI();
       queryVector = await getEmbedding(ai, query);
     } catch (err) {
-      console.warn("Could not generate embeddings in knapsack route:", err);
+      console.warn("Could not generate embeddings in knapsack route (error_type):", errorTypeLabel(err));
     }
   }
 
@@ -1533,7 +1548,7 @@ function startPythonBackend() {
   });
 
   pyProcess.on("error", (err) => {
-    console.warn("Failed to start Python backend with python3, trying python...", err);
+    console.warn("Failed to start Python backend with python3; trying python (error_type):", errorTypeLabel(err));
     const fallbackProcess = spawn("python", [
       "-m", "uvicorn",
       "synapse_memory.api.fastapi_server:app",
@@ -1545,7 +1560,7 @@ function startPythonBackend() {
     });
 
     fallbackProcess.on("error", (err2) => {
-      console.error("Failed to start Python backend with python as well:", err2);
+      console.error("Failed to start Python backend with python (error_type):", errorTypeLabel(err2));
     });
 
     process.on("exit", () => {
@@ -1590,9 +1605,11 @@ async function startServer() {
     if (res.headersSent) return;
     const unavailable = err?.code === "ENGINE_UNAVAILABLE" || err?.status === 503;
     const status = unavailable ? 503 : (typeof err?.status === "number" ? err.status : 500);
+    // Do not log raw URLs (query strings can contain caller data) or exception
+    // messages (upstream libraries may embed request/response content).
     console.error(
-      `[gateway] ${req.method} ${req.originalUrl} -> ${status}`,
-      unavailable ? "engine unavailable" : (err?.message || err)
+      `[gateway] ${req.method} ${req.route?.path || "<unmatched>"} -> ${status}`,
+      `error_type=${typeof err?.name === "string" ? err.name : "Error"}`
     );
     res.status(status).json({
       success: false,

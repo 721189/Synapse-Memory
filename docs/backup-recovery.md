@@ -1,53 +1,103 @@
-# Backup, Restore, Retention & Key Recovery (Phase 4 / 7.4)
+# Backup, Restore, Retention & Key Recovery
 
-Supported configuration: PostgreSQL + pgvector (prod), SQLite (dev only).
+Supported configuration: PostgreSQL + pgvector (production), SQLite (development and local use).
 
-## 1. What to back up (all three, or restore fails)
-1. **Postgres data** — `pg_dump -Fc` (preferred) or volume snapshot.
-2. **Encryption key** — the exact `SYNAPSE_ENCRYPTION_KEY` (Fernet, urlsafe-base64).
-   Without it, `content` ciphertext is unrecoverable. Reads fail safe (`RuntimeError`).
-3. **Schema ledger** — `schema_migrations` table rides inside the dump; verify
-   `SELECT version FROM schema_migrations;` after restore (expect v6).
+## 1. What must be recoverable
+
+A usable restore requires the database and the exact key material used by that database. Back up these items through protected, access-controlled secret-management procedures:
+
+1. **Database data** — PostgreSQL custom-format dump (pg_dump -Fc) or a supported volume snapshot. SQLite deployments need a consistent database backup, not an ad-hoc copy while writes are active.
+2. **Content encryption key** — the exact SYNAPSE_ENCRYPTION_KEY. Without it, encrypted content cannot be decrypted.
+3. **Subject-reference keyring** — SYNAPSE_SUBJECT_REF_KEYS and SYNAPSE_SUBJECT_REF_CURRENT_VERSION, including every retained historical key version required to find existing rows.
+4. **Stable tombstone key** — SYNAPSE_SUBJECT_TOMBSTONE_KEY. This key must remain stable for the lifetime of erasure blocks. Losing or replacing it without a controlled migration can make tombstones undiscoverable and allow previously erased subjects to be reintroduced.
+5. **Receipt-signing key** — SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY, protected separately from application data. Restore the active private key only to trusted signing services.
+6. **PostgreSQL tenant-context HMAC key** — the exact `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` value (32 random bytes encoded as 64 hexadecimal characters). It is required for signed tenant RLS, subject-attribution deletion authorization, and the v22 guarded trace-deletion function and v23 guarded trace-evidence erasure function. The database dump contains the protected verifier-side copy, but the application also needs the matching environment secret to sign tenant and transaction assertions. Restore the original value to the migration process and every engine replica before serving traffic; do not generate a replacement key on restore.
+7. **Historical receipt-verification public keys** — retain public keys and key IDs for every signing key whose receipts must remain verifiable. Public keys are not secret, but their provenance and key-ID mapping must be protected against substitution.
+
+Never store database dumps and all corresponding secrets together in a Git repository or a single unprotected location. Maintain tested recovery access without making secrets available to ordinary application operators.
 
 ## 2. Backup procedure
-```bash
-pg_dump -Fc -U synapse_admin -h <host> synapse_cognitive > synapse_$(date +%F).dump
-# Store the dump AND the key in separate secret stores (never together in git).
-```
 
-## 3. Restore drill (clean environment)
-```bash
+Example PostgreSQL dump:
+
+~~~bash
+pg_dump -Fc -U synapse_admin -h <host> synapse_cognitive > synapse_$(date +%F).dump
+~~~
+
+Back up the required secret material using your approved secret manager and backup process. Do not print secret values in CI logs, shell history, issue comments, or support bundles.
+
+## 3. Restore drill
+
+Restore into a clean, isolated target:
+
+~~~bash
 createdb -U synapse_admin synapse_restored
 pg_restore -U synapse_admin -d synapse_restored synapse_YYYY-MM-DD.dump
 export DATABASE_URL=postgresql://synapse_admin:***@host:5432/synapse_restored
-export SYNAPSE_ENCRYPTION_KEY='<restored key>'
-# Engine boots, runs pending migrations, /readiness returns READY,
-# and a spot-check read decrypts correctly.
-```
+# Restore the required secrets from the approved secret manager.
+# Start the engine, apply pending migrations, then verify readiness and reads.
+~~~
 
-## 3b. Automated drill (executable)
-```bash
-python scripts/backup_restore_drill.py             # SQLite — runs anywhere
-python scripts/backup_restore_drill.py --postgres  # + pg_dump/pg_restore/psql
-```
-Exit code `0` = pass, `1` = a check failed, `2` = nothing runnable in this
-environment (reported, never a silent pass). The drill backs up a live store,
-restores it into a **clean** target, then verifies: row counts (overall and per
-tenant), that content decrypts with the **same** key, that the
-`schema_migrations` ledger is at the current version, and that a **wrong** key
-fails safe (raises) instead of returning garbage. The PostgreSQL path shells out
-to `pg_dump -Fc` / `pg_restore` and re-verifies via `psycopg2`; it SKIPs cleanly
-when the client tools or `DATABASE_URL` are absent.
+After restore, verify the migration ledger:
 
-## 4. Retention & deletion
-- `clear_memories(tenant_id)` deletes only that tenant's rows; returns the
-  actual deleted count (verified by `deleted_count` in the API response).
-- GDPR delete (`/api/security/gdpr-delete`) is the same path + audit log.
-- No background hard-delete job ships; retention windows are operator policy.
+~~~sql
+SELECT version, name FROM schema_migrations ORDER BY version;
+~~~
 
-## 5. Key rotation (no silent re-encryption)
-1. Deploy new key as `SYNAPSE_ENCRYPTION_KEY_NEXT`.
-2. Run the re-encryption sweep: read each row with old key, write with new key
-   (same pattern as `reembed_all_memories`, batched + committed per batch).
-3. Promote the new key, keep the old for one backup cycle, then destroy.
-4. `content_plain` is re-derived from decrypted plaintext during the sweep.
+The drill creates a full copy of the source database, then revokes `CONNECT` from `PUBLIC` on that temporary database and grants it only to the privileged backup/restore role and the configured least-privilege runtime role before restoring the dump. The owner/superuser and runtime service can connect; other ordinary cluster roles remain blocked if cleanup fails. This is not a sanitization mechanism: continue to use a sanitized, disposable source database only.
+The current schema version for this candidate is **23**. Migration v13 introduced signed tenant-context RLS; migrations v14–v21 subsequently added authentication isolation, key lifecycle, subject-attribution, receipt-trigger, durable-operation, and memory-lineage protections. Migration v22 moves PostgreSQL agent-run deletion behind a migration-owned SECURITY DEFINER function that requires the signed, transaction-bound tenant context; the runtime role has no direct DELETE privilege on either trace table, so parent-row cascade deletion is available only through the guarded entry point. Migration v23 moves PostgreSQL trace-evidence erasure behind a second migration-owned SECURITY DEFINER function. It validates the transaction-bound subject-erasure HMAC and signed tenant assertion, takes subject-inventory and trace-writer locks, verifies evidence/lineage attribution, and performs a same-transaction post-check; the runtime role has SELECT/INSERT but no direct UPDATE on agent_run_events. Migration v11 advances the per-tenant receipt-chain head from an owner-controlled database trigger when a signed receipt is inserted; the runtime role no longer receives direct `UPDATE` on `erasure_receipt_heads`. Migration v12 binds each tenant's receipt-chain head to the stable tombstone key and backfills that binding from existing signed receipts. Migration v13 replaces caller-controlled tenant-GUC RLS with a database-owned HMAC verifier bound to tenant ID, database name, authenticated login, backend PID and transaction ID. The verifier key is stored in private schema `synapse_private`, which the runtime role cannot read. Missing or mismatched HMAC keys, forged tenant values and replayed assertions fail closed. Conflicting historical tenant bindings stop the migration. The API fails closed when the configured tombstone key does not match stored history. Re-run `scripts/provision_db_roles.py` after applying migrations so the reduced runtime grants are applied. Do not hard-code an older expected version into operational checks; compare the restored database against the version required by the exact application build being deployed.
+
+### Schema v23 deployment and rollback precautions
+
+Schema v23 is a forward-only security migration. Its DDL, function ownership/ACL changes and runtime `UPDATE` revocation are applied in the same migration transaction; a migration error rolls that transaction back. There is no automatic down migration that safely restores the old direct-write privilege.
+
+Use this rollout order:
+
+1. Take and verify a recoverable database backup. Preserve the exact tenant-context HMAC secret and all subject-reference/tombstone keys needed by existing rows.
+2. Deploy or prepare an application build that calls the v23 guarded trace-evidence scrub function. Drain or stop old erasure workers before changing the database privilege boundary; an older process that still issues direct trace-event UPDATE statements will fail closed after v23.
+3. Apply migrations using the configured direct migration role, then rerun `scripts/provision_db_roles.py` using the configured role credentials so the runtime role has only the expected SELECT/INSERT privileges on `agent_run_events`.
+4. Verify the schema ledger is at the expected version, run the role-provisioning verification and runtime readiness checks, and execute a synthetic subject-erasure test through the runtime role before restoring traffic.
+5. Keep erasure requests paused until the compatible runtime is ready. Monitor failed erasure operations and the database privilege/startup checks during rollout.
+
+If application deployment fails after v23 commits, do not roll the database schema or grant direct runtime UPDATE back as a quick rollback. Prefer a forward-fix or a previously tested application build that supports the v23 function contract. A database restore is a disaster-recovery action, not a routine code rollback: restoring a snapshot taken before a completed erasure can resurrect subject data and must not be performed without reconciling every erasure receipt/tombstone created after that snapshot. Never restore an older backup merely to recover deployment compatibility.
+
+## 3b. Automated drill
+
+~~~bash
+python scripts/backup_restore_drill.py  # SQLite — runs anywhere
+# PostgreSQL: use a sanitized, disposable test database, never production.
+python scripts/backup_restore_drill.py --postgres --allow-source-clone
+~~~
+
+For the PostgreSQL drill, `DATABASE_URL` must authenticate as the privileged backup/restore operator and `SYNAPSE_APP_DATABASE_URL` must authenticate as the configured least-privilege runtime role to the same source database. The drill grants that runtime role `CONNECT` on the disposable clone and performs synthetic subject erasure and restored-state verification through the runtime DSN. It fails closed when the runtime DSN is missing or points at another server/database; it does not relax the v23 database function's session-role check.
+
+**PostgreSQL safety warning:** the drill reads the entire database named by `DATABASE_URL` and restores it into a uniquely named disposable database. It then performs a synthetic erasure/recovery check and removes that target in a `finally` cleanup path. A host crash or failed cleanup can still leave the temporary database behind; the target name is printed in the drill output so an operator can inspect and remove it. The `--allow-source-clone` flag is a deliberate opt-in guard, not a sanitization or authorization check. The drill preserves URI query options such as `sslmode`, removes URI passwords from subprocess arguments, and uses a temporary owner-only libpq password file. When a URI password is supplied, it takes precedence over any inherited `PGPASSWORD` value for the drill; the process environment is restored during cleanup. The target DSN removes any `dbname` query override so the generated disposable target database name remains authoritative; the source DSN retains its original connection options. URI query options are percent-decoded using libpq URI semantics (a literal `+` is not treated as a space), and hostless PostgreSQL URIs with a Unix-socket `host` option are supported. For safety, `oauth_client_secret` and `sslpassword` query parameters are rejected rather than exposed in subprocess argument lists; configure those credentials through an approved protected service or credential provider. Run this only against a sanitized, disposable test database with appropriately restricted credentials; do not point it at production or a database containing data you are not prepared to duplicate.
+
+Exit code 0 = pass, 1 = a check failed, 2 = nothing runnable in this environment (reported, never a silent pass). The drill backs up a live store, restores it into a clean target, then verifies row counts (overall and per tenant), content decryption with the same key, schema migration state, and wrong-key failure behavior. The PostgreSQL path uses pg_dump -Fc / pg_restore and re-verifies via psycopg2; it skips cleanly when client tools or DATABASE_URL are absent.
+
+**Erasure recovery coverage:** both automated drills create and erase synthetic subjects before taking the recovery snapshot. The SQLite drill verifies the restored tombstone, stored receipt signature and tenant binding, and re-ingestion block. The PostgreSQL drill restores a source snapshot into a disposable target, performs a synthetic subject erasure there, takes a second backup of the erased state, recreates the target, and verifies that the restored memory count remains zero, the tombstone and signed tenant-bound receipt remain present and valid, the tombstone hash matches the receipt hash, and re-ingestion is blocked. This validates application-level recovery state for the tested schema and role topology; it does not prove physical erasure from WAL/PITR archives, replicas, external backups, or infrastructure snapshots. The drill uses synthetic tenant and subject IDs only.
+
+Use synthetic tenant and subject IDs in a drill, never production subject identifiers.
+
+## 4. Retention and deletion
+
+- clear_memories(tenant_id) deletes rows for that tenant; it is not a substitute for subject-scoped erasure and does not create a subject tombstone or signed erasure receipt.
+- Subject-scoped erasure covers only the configured memory store and built-in agent-run retrieval evidence described in the [DPDP coverage matrix](DPDP_ERASURE_COVERAGE.md).
+- Backups, snapshots, WAL/PITR archives, replicas, replication slots, application logs, external processors, caches outside the implemented transaction, and model weights are not purged by v0. Apply independent retention and expiry controls.
+- Receipt and tombstone ledgers are append-only in v0 and contain pseudonymous references. Define a reviewed retention policy before production use.
+
+## 5. Key rotation
+
+### Subject-reference keyring
+
+1. Add a new version to SYNAPSE_SUBJECT_REF_KEYS and set SYNAPSE_SUBJECT_REF_CURRENT_VERSION to the new version for new writes.
+2. Keep old key versions available while records derived with them remain.
+3. Do not rotate SYNAPSE_SUBJECT_TOMBSTONE_KEY as part of ordinary subject-reference rotation. It is deliberately stable and independent of the subject-reference keyring.
+
+### Content encryption key
+
+Follow the encryption-key rotation procedure supported by the deployed release. Do not remove the old key until all data and backups requiring it have been migrated or expired under the approved recovery policy. Never assume that changing an environment variable re-encrypts stored data.
+
+### Receipt-signing key
+
+Use a controlled signing-key rotation procedure. Keep the public key and key ID for each retired signing key so historical receipts remain verifiable. Do not discard old public keys merely because a new private signing key is active.

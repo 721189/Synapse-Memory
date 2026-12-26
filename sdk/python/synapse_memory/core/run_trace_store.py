@@ -25,6 +25,7 @@ __all__ = [
 _ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _FINGERPRINT_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+_SUBJECT_REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}$")
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _ALLOWED_REASONS = {
     "succeeded", "failed", "aborted", "limit_exceeded", "timed_out",
@@ -50,7 +51,7 @@ _ALLOWED_EVIDENCE_KEYS = {
     "memory_id", "rank", "score_components", "token_cost", "packed",
     "created_at", "supersedes", "superseded_by", "source_type", "source_id",
     "observed_at", "valid_from", "valid_until", "trust_level",
-    "supersession_reason", "retracted_at", "retraction_reason",
+    "supersession_reason", "retracted_at", "retraction_reason", "subject_ref",
 }
 
 
@@ -101,9 +102,25 @@ def _epoch_timestamp(value: Any) -> float:
 class RunTraceStore:
     """SQLite/PostgreSQL trace store layered over an initialized Synapse store."""
 
-    def __init__(self, backend: Any):
+    def __init__(
+        self,
+        backend: Any,
+        *,
+        require_subject_attribution: bool = False,
+        validate_retrieval_evidence: Optional[bool] = None,
+    ):
         self.backend = backend
         self.is_postgres = callable(getattr(backend, "_set_tenant_context", None))
+        self.require_subject_attribution = bool(require_subject_attribution)
+        # Evidence liveness checks are required whenever subject erasure is
+        # enabled, even if ingestion does not globally require subject IDs.
+        # Preserve legacy trace-only behavior for callers that do not enable
+        # either strict attribution or explicit erasure validation.
+        self.validate_retrieval_evidence = (
+            self.require_subject_attribution
+            if validate_retrieval_evidence is None
+            else bool(validate_retrieval_evidence)
+        )
 
     def _validate_tenant(self, tenant_id: str) -> str:
         if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
@@ -127,6 +144,14 @@ class RunTraceStore:
             if self.is_postgres:
                 cursor = conn.cursor()
                 self.backend._set_tenant_context(cursor, tenant)
+                if write:
+                    # Serialize tenant trace writes with subject-erasure scans.
+                    # The matching lock is acquired by SubjectErasureService
+                    # before it scrubs and verifies agent_run_events.
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:trace-tenant:{tenant}",),
+                    )
             else:
                 if write:
                     conn.execute("BEGIN IMMEDIATE;")
@@ -141,7 +166,7 @@ class RunTraceStore:
                     pass
             if isinstance(exc, (RunTraceError, ValueError, TypeError)) or not isinstance(exc, Exception):
                 raise
-            raise RunTraceError("Agent trace storage operation failed.") from exc
+            raise RunTraceError("Agent trace storage operation failed.") from None
         finally:
             if cursor is not None:
                 try:
@@ -284,6 +309,11 @@ class RunTraceStore:
                 "token_cost": token_cost,
                 "packed": packed,
             }
+            subject_ref = item.get("subject_ref")
+            if subject_ref is not None:
+                if not isinstance(subject_ref, str) or not _SUBJECT_REF_RE.fullmatch(subject_ref):
+                    raise ValueError("memory evidence subject_ref is invalid")
+                normalized["subject_ref"] = subject_ref
             created_at = item.get("created_at")
             if created_at is not None:
                 if isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at):
@@ -343,6 +373,106 @@ class RunTraceStore:
         if len(metadata.encode("utf-8")) > 65536:
             raise ValueError("retrieval metadata exceeds the 64 KiB limit")
         return metadata
+
+    def remove_memory_evidence(self, tenant_id: str, memory_ids: List[str]) -> Dict[str, int]:
+        """Remove deleted memory IDs from retrieval evidence without deleting run history.
+
+        Every event row for the tenant is locked/read in one write transaction.
+        Matching memory evidence entries and lineage references are scrubbed;
+        run/event lifecycle metadata and unrelated evidence remain unchanged.
+        """
+        tenant = self._validate_tenant(tenant_id)
+        ids = set()
+        for memory_id in memory_ids:
+            ids.add(self._validate_id(memory_id, "memory_id"))
+        if not ids:
+            return {"events_updated": 0, "evidence_removed": 0, "lineage_references_removed": 0, "remaining_hits": 0}
+
+        p = self._placeholder()
+        events_updated = 0
+        evidence_removed = 0
+        lineage_references_removed = 0
+        with self._session(tenant, write=True) as (_conn, cur):
+            cur.execute(
+                f"SELECT run_id, sequence_number, metadata_json "
+                f"FROM agent_run_events WHERE tenant_id = {p} "
+                f"ORDER BY run_id, sequence_number" + (" FOR UPDATE" if self.is_postgres else ""),
+                (tenant,),
+            )
+            rows = cur.fetchall()
+            for row in rows:
+                record = _as_dict(cur, row)
+                raw_metadata = record.get("metadata_json") or "{}"
+                try:
+                    metadata = json.loads(raw_metadata)
+                except (TypeError, ValueError):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from None
+                if not isinstance(metadata, dict):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.")
+                evidence = metadata.get("memory_evidence", [])
+                if not isinstance(evidence, list):
+                    raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                retained = []
+                removed = 0
+                lineage_removed = 0
+                for item in evidence:
+                    if not isinstance(item, dict):
+                        raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                    if item.get("memory_id") in ids:
+                        removed += 1
+                        continue
+                    cleaned = dict(item)
+                    for lineage_key in ("supersedes", "superseded_by"):
+                        if cleaned.get(lineage_key) in ids:
+                            cleaned.pop(lineage_key, None)
+                            lineage_removed += 1
+                    retained.append(cleaned)
+                if not removed and not lineage_removed:
+                    continue
+                metadata["memory_evidence"] = retained
+                serialized = json.dumps(
+                    metadata, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
+                cur.execute(
+                    f"UPDATE agent_run_events SET metadata_json = {p} "
+                    f"WHERE tenant_id = {p} AND run_id = {p} AND sequence_number = {p}",
+                    (serialized, tenant, record["run_id"], record["sequence_number"]),
+                )
+                events_updated += 1
+                evidence_removed += removed
+                lineage_references_removed += lineage_removed
+
+            cur.execute(
+                f"SELECT metadata_json FROM agent_run_events WHERE tenant_id = {p}",
+                (tenant,),
+            )
+            remaining_hits = 0
+            for row in cur.fetchall():
+                record = _as_dict(cur, row)
+                try:
+                    metadata = json.loads(record.get("metadata_json") or "{}")
+                except (TypeError, ValueError):
+                    raise RunTraceError("Stored agent trace metadata is invalid; evidence cleanup aborted.") from None
+                if not isinstance(metadata, dict) or not isinstance(metadata.get("memory_evidence", []), list):
+                    raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                for item in metadata.get("memory_evidence", []):
+                    if not isinstance(item, dict):
+                        raise RunTraceError("Stored memory evidence is invalid; evidence cleanup aborted.")
+                    if (
+                        item.get("memory_id") in ids
+                        or item.get("supersedes") in ids
+                        or item.get("superseded_by") in ids
+                    ):
+                        remaining_hits += 1
+            if remaining_hits:
+                raise RunTraceError("Memory evidence cleanup post-check failed.")
+        return {
+            "events_updated": events_updated,
+            "evidence_removed": evidence_removed,
+            "lineage_references_removed": lineage_references_removed,
+            "remaining_hits": remaining_hits,
+        }
 
     def append_event(self, tenant_id: str, run_id: str, event: Mapping[str, Any]) -> Dict[str, Any]:
         tenant = self._validate_tenant(tenant_id)
@@ -416,6 +546,93 @@ class RunTraceStore:
             run_row = _as_dict(cur, row)
             if int(run_row["schema_version"]) != schema_version:
                 raise RunConflictError("event schema version does not match the run.")
+
+            # Every retrieval evidence ID must resolve to a live memory in this
+            # tenant. Persisted provenance is bound to the actual memory row;
+            # caller-supplied source IDs or timestamps must never become detached
+            # personal-data references that subject erasure cannot locate.
+            # The tenant trace-write lock is already held by _session(): erasure
+            # cannot scrub/post-check and then have stale evidence land behind it.
+            if (
+                self.validate_retrieval_evidence
+                and event_type == RunEventType.MEMORY_RETRIEVAL.value
+            ):
+                metadata = json.loads(metadata_json)
+                evidence = metadata.get("memory_evidence", [])
+                if evidence:
+                    evidence_ids = sorted({
+                        value
+                        for item in evidence
+                        for value in (
+                            item["memory_id"], item.get("supersedes"), item.get("superseded_by")
+                        )
+                        if value is not None
+                    })
+                    marks = ", ".join(p for _ in evidence_ids)
+                    cur.execute(
+                        f"SELECT id, subject_ref, created_at, supersedes, "
+                        f"superseded_by, source_type, source_id, observed_at, valid_from, "
+                        f"valid_until, trust_level, supersession_reason, retracted_at, "
+                        f"retraction_reason FROM memories "
+                        f"WHERE tenant_id = {p} AND id IN ({marks})",
+                        (tenant, *evidence_ids),
+                    )
+                    live_memories = {}
+                    for memory_row in cur.fetchall():
+                        memory_record = _as_dict(cur, memory_row)
+                        live_memories[str(memory_record["id"])] = memory_record
+
+                    provided_evidence = event.get("memory_evidence") or []
+                    persistent_fields = (
+                        "created_at", "supersedes", "superseded_by",
+                        "source_type", "source_id", "observed_at", "valid_from",
+                        "valid_until", "trust_level", "supersession_reason",
+                        "retracted_at", "retraction_reason",
+                    )
+                    for index, item in enumerate(evidence):
+                        memory_id = item["memory_id"]
+                        stored_memory_record = live_memories.get(memory_id)
+                        if stored_memory_record is None or any(
+                            reference is not None and reference not in live_memories
+                            for reference in (item.get("supersedes"), item.get("superseded_by"))
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence references a missing memory or lineage target."
+                            )
+                        original = (
+                            provided_evidence[index]
+                            if index < len(provided_evidence)
+                            and isinstance(provided_evidence[index], Mapping)
+                            else {}
+                        )
+                        if any(
+                            field in original and original[field] != stored_memory_record.get(field)
+                            for field in persistent_fields
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence provenance does not match its stored memory."
+                            )
+                        stored_subject_ref = stored_memory_record.get("subject_ref")
+                        if (
+                            item.get("subject_ref") is not None
+                            and item.get("subject_ref") != stored_subject_ref
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence subject does not match its stored memory."
+                            )
+                        if stored_subject_ref is not None:
+                            item["subject_ref"] = stored_subject_ref
+                        else:
+                            item.pop("subject_ref", None)
+
+                    # Inject the database-authored subject reference even when
+                    # public API callers omitted it; the erasure scrubber relies
+                    # on this binding after the memory row has been deleted.
+                    metadata_json = json.dumps(
+                        metadata, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False,
+                    )
+
             cur.execute(
                 f"SELECT sequence_number, event_type, timestamp, run_status, tool_fingerprint, tool_name, "
                 f"step_index, tool_call_index, reason, error_type, metadata_json "
@@ -565,6 +782,69 @@ class RunTraceStore:
             )
             return [self._run_result(_as_dict(cur, row)) for row in cur.fetchall()]
 
+    def _decode_stored_metadata(self, raw_metadata: Any, event_type: str) -> Dict[str, Any]:
+        """Parse and revalidate persisted metadata before exposing a trace event.
+
+        Database contents are not trusted merely because writes normally pass
+        through append_event: legacy rows, manual changes, or corruption may
+        violate the current metadata contract.
+        """
+        def reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+            result: Dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON object key")
+                result[key] = value
+            return result
+
+        def reject_nonstandard_constant(_value: str) -> None:
+            raise ValueError("non-standard JSON numeric constant")
+
+        try:
+            metadata = json.loads(
+                raw_metadata or "{}",
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_nonstandard_constant,
+            )
+            if not isinstance(metadata, dict):
+                raise ValueError("trace metadata must be a JSON object")
+            if event_type not in {item.value for item in RunEventType}:
+                raise ValueError("stored trace event type is unsupported")
+
+            if event_type != RunEventType.MEMORY_RETRIEVAL.value:
+                if metadata:
+                    raise ValueError("non-retrieval event metadata must be empty")
+                return {}
+
+            allowed_keys = {
+                "retrieval_id",
+                "memory_evidence",
+                "retrieval_as_of",
+                "protected_constraints_count",
+                "protected_constraints_token_cost",
+            }
+            if set(metadata) - allowed_keys:
+                raise ValueError("trace metadata contains unsupported fields")
+
+            # Reuse the ingestion validator so persisted retrieval evidence
+            # must satisfy exactly the same allowlists and value constraints.
+            canonical_json = self._safe_metadata(metadata, event_type)
+            normalized = json.loads(canonical_json)
+            # SQLite persists the exact compact Python serialization. PostgreSQL's
+            # guarded erasure function edits JSONB and stores PostgreSQL's textual
+            # JSONB rendering, whose whitespace and object-key order differ from
+            # Python's canonical encoder. Both backends still undergo duplicate-key,
+            # schema, type, allowlist, and semantic normalization checks above.
+            if not self.is_postgres and canonical_json != (raw_metadata or "{}"):
+                raise ValueError("stored trace metadata is not canonically serialized")
+            if normalized != metadata:
+                raise ValueError("stored trace metadata is not canonical")
+            return normalized
+        except (TypeError, ValueError, OverflowError):
+            raise RunTraceError(
+                "Stored agent trace metadata is invalid; trace retrieval aborted."
+            ) from None
+
     def list_events(
         self, tenant_id: str, run_id: str, *, limit: int = 100, offset: int = 0
     ) -> List[Dict[str, Any]]:
@@ -592,10 +872,8 @@ class RunTraceStore:
             result = []
             for row in cur.fetchall():
                 item = _as_dict(cur, row)
-                try:
-                    metadata = json.loads(item.pop("metadata_json") or "{}")
-                except (TypeError, ValueError):
-                    metadata = {}
+                raw_metadata = item.pop("metadata_json")
+                metadata = self._decode_stored_metadata(raw_metadata, item["event_type"])
                 item["timestamp"] = _iso_timestamp(item["timestamp"])
                 item["recorded_at"] = _iso_timestamp(item.pop("recorded_at"))
                 item["schema_version"] = int(item["schema_version"])
@@ -609,6 +887,18 @@ class RunTraceStore:
         run = self._validate_id(run_id, "run_id")
         p = self._placeholder()
         with self._session(tenant, write=True) as (_conn, cur):
+            if self.is_postgres:
+                # PostgreSQL runtime roles cannot directly DELETE from either
+                # trace table. The SECURITY DEFINER function checks the signed,
+                # transaction-bound tenant context; its parent DELETE performs
+                # the FK cascade without widening table privileges.
+                cur.execute(
+                    "SELECT public.synapse_delete_agent_run(%s, %s)",
+                    (tenant, run),
+                )
+                result = cur.fetchone()
+                return bool(result[0]) if result else False
+
             # Explicitly delete children as well: this remains correct even on old
             # SQLite connections created before foreign-key enforcement was enabled.
             cur.execute(
