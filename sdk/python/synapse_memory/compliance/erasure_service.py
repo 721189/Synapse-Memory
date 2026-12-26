@@ -567,51 +567,70 @@ class SubjectErasureService:
 
     def _scrub_memory_lineage(self, cur: Any, tenant_id: str) -> Dict[str, int]:
         """Remove dangling or cross-subject lineage references within this tenant."""
-        p = self._placeholder()
+        p = "%s" if self.is_postgres else "?"
         if self.is_postgres:
-            subject_match = "target.tombstone_ref IS NOT DISTINCT FROM memories.tombstone_ref"
+            subject_match = "target.tombstone_ref IS NOT DISTINCT FROM memory.tombstone_ref"
         else:
-            subject_match = "target.tombstone_ref IS memories.tombstone_ref"
+            subject_match = "target.tombstone_ref IS memory.tombstone_ref"
 
+        invalid_supersedes = (
+            "memory.supersedes IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
+            f"AND target.id = memory.supersedes AND {subject_match})"
+        )
+        invalid_superseded_by = (
+            "memory.superseded_by IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
+            f"AND target.id = memory.superseded_by AND {subject_match})"
+        )
         cur.execute(
-            f"UPDATE memories SET supersedes = NULL "
-            f"WHERE tenant_id = {p} AND supersedes IS NOT NULL "
-            f"AND NOT EXISTS (SELECT 1 FROM memories AS target "
-            f"WHERE target.tenant_id = memories.tenant_id "
-            f"AND target.id = memories.supersedes AND {subject_match})",
+            f"SELECT COALESCE(SUM("
+            f"CASE WHEN {invalid_supersedes} THEN 1 ELSE 0 END + "
+            f"CASE WHEN {invalid_superseded_by} THEN 1 ELSE 0 END"
+            f"), 0) FROM memories AS memory WHERE memory.tenant_id = {p}",
             (tenant_id,),
         )
-        supersedes_removed = max(0, int(cur.rowcount))
+        lineage_references_removed = int(cur.fetchone()[0])
+
+        # Clear both lineage columns in one UPDATE. The database trigger checks
+        # the complete NEW row, so sequential updates could expose the other
+        # still-dangling pointer and correctly reject the intermediate state.
+        update_subject_match = (
+            "target.tombstone_ref IS NOT DISTINCT FROM memories.tombstone_ref"
+            if self.is_postgres
+            else "target.tombstone_ref IS memories.tombstone_ref"
+        )
         cur.execute(
-            f"UPDATE memories SET superseded_by = NULL "
-            f"WHERE tenant_id = {p} AND superseded_by IS NOT NULL "
-            f"AND NOT EXISTS (SELECT 1 FROM memories AS target "
-            f"WHERE target.tenant_id = memories.tenant_id "
-            f"AND target.id = memories.superseded_by AND {subject_match})",
+            f"UPDATE memories SET "
+            f"supersedes = CASE WHEN supersedes IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.supersedes AND {update_subject_match}) "
+            f"THEN NULL ELSE supersedes END, "
+            f"superseded_by = CASE WHEN superseded_by IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.superseded_by AND {update_subject_match}) "
+            f"THEN NULL ELSE superseded_by END "
+            f"WHERE tenant_id = {p} AND ("
+            f"(supersedes IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.supersedes AND {update_subject_match})) OR "
+            f"(superseded_by IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.superseded_by AND {update_subject_match})))",
             (tenant_id,),
         )
-        superseded_by_removed = max(0, int(cur.rowcount))
 
-        if self.is_postgres:
-            subject_match_check = "target.tombstone_ref IS NOT DISTINCT FROM memory.tombstone_ref"
-        else:
-            subject_match_check = "target.tombstone_ref IS memory.tombstone_ref"
         cur.execute(
             f"SELECT COUNT(*) FROM memories AS memory "
             f"WHERE memory.tenant_id = {p} AND ("
-            f"(memory.supersedes IS NOT NULL AND NOT EXISTS ("
-            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
-            f"AND target.id = memory.supersedes AND {subject_match_check})) OR "
-            f"(memory.superseded_by IS NOT NULL AND NOT EXISTS ("
-            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
-            f"AND target.id = memory.superseded_by AND {subject_match_check})))",
+            f"({invalid_supersedes}) OR ({invalid_superseded_by}))",
             (tenant_id,),
         )
         remaining = int(cur.fetchone()[0])
         if remaining:
             raise ErasureOperationError("verification_failed")
         return {
-            "lineage_references_removed": supersedes_removed + superseded_by_removed,
+            "lineage_references_removed": lineage_references_removed,
             "remaining_lineage_references": remaining,
         }
 
