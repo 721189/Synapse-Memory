@@ -783,6 +783,57 @@ class PGVectorMemoryStore:
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
 
+                # Trace-event UPDATE is an erasure-only mutation. It must be
+                # available exclusively through the migration-owned function.
+                cur.execute(
+                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                    "p.proconfig, "
+                    "pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "pg_catalog.has_table_privilege(current_user, "
+                    "'public.agent_run_events', 'UPDATE'), "
+                    "pg_catalog.has_schema_privilege(current_user, 'synapse_private', 'USAGE'), "
+                    "pg_catalog.has_table_privilege(current_user, "
+                    "'synapse_private.tenant_context_keys', 'SELECT'), "
+                    "p.prosrc "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = pg_catalog.to_regprocedure("
+                    "'public.synapse_scrub_agent_run_evidence(text,text[],text[])')"
+                )
+                trace_scrubber = cur.fetchone()
+                trace_scrubber_source = trace_scrubber[8] if trace_scrubber else ""
+                if (
+                    not trace_scrubber
+                    or not bool(trace_scrubber[0])
+                    or trace_scrubber[1] != self.admin_role
+                    or list(trace_scrubber[2] or []) != ["search_path=pg_catalog"]
+                    or not bool(trace_scrubber[3])
+                    or bool(trace_scrubber[4])
+                    or bool(trace_scrubber[5])
+                    or bool(trace_scrubber[6])
+                    or bool(trace_scrubber[7])
+                    or not all(
+                        fragment in str(trace_scrubber_source)
+                        for fragment in (
+                            "synapse-memory-subject-erasure-delete-v1",
+                            "public.synapse_tenant_context_valid(p_tenant_id)",
+                            "pg_advisory_xact_lock",
+                            "FOR UPDATE",
+                            "jsonb_array_elements",
+                            "v_remaining_hits",
+                            "UPDATE public.agent_run_events",
+                        )
+                    )
+                ):
+                    raise RuntimeError(
+                        "Security violation: trace evidence scrub boundary must be "
+                        "migration-owned, SECURITY DEFINER, fixed-search-path, "
+                        "runtime-executable, non-PUBLIC, unable to read the private "
+                        "HMAC key, and the runtime role must not have direct UPDATE."
+                    )
+
                 for receipt_table, required_privileges, forbidden_privileges in (
                     ("erasure_receipt_heads", ("SELECT", "INSERT"),
                      ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
