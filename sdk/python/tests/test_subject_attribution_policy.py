@@ -71,6 +71,33 @@ def test_manager_inherits_strict_policy_from_environment(monkeypatch):
     assert manager.require_subject_attribution is True
 
 
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off"])
+def test_strict_attribution_boolean_parser_accepts_false_values(monkeypatch, value):
+    from synapse_memory.core.runtime_config import parse_bool_env
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", value)
+    assert parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION") is False
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+def test_strict_attribution_boolean_parser_accepts_true_values(monkeypatch, value):
+    from synapse_memory.core.runtime_config import parse_bool_env
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", value)
+    assert parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION") is True
+
+
+def test_strict_attribution_boolean_parser_rejects_typos(monkeypatch):
+    from synapse_memory.core.runtime_config import parse_bool_env
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "treu")
+    with pytest.raises(RuntimeError, match="must be a boolean value"):
+        parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION")
+    with pytest.raises(RuntimeError, match="must be a boolean value"):
+        MemoryManager(store=None, embedder=None)
+
+
 
 def _unattributed_memory():
     return {
