@@ -130,8 +130,13 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_dsns_preserve_uri_options_and_keep_password_out_of_argv(self):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             source, target, env = drill._postgres_drill_dsns(
-                _credentialed_postgres_uri("ops", "pa:ss\\word", host="db.example:5432", path="/customer%5Fdata")
-                "?sslmode=require&application_name=erasure-drill",
+                _credentialed_postgres_uri(
+                    "ops",
+                    "pa:ss\\word",
+                    host="db.example:5432",
+                    path="/customer%5Fdata",
+                    query="?sslmode=require&application_name=erasure-drill",
+                ),
                 "synapse_drill_restore_abcdef123456",
                 workdir,
             )
