@@ -300,6 +300,7 @@ class TestRunTraceStore(unittest.TestCase):
             "category": "fact",
             "confidence": 0.9,
             "created_at": 1760000001.0,
+            "token_cost": 0,
             "embedding": [0.1] * 384,
             "tenant_id": tenant_id,
             "supersedes": "delete-lineage-a",
