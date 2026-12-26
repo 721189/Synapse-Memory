@@ -149,8 +149,7 @@ jobs:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: synapse_test
-          # Ephemeral CI-only service: this job validates SQL roles/RLS, not password auth.
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_PASSWORD: ci-dummy-postgres
           POSTGRES_DB: synapse_test
         ports:
           - 5432:5432
@@ -171,6 +170,20 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
               env_file.write("SYNAPSE_TENANT_CONTEXT_HMAC_KEY=" + key + "\n")
           PY
+
+      - name: Configure ephemeral CI PostgreSQL passfile
+        run: |
+          set -euo pipefail
+          passfile="$RUNNER_TEMP/synapse-ci.pgpass"
+          umask 077
+          cat > "$passfile" <<'EOF'
+          localhost:5432:*:synapse_test:ci-dummy-postgres
+          localhost:5432:*:synapse_admin:synapse_admin_ci
+          localhost:5432:*:synapse_app:synapse_app_ci
+          EOF
+          chmod 600 "$passfile"
+          echo "PGPASSFILE=$passfile" >> "$GITHUB_ENV"
+
 
 
       - name: Set up Python 3.11
