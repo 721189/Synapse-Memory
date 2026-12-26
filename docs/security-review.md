@@ -183,8 +183,13 @@ compliance. Each item maps to the actual control in this repo.
   Redis outage degrades to in-process limiting (never fails requests);
   unreachable Redis at startup falls back with a warning, never a crash.
   Embedding-provider errors surface as 503 — never fake success.
-- **Action:** validate TLS + auth on `REDIS_URL` / `DATABASE_URL` in
-  production; pin provider SDK versions (see `pyproject.toml`).
+- **PostgreSQL control:** production runtime, auth, provisioning, and backup/restore
+  DSNs now fail closed unless libpq resolves `sslmode=verify-full`, which verifies
+  both the CA chain and hostname. Helm sets the guard and DSN mode explicitly.
+  The single-host Compose stack opts out only for its private bridge-network DB.
+- **Remaining operator duty:** validate TLS + authentication on `REDIS_URL` in
+  production; pin provider SDK versions (see `pyproject.toml`). PostgreSQL CA
+  trust and hostname correctness remain deployment responsibilities.
 
 ## Out of scope / deferred
 
