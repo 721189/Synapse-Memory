@@ -256,13 +256,13 @@ def _restore_postgres_dump(dump_path, target_dsn, pg_env):
     with open(restore_sql, "r", encoding="utf-8") as handle:
         sql = handle.read()
     sql, removed = re.subn(
-        r"(?m)^SET transaction_timeout = 0;\\r?\\n",
+        r"(?m)^SET transaction_timeout = 0;\r?\n",
         "",
         sql,
     )
     if removed > 1:
         raise RuntimeError("backup contains unexpected repeated transaction_timeout settings")
-    with open(restore_sql, "w", encoding="utf-8", newline="\\n") as handle:
+    with open(restore_sql, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(sql)
     subprocess.run(
         ["psql", "-w", "-d", target_dsn, "-v", "ON_ERROR_STOP=1", "-f", restore_sql],
