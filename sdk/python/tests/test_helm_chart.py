@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 CHART = os.path.join(ROOT, "deploy", "helm-chart")
 VALUES = os.path.join(CHART, "values.yaml")
 CHART_YAML = os.path.join(CHART, "Chart.yaml")
+COMPOSE = os.path.join(ROOT, "deploy", "docker-compose.yml")
 CONFIGMAP = os.path.join(CHART, "templates", "configmap.yaml")
 DEPLOYMENT = os.path.join(CHART, "templates", "deployment.yaml")
 SERVICE = os.path.join(CHART, "templates", "service.yaml")
@@ -162,6 +163,7 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.engine = engine_section(read(DEPLOYMENT))
+        cls.compose = read(COMPOSE)
 
     def test_distributed_rate_limit_env_present(self):
         for name in ("REDIS_URL", "REDIS_PASSWORD", "RATE_LIMIT_PER_MIN"):
@@ -170,6 +172,20 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
     def test_cors_and_embedder_env_present(self):
         for name in ("ALLOWED_ORIGINS", "GEMINI_API_KEY", "OPENAI_API_KEY"):
             self.assertIn(f"- name: {name}", self.engine, f"engine env missing {name}")
+
+    def test_strict_subject_attribution_matches_runtime_and_migration(self):
+        setting = (
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION="
+            "${SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION:-false}"
+        )
+        engine = self.compose.split("  synapse-memory-engine:", 1)[1].split(
+            "  db-provision:", 1
+        )[0]
+        provisioner = self.compose.split("  db-provision:", 1)[1].split(
+            "  synapse-memory-gateway:", 1
+        )[0]
+        self.assertIn(setting, engine)
+        self.assertIn(setting, provisioner)
 
     def test_migration_role_is_explicit(self):
         self.assertIn("- name: SYNAPSE_DB_ADMIN_ROLE", self.engine)
