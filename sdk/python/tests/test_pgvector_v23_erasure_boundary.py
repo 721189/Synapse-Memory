@@ -1,4 +1,4 @@
-"""PostgreSQL v23 adversarial tests for the trace-evidence erasure boundary."""
+"""PostgreSQL v23/v24 adversarial tests for the trace-erasure boundary."""
 
 import os
 import time
