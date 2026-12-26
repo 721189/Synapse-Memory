@@ -6,7 +6,6 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from typing import Any, Dict, List, Optional, Tuple
 
 from synapse_memory.compliance.erasure_receipt import (
@@ -904,7 +903,7 @@ class SubjectErasureService:
         }
         verify_signed_receipt(
             receipt,
-            Ed25519PublicKey.from_public_bytes(self.signer.public_key_bytes()),
+            self.signer.public_key_for(receipt["signing_key_id"]),
             expected_tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
         )
         return receipt
@@ -935,7 +934,7 @@ class SubjectErasureService:
             raise ErasureOperationError("receipt_persistence_failed")
         verify_signed_receipt(
             receipt,
-            Ed25519PublicKey.from_public_bytes(self.signer.public_key_bytes()),
+            self.signer.public_key_for(receipt["signing_key_id"]),
             expected_tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
         )
         return receipt
