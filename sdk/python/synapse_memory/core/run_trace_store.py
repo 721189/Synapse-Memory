@@ -584,7 +584,7 @@ class RunTraceStore:
 
                     provided_evidence = event.get("memory_evidence") or []
                     persistent_fields = (
-                        "created_at", "token_cost", "supersedes", "superseded_by",
+                        "created_at", "supersedes", "superseded_by",
                         "source_type", "source_id", "observed_at", "valid_from",
                         "valid_until", "trust_level", "supersession_reason",
                         "retracted_at", "retraction_reason",
