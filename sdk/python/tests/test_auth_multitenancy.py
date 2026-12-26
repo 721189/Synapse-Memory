@@ -114,6 +114,17 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
 
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory({
+            "id": "mem_a_2",
+            "tenant_id": "tenant_alpha",
+            "content": "Alpha corrected fact",
+            "category": "fact",
+            "confidence": 0.96,
+            "created_at": 1010.0,
+            "access_count": 1,
+            "token_cost": 25,
+            "embedding": [0.15] * 128,
+        })
 
         # Query tenant alpha
         alpha_mems = self.store.get_all_memories(tenant_id="tenant_alpha")
