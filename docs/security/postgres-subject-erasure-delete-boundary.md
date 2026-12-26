@@ -1,88 +1,106 @@
-# PostgreSQL subject-erasure deletion boundary
+# PostgreSQL subject-erasure database boundary
 
-**Status:** design decision for implementation; not an implemented control.  
-**Finding:** PR #144 protects supported application paths, but the runtime role can still issue raw SQL DELETE against `public.memories`. The database must enforce the subject-erasure invariant independently of the Python storage layer.
+**Implementation status:** implemented in the current unmerged schema-v23 candidate.  
+**Release status:** not independently reviewed; do not merge or release on the basis of author review and CI alone.
+
+This document records the implemented database controls, their boundaries, and the evidence required for release. It supersedes the earlier implementation-design status.
 
 ## Security objective
 
-A caller with only the configured PostgreSQL runtime credential must not hard-delete a subject-attributed memory outside the verified subject-erasure transaction. The supported erasure workflow must continue to delete matching memories inside the same transaction that scrubs trace evidence, verifies the result, writes the tombstone, and persists the signed receipt.
+A caller with only the configured PostgreSQL runtime credential must not hard-delete a subject-attributed memory outside the verified subject-erasure transaction, alter its subject/tombstone attribution, or rewrite retrieval evidence to conceal a surviving reference.
 
-The database boundary must not trust a caller-set boolean/custom GUC, caller-writable receipt/tombstone rows, or a Python-only guard. Custom GUCs may carry a capability, but the database must cryptographically verify it using a key the runtime SQL role cannot read.
+The database must verify the erasure capability using key material the runtime SQL role cannot read. Caller-set booleans, arbitrary custom GUCs, caller-writable receipt/tombstone rows, and Python-only checks are not authorization evidence.
 
-## Existing controls to reuse
+## Implemented controls
 
-The current schema already provisions:
+### Schema v17 — transaction-bound subject attribution guard
 
-- `synapse_private.tenant_context_keys`, owned by the migration role and unreadable by the runtime role;
-- `public.synapse_tenant_context_valid(text)`, a fixed-search-path `SECURITY DEFINER` verifier;
-- `pgcrypto.hmac` in the extension's discovered schema;
-- `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`, shared by the application and migration process;
-- a separate non-superuser migration role and runtime role;
-- signed tenant RLS context bound to authenticated login, backend PID, transaction ID, database, and tenant.
+Migration v17 installs `public.synapse_guard_subject_memory_attribution()` as a migration-owned `SECURITY DEFINER` trigger function with `search_path=pg_catalog`. The trigger is enabled ALWAYS on `public.memories` and has no PUBLIC execute grant.
 
-Do not introduce a second secret or assume `pgcrypto` lives in `public`. The migration must discover and safely qualify the extension schema, as the existing signed-tenant migration does.
+The trigger has three responsibilities:
 
-## Selected implementation shape
+1. **Attributed INSERT:** when an insert carries subject/tombstone attribution, the trigger validates a domain-separated HMAC capability bound to database, authenticated login, backend PID, transaction ID, tenant, subject reference and tombstone reference. It takes the shared subject-inventory lock and the subject tombstone lock, then rejects re-ingestion if the matching tombstone exists.
+2. **Attribution immutability:** updates that change `subject_ref` or `tombstone_ref` fail. This prevents clearing attribution before an otherwise ordinary DELETE.
+3. **Attributed DELETE:** unattributed legacy rows can follow the ordinary deletion path. A row with subject attribution can be deleted only with a valid transaction-bound HMAC capability whose signed tenant matches `OLD.tenant_id` and whose canonical reference set contains `OLD.subject_ref`. Missing, malformed, replayed, forged or cross-tenant capabilities fail closed.
 
-Use a database trigger that verifies a domain-separated, transaction-bound HMAC capability before allowing DELETE of any row with non-NULL `subject_ref`. This preserves the existing supported store behavior while closing the raw-SQL bypass.
+The HMAC key is read only by the migration-owned function from `synapse_private.tenant_context_keys`; the application runtime role cannot read the private schema/table or manage the trigger. The application erasure service signs the capability inside the already-open transaction and sets the corresponding transaction-local GUCs immediately before the subject-scoped DELETE.
 
-1. Add a forward-only schema migration (next schema version; never edit released migrations).
-2. Create a migration-owned, fixed-search-path `SECURITY DEFINER` trigger function. It reads the key only from `synapse_private.tenant_context_keys`, and calls the discovered/qualified `pgcrypto.hmac` function.
-3. For a DELETE where `OLD.subject_ref IS NOT NULL`, the trigger reads transaction-local capability fields:
-   - `app.subject_erasure_tenant`;
-   - `app.subject_erasure_subject_refs` (canonical newline-delimited set);
-   - `app.subject_erasure_signature`.
-4. The signed message must use an unambiguous canonical encoding and bind:
-   - a dedicated versioned purpose string (not the tenant-RLS message);
-   - `current_database()`;
-   - `session_user`;
-   - `pg_backend_pid()`;
-   - the current transaction ID;
-   - tenant ID;
-   - the complete, sorted, duplicate-free subject-reference set.
-5. The trigger validates the signature, validates every reference's strict format, and requires both `OLD.tenant_id` to equal the signed tenant and `OLD.subject_ref` to be a member of the signed set. Invalid, absent, malformed, cross-tenant, stale, or forged capability fails closed with a generic database exception.
-6. Add a companion BEFORE UPDATE guard that makes `subject_ref` and `tombstone_ref` immutable. Otherwise a runtime caller could set `subject_ref = NULL` and then delete the row, bypassing a DELETE-only guard. The trigger must be enabled ALWAYS and owned by the migration role.
-7. The Python erasure service obtains backend PID and transaction ID inside its already-open transaction, constructs the exact canonical message, signs it using the existing configured key, and sets the three GUCs transaction-locally immediately before its existing subject-scoped DELETE. The trigger verifies the capability for each deleted row. No durable capability table or caller-writable receipt row is involved.
-8. Keep the existing RLS boundary and privilege model. Direct runtime DELETE may remain granted for unattributed rows, but it must not be sufficient to delete an attributed row. Runtime must not gain access to the private schema/key, trigger-management privileges, or the migration role.
-9. Update role provisioning and runtime startup verification to assert the trigger/function owner, SECURITY DEFINER, fixed search path, ALWAYS-enabled trigger, absence of PUBLIC execute where applicable, private-key unreadability, and expected effective privileges.
-10. The trigger must not create receipts or tombstones. Those remain the responsibility of the existing atomic subject-erasure transaction; the database capability is only an authorization proof for its memory DELETE step.
+### Schema v18 — optional strict-attribution INSERT policy
 
-The capability is short-lived and transaction-bound, not a persistent erasure receipt. Domain separation is mandatory so a tenant-context signature cannot be reused as an erasure capability. The capability's subject-reference set must be sorted and duplicate-free; each subject reference must match the strict versioned HMAC reference format and contain no newline.
+Migration v18 persists the effective `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` mode in a migration-owned private policy table. When strict mode is enabled, an ALWAYS-enabled migration-owned INSERT trigger rejects any memory without both `subject_ref` and `tombstone_ref`. The migration locks `public.memories` while validating historical rows and installing the trigger; malformed or unattributed legacy records cause the migration to abort rather than invent attribution.
 
-## Required regression and adversarial tests
+The persisted mode is compared against the runtime and provisioning environment at startup. Changing only an environment variable fails closed. With strict mode disabled, compatibility remains available, but unattributed historical rows are outside the subject-level erasure guarantee.
 
-- Raw `DELETE FROM public.memories ...` as runtime role fails for a subject-attributed row without a capability.
-- Raw SQL cannot bypass the guard by setting arbitrary/forged `app.*` GUC values.
-- Raw SQL cannot bypass the guard by updating `subject_ref` or `tombstone_ref` to NULL or another value before deleting.
-- A valid capability works only for the exact tenant, subject-reference set, database, authenticated login, backend PID, and transaction ID for which it was issued.
-- Replaying a capability in another transaction or backend fails.
-- A capability for one subject cannot delete another subject's rows; duplicate, reordered, empty, malformed, and newline-containing inputs are explicitly tested.
-- The authorized erasure service deletes only matching tenant + subject-reference rows and reports an accurate count.
-- The existing erasure transaction still rolls back memory deletion if trace scrubbing, post-check, receipt insertion, or tombstone insertion fails.
-- A successful erasure still atomically deletes memories, scrubs trace evidence, verifies zero remaining references, inserts the tombstone and signed receipt, and advances the receipt chain.
-- Ordinary unattributed single-row and bulk deletion continue to work.
-- Provisioning is idempotent and fails closed if the trigger/function owner, security attributes, trigger enablement, extension, key, or effective privileges are unexpected.
+### Schema v21 — memory lineage guard
+
+Migration v21 prevents memory deletes or updates from leaving invalid/cross-subject lineage pointers. The application erasure service clears dangling/cross-subject pointers and references to the deletion set before hard deletion. SQLite and PostgreSQL both have regression coverage.
+
+### Schema v22 — guarded trace-run deletion
+
+Migration v22 installs `public.synapse_delete_agent_run(text,text)`, a migration-owned `SECURITY DEFINER` function with a fixed search path. It validates the signed tenant context and takes the tenant trace advisory lock inside the function. Direct runtime DELETE is revoked on `agent_runs` and `agent_run_events`; supported deletion uses the guarded function.
+
+### Schema v23 — guarded trace-evidence erasure
+
+Migration v23 installs `public.synapse_scrub_agent_run_evidence(text,text[],text[])`, a migration-owned `SECURITY DEFINER` function with a fixed search path. Its runtime entry point requires the configured runtime session role, a valid signed tenant context, and the same transaction-bound subject-erasure HMAC capability used by the v17 deletion trigger.
+
+The function:
+
+- validates canonical, duplicate-free subject references and caller memory-ID inventory;
+- takes the exclusive subject-inventory advisory lock used by the insert barrier, then the tenant trace-writer lock;
+- locks target memory rows and derives the authoritative deletion inventory inside PostgreSQL;
+- locks trace rows and validates the JSON evidence shape, subject attribution, retained key versions, and lineage references;
+- removes evidence for the signed subject set and references to the target memory IDs;
+- re-reads persisted evidence in the same transaction and aborts unless its post-check finds zero remaining target hits.
+
+The runtime role has SELECT/INSERT on `agent_run_events`, but no direct UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER privilege. It may execute only the narrow v23 scrub function for evidence mutation. Startup and role-provisioning checks verify function ownership, SECURITY DEFINER, fixed search path, runtime EXECUTE, absence of PUBLIC EXECUTE, private-key isolation, and the absence of direct runtime UPDATE.
+
+### Transaction order
+
+The supported service executes these steps in one transaction:
+
+1. Acquire the receipt-chain, subject-inventory, subject-tombstone and trace-writer locks in the established order.
+2. Validate retained subject-reference key versions and derive the complete subject-reference candidate set.
+3. Select and lock matching memory rows.
+4. Scrub trace evidence through the v23 guarded function (PostgreSQL) or the strict transaction-level implementation (SQLite).
+5. Clear pre-existing dangling/cross-subject memory lineage and references to the deletion set.
+6. Delete matching memories under the v17 signed database capability.
+7. Verify zero remaining memory/trace references; write the tombstone and signed receipt; advance the receipt chain.
+8. Commit the complete erasure operation or roll it back.
+
+The trigger/function boundary does not itself create receipts or tombstones. Those remain the responsibility of the enclosing erasure transaction and its signed receipt-chain protocol.
+
+## Adversarial regression evidence
+
+Live PostgreSQL tests run with the provisioned least-privilege runtime role and include:
+
+- `test_runtime_role_direct_delete_refuses_subject_attributed_memory`;
+- `test_runtime_role_raw_sql_cannot_delete_subject_attributed_memory`;
+- `test_runtime_role_cannot_strip_subject_attribution_before_delete`;
+- `test_capability_for_one_subject_cannot_delete_another_subject`;
+- `test_subject_erasure_capability_cannot_be_replayed_in_another_transaction`;
+- `test_runtime_role_bulk_clear_refuses_subject_attributed_memory`;
+- `test_runtime_role_erasure_blocks_reingestion_and_is_tenant_scoped`;
+- `test_trace_append_waiting_behind_erasure_cannot_restore_stale_evidence`;
+- `test_trace_append_committing_before_erasure_is_scrubbed_atomically`;
+- `test_runtime_update_is_denied_but_signed_subject_erasure_succeeds`,
+  `test_scrubber_rejects_forgery_wrong_tenant_and_unbound_memory_ids`, and
+  `test_scrubber_is_idempotent_within_one_erasure_transaction` in
+  `test_pgvector_v23_erasure_boundary.py`.
+
+The current integration candidate's CI run also exercises the Python 3.10/3.11/3.12 suites, PostgreSQL integration, role provisioning/startup checks, backup/restore erasure recovery, fault injection, secret scan, wheel install and Docker validation. CI success is evidence for those tested paths; it is not a substitute for an independent security review.
 
 ## Rollout and compatibility constraints
 
-- The migration and role-provisioning changes must be ordered so the trigger exists and is verified before the new runtime is declared protected.
-- Existing installations must not be left in a half-migrated state. The migration must be transactional and fail closed if the private key or pgcrypto dependency is unavailable.
-- The deployment runbook must describe the required migration, role-provisioning rerun, runtime restart, rollback considerations, and minimum supported PostgreSQL/pgcrypto behavior.
-- SQLite behavior is unchanged by this PostgreSQL-specific database trigger; its transaction-level application guards remain covered separately.
-- The migration role and database owner are trusted control-plane principals. This control closes the raw-SQL bypass available to the application runtime credential; it does not claim to constrain a compromised database administrator or compromised application process holding the HMAC secret.
+- Apply schema migrations with the configured direct migration role; runtime startup must remain fail-closed if the required migration, function owner, search path, signature verifier, private key, RLS policy or privilege contract is absent.
+- Re-run `scripts/provision_db_roles.py` after migrations to enforce the reduced runtime grants. Do not give the runtime role schema ownership, trigger-management rights, private-schema usage, or migration-role membership.
+- Keep `SYNAPSE_TENANT_CONTEXT_HMAC_KEY` identical across migration and runtime environments. The database retains its verifier-side copy; restore the matching application secret before serving traffic.
+- Keep `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identical in migration, runtime and provisioning environments. Changing the persisted v18 policy requires a separately reviewed administrative migration.
+- SQLite remains supported with transaction-level application guards; the PostgreSQL-specific triggers, RLS and role privileges do not apply to SQLite.
+- This boundary does not constrain a compromised database superuser/migration role or a compromised application process that can access the HMAC secret. It also does not claim physical erasure from WAL/PITR archives, replicas, external backups, application logs, or external processors; see `docs/backup-recovery.md` and `docs/DPDP_ERASURE_COVERAGE.md`.
 
-## Release gate
+## Remaining release gates
 
-This design document does not close the finding. Closure requires implementation, source review, live PostgreSQL tests using the provisioned runtime role, migration/provisioning verification, failure-injection coverage for transaction atomicity, and an independent security review. Do not merge or release on the basis of unit tests or a successful migration alone.
-
-## v18 strict-attribution database boundary
-
-Migration v18 closes the remaining raw-SQL INSERT bypass when strict subject attribution is enabled. It persists the effective mode in `synapse_private.subject_attribution_policy`, owned by the configured migration role and unreadable by the runtime role. A separate `BEFORE INSERT` trigger is enabled ALWAYS, runs as the migration role with a fixed `pg_catalog` search path, and rejects rows missing either `subject_ref` or `tombstone_ref` when strict mode is active. A narrowly scoped SECURITY DEFINER read-only function lets runtime startup and the role-provisioning verifier compare the persisted policy with `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` without exposing the private table.
-
-The migration takes an ACCESS EXCLUSIVE lock on `public.memories` while checking legacy rows and installing the policy/trigger, preventing a raw insert from racing the transition. If strict mode is requested and any existing row has a NULL or malformed subject/tombstone reference, the migration aborts. Operators must explicitly reconcile or erase those records before retrying; the migration never fabricates attribution or silently marks historical rows as covered. With strict mode disabled, compatibility behavior remains available and unattributed records remain outside the subject-erasure guarantee.
-
-The v18 integration regression uses the real runtime role to attempt a raw SQL INSERT with both attribution columns NULL. Run it against a dedicated strict-mode PostgreSQL test database with `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`. Do not use a database containing production or irreplaceable data for this test.
-
-The v18 policy is fixed when migration v18 is applied. Keep `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identical in migration, runtime, and provisioning environments; changing only the environment variable causes runtime startup and provisioning verification to fail closed. Changing the persisted policy later requires a separately reviewed, maintenance-safe administrative migration; do not edit the private policy table manually.
-
-The migration and runtime startup also compare the stored trigger function source with the canonical enforcement body; role provisioning independently checks the required policy lookup, strict-mode predicate, attribution-field checks, and fail-closed exception path. Metadata-only checks are insufficient because a trigger function can retain its owner, ACL, and fixed `search_path` while its body is weakened.
+- Complete any remaining CI jobs on the exact release-candidate head and fix all failures.
+- Complete the broader maintenance/admin authorization audit and review its residual risks.
+- Obtain an independent security review from a reviewer who did not author these controls, including database migration rollout/recovery, trigger/function bodies, runtime roles, tenant RLS, lifecycle operations and DPDP erasure.
+- Keep PR #153 draft and unmerged until the independent review findings are resolved and explicit maintainer approval is given.

@@ -1,8 +1,8 @@
-# OWASP API Security Review — Synapse Memory 1.2.0
+# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v23)
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo.
+compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v23.
 
 ## API1 Broken Object-Level Authorization (BOLA)
 
@@ -45,6 +45,17 @@ compliance. Each item maps to the actual control in this repo.
   and scoped key lifecycle operations use migration-owned, fixed-search-path
   SECURITY DEFINER functions. The lookup returns no stored hash. API-key and
   audit data are protected by signed organization/tenant RLS.
+- **Durable lifecycle state (schema migration v20):** the runtime role has no
+  direct privileges on `auth_key_operations`; migration-owned functions perform
+  actor/idempotency-scoped lookup and atomic create/revoke/rotate writes with
+  linked audit rows. Rotation remains two-phase: the original key stays active
+  until the replacement key proves possession, and expiry/abort clears the
+  recoverable one-time secret envelope.
+- **Trace mutation boundaries (schema migrations v22–v23):** PostgreSQL run
+  deletion uses a narrow migration-owned SECURITY DEFINER function; direct
+  runtime DELETE is revoked on both trace tables. Trace-evidence scrubbing uses
+  a separate signed subject-erasure function; direct runtime UPDATE is revoked
+  on `agent_run_events`, which grants the runtime role SELECT/INSERT only.
 - **Subject-reference key continuity (schema migration v16):** each tenant's
   configured key-version label is bound to an HMAC fingerprint of the actual
   key bytes, keyed by the independent tombstone key. Reusing a label with
@@ -73,6 +84,18 @@ compliance. Each item maps to the actual control in this repo.
   exact-hash auth, cross-organization key isolation, tenant-scoped audit
   export, and tenant-bounded retention. Provisioner tests assert the
   no-direct-key-grant contract.
+- **Admin/maintenance-path review:** key creation checks the caller's effective
+  role, requested role/scopes and target org/project/tenant before writing; the
+  stored owner and operation actor are taken from the authenticated principal.
+  Revoke/rotate targets are filtered to the caller's visible boundary and
+  checked against the caller's delegation ceiling. Rotation confirmation
+  authenticates the replacement key and checks its exact ID/hash plus the
+  pending operation binding. Audit prune requires `security:audit:prune`,
+  a concrete tenant or explicit system scope, an actor key ID, and a linked
+  durable audit event in the same transaction. No scheduled job or support
+  script was found to bypass those API authorization paths in the reviewed
+  repository inventory; independent review of these conclusions remains
+  required.
 - **Assurance status:** these are implementation controls and CI regressions,
   not an independent human security review or certification. Human review is
   still required before merge/release.
@@ -192,12 +215,51 @@ compliance. Each item maps to the actual control in this repo.
   downgrades. Helm enforces TLS; Compose opts out only on its private bridge.
 - **Trace and erasure control:** when erasure is enabled, retrieval evidence
   provenance is checked against live memory rows and subject references are
-  database-authored. Schema v21 guards memory lineage in SQLite and PostgreSQL,
-  including raw SQL writes; erasure removes dangling or cross-subject references.
-  New signed receipts use schema v3 and require zero remaining invalid lineage.
+  database-authored. Schema v17 installs an ALWAYS-enabled, migration-owned
+  SECURITY DEFINER trigger that verifies transaction-bound HMAC capabilities
+  for attributed inserts/deletes and makes subject/tombstone references
+  immutable on update. Schema v18 can require strict attribution for every
+  PostgreSQL memory insert through a separately persisted, migration-owned
+  policy. Schema v21 guards memory lineage in SQLite and PostgreSQL. Schema v22
+  guards agent-run deletion, and schema v23 moves trace evidence scrubbing behind
+  a signed database function while revoking direct runtime UPDATE on
+  `agent_run_events`. Erasure scrubs evidence before hard deletion and performs
+  an in-transaction post-check. New signed receipts use schema v3 and require
+  zero remaining invalid lineage. SQLite retains transaction-level application
+  guards; PostgreSQL database trigger/function privileges are a separate
+  defense-in-depth boundary.
 - **Remaining operator duty:** validate Redis ACL/password authentication and
   CA trust configuration; pin provider SDK versions (see `pyproject.toml`).
   PostgreSQL and Redis CA trust remain deployment responsibilities.
+
+## Admin, maintenance and release-path review
+
+- API-key creation, revocation, rotation preparation and confirmation are
+  checked at the API layer against the authenticated principal's delegation
+  ceiling. PostgreSQL mutation functions additionally verify a signed
+  organization context and bind target keys, operations and audit rows to the
+  same organization/tenant.
+- The environment master key is opt-in, revocation/expiry checked and audited.
+  A canonical root platform administrator can manage global API keys but is
+  not automatically a system principal and does not receive global audit
+  access. System-wide audit read/export/prune requires both a system principal
+  and the corresponding operation-specific audit scope.
+- Maintenance role provisioning rejects superuser/BYPASSRLS/role memberships,
+  transfers security-table ownership to the migration role, verifies exact
+  privileges, and leaves the runtime role unable to change auth, receipt,
+  operation, or trace-evidence state directly.
+- PyPI publication uses trusted publishing/OIDC and is restricted to a tag
+  matching the exact current `main` commit with successful CI for that SHA.
+  MCP Registry publication has the same tag/main/CI gate; manual dispatch is
+  validation-only.
+- The PostgreSQL recovery drill uses separate backup/admin and runtime DSNs,
+  requires both to point at the same source database, grants the runtime role
+  access only to the disposable clone, and runs subject erasure through the
+  runtime role. The drill does not weaken the v23 session-role check.
+
+This is an author-maintained source and regression-test review, not independent
+assurance. It does not establish that every deployment is correctly configured
+or that all operational environments are safe.
 
 ## Out of scope / deferred
 
