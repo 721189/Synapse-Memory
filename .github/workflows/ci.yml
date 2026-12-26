@@ -368,8 +368,6 @@ jobs:
           SYNAPSE_EMBEDDING_DIMENSION: "384"
           SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING: "true"
           NODE_ENV: production
-          # This step targets the isolated, local, non-TLS PostgreSQL CI service.
-          SYNAPSE_REQUIRE_DB_TLS: "false"
         run: >-
           pytest sdk/python/tests/test_authz_granular_scopes.py
           -k "audit_read_and_export_events_are_persisted_before_response or
