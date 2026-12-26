@@ -576,12 +576,12 @@ class SubjectErasureService:
         invalid_supersedes = (
             "memory.supersedes IS NOT NULL AND NOT EXISTS ("
             "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
-            f"AND target.id = memory.supersedes AND {subject_match})"
+            f"AND target.id = memory.supersedes AND target.id <> memory.id AND {subject_match})"
         )
         invalid_superseded_by = (
             "memory.superseded_by IS NOT NULL AND NOT EXISTS ("
             "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
-            f"AND target.id = memory.superseded_by AND {subject_match})"
+            f"AND target.id = memory.superseded_by AND target.id <> memory.id AND {subject_match})"
         )
         cur.execute(
             f"SELECT COALESCE(SUM("
@@ -604,11 +604,11 @@ class SubjectErasureService:
             f"UPDATE memories SET "
             f"supersedes = CASE WHEN supersedes IS NOT NULL AND NOT EXISTS ("
             f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
-            f"AND target.id = memories.supersedes AND {update_subject_match}) "
+            f"AND target.id = memories.supersedes AND target.id <> memories.id AND {update_subject_match}) "
             f"THEN NULL ELSE supersedes END, "
             f"superseded_by = CASE WHEN superseded_by IS NOT NULL AND NOT EXISTS ("
             f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
-            f"AND target.id = memories.superseded_by AND {update_subject_match}) "
+            f"AND target.id = memories.superseded_by AND target.id <> memories.id AND {update_subject_match}) "
             f"THEN NULL ELSE superseded_by END "
             f"WHERE tenant_id = {p} AND ("
             f"(supersedes IS NOT NULL AND NOT EXISTS ("
