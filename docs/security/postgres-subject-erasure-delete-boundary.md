@@ -49,10 +49,12 @@ The function:
 - takes the exclusive subject-inventory advisory lock used by the insert barrier, then the tenant trace-writer lock;
 - locks target memory rows and derives the authoritative deletion inventory inside PostgreSQL;
 - locks trace rows and validates the JSON evidence shape, subject attribution, retained key versions, and lineage references;
+- parses original `metadata_json` as PostgreSQL `json` before any `jsonb` conversion. A migration-owned, fixed-search-path, `SECURITY INVOKER` helper recursively rejects duplicate object keys so JSONB normalization cannot hide an earlier evidence value;
+- rejects trace metadata larger than 256 KiB or more than 10,000 JSON nodes. These bounds apply before the initial parse and again during the persisted post-check; malformed, duplicate-key, oversized, or pathological metadata aborts the erasure transaction and yields a PARTIAL receipt rather than a false COMPLETED result;
 - removes evidence for the signed subject set and references to the target memory IDs;
 - re-reads persisted evidence in the same transaction and aborts unless its post-check finds zero remaining target hits.
 
-The runtime role has SELECT/INSERT on `agent_run_events`, but no direct UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER privilege. It may execute only the narrow v23 scrub function for evidence mutation. Startup and role-provisioning checks verify function ownership, SECURITY DEFINER, fixed search path, runtime EXECUTE, absence of PUBLIC EXECUTE, private-key isolation, and the absence of direct runtime UPDATE.
+The runtime role has SELECT/INSERT on `agent_run_events`, but no direct UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER privilege. It may execute only the narrow v23 scrub function for evidence mutation. The duplicate-key helper is migration-owned, SECURITY INVOKER, fixed-search-path, and not executable by the runtime role or PUBLIC; it is callable by the scrubber under its migration-owner execution context. Startup and role-provisioning checks verify both functions' ownership/security attributes, scrubber runtime EXECUTE, helper non-executability, private-key isolation, bounded JSON validation, and the absence of direct runtime UPDATE.
 
 ### Transaction order
 
@@ -83,7 +85,9 @@ Live PostgreSQL tests run with the provisioned least-privilege runtime role and 
 - `test_trace_append_waiting_behind_erasure_cannot_restore_stale_evidence`;
 - `test_trace_append_committing_before_erasure_is_scrubbed_atomically`;
 - `test_runtime_update_is_denied_but_signed_subject_erasure_succeeds`,
-  `test_scrubber_rejects_forgery_wrong_tenant_and_unbound_memory_ids`, and
+  `test_scrubber_rejects_forgery_wrong_tenant_and_unbound_memory_ids`,
+  `test_scrubber_rejects_duplicate_raw_json_keys_before_jsonb_normalization`,
+  `test_scrubber_bounds_raw_trace_metadata_size`, and
   `test_scrubber_is_idempotent_within_one_erasure_transaction` in
   `test_pgvector_v23_erasure_boundary.py`.
 
