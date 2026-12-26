@@ -110,14 +110,18 @@ class TestMigrations(unittest.TestCase):
             _m11_receipt_head_advance_postgres(cursor)
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
-    def test_v19_receipt_trigger_remains_registered_before_v20(self):
-        self.assertEqual(MIGRATIONS[-2].version, 19)
-        self.assertEqual(MIGRATIONS[-2].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-2].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-2].postgres)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 20)
-        self.assertEqual(MIGRATIONS[-1].version, 20)
-        self.assertEqual(MIGRATIONS[-1].name, "durable_api_key_lifecycle_operations")
+    def test_v19_v20_and_v21_migrations_remain_registered_in_order(self):
+        self.assertEqual(MIGRATIONS[-3].version, 19)
+        self.assertEqual(MIGRATIONS[-3].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-3].postgres)
+        self.assertEqual(MIGRATIONS[-2].version, 20)
+        self.assertEqual(MIGRATIONS[-2].name, "durable_api_key_lifecycle_operations")
+        self.assertEqual(MIGRATIONS[-1].version, 21)
+        self.assertEqual(MIGRATIONS[-1].name, "same_subject_memory_lineage_guard")
+        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-3].version, 18)
