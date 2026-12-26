@@ -1150,7 +1150,7 @@ def _m22_tenant_bound_agent_run_deletion_sqlite(cur: Any) -> None:
 def _m22_tenant_bound_agent_run_deletion_postgres(
     cur: Any, expected_admin_role: str | None = None
 ) -> None:
-    """v22: move PostgreSQL run deletion behind a signed-tenant SECURITY DEFINER API."""
+    """v22: guard PostgreSQL run deletion behind signed tenant context."""
     expected_admin = expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
     cur.execute("SELECT session_user, current_user")
     row = cur.fetchone()
@@ -1162,9 +1162,14 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
         or migration_role != expected_admin
     ):
         raise RuntimeError("v22 requires the direct configured migration role")
+
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
-        raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe role identifier")
+    if (
+        not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role)
+        or runtime_role == migration_role
+    ):
+        raise RuntimeError("v22 runtime role is invalid or equals the migration role")
+
     cur.execute(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
         "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
@@ -1172,9 +1177,8 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
     )
     if not cur.fetchone()[0]:
         raise RuntimeError("public.agent_runs must exist before migration v22")
-    # Remove inherited destructive access as well as the runtime role's direct
-    # grant. The provisioning step subsequently restores only the explicit
-    # SELECT/INSERT/UPDATE allowlist for the two trace tables.
+
+    # Do not let inherited PUBLIC grants preserve a destructive path.
     cur.execute(
         "REVOKE DELETE ON TABLE public.agent_runs, public.agent_run_events FROM PUBLIC"
     )
@@ -1188,368 +1192,20 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
         AS $synapse_delete_agent_run$
         BEGIN
             IF p_tenant_id IS NULL
-               OR p_tenant_id !~ '^[A-Za-z0-9_.-]{1,128}
-    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
-    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
-    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
-    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
-    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
-    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
-    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
-    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
-    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
-    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
-    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
-    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
-    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
-    Migration(14, "auth_table_isolation", m14_auth_table_isolation_sqlite, m14_auth_table_isolation_postgres),
-    Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
-    Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
-    Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
-    Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
-    Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
-    Migration(20, "durable_api_key_lifecycle_operations", _m20_create_operations_sqlite, _m20_create_operations_postgres),
-    Migration(21, "same_subject_memory_lineage_guard", m21_memory_lineage_guard_sqlite, m21_memory_lineage_guard_postgres),
-    Migration(22, "tenant_bound_agent_run_deletion", _m22_tenant_bound_agent_run_deletion_sqlite, _m22_tenant_bound_agent_run_deletion_postgres),
-]
-
-
-def _applied_versions(cur: Any) -> set:
-    try:
-        cur.execute("SELECT version FROM schema_migrations;")
-        rows = cur.fetchall()
-        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
-    except Exception:
-        # Ledger table doesn't exist yet -> nothing applied.
-        return set()
-
-
-def _validate_applied_migration_names(cur: Any) -> None:
-    """Reject a ledger whose version was previously assigned to another migration.
-
-    A version collision between independently developed branches must never
-    silently skip a required schema change. This check is deliberately
-    unconditional: an ambiguous schema history is unsafe even in best-effort mode.
-    """
-    cur.execute("SELECT version, name FROM schema_migrations;")
-    rows = cur.fetchall()
-    expected = {migration.version: migration.name for migration in MIGRATIONS}
-    for row in rows:
-        version = int(row[0] if isinstance(row, (tuple, list)) else row["version"])
-        name = row[1] if isinstance(row, (tuple, list)) else row["name"]
-        expected_name = expected.get(version)
-        if expected_name is None:
-            raise RuntimeError(
-                f"Schema migration history contains unknown version v{version} "
-                f"({name!r}); this runtime is older than the database schema."
-            )
-        if name != expected_name:
-            raise RuntimeError(
-                f"Schema migration history conflict at v{version}: "
-                f"ledger records {name!r}, expected {expected_name!r}. "
-                "Stop deployment and reconcile the database history manually."
-            )
-
-
-def run_migrations(
-    get_connection: Callable[[], Any],
-    is_postgres: bool,
-    fail_closed: bool = False,
-    close_on_exit: bool = True,
-    owns_connection: bool = True,
-    admin_role: Optional[str] = None,
-    runtime_role: Optional[str] = None,
-) -> int:
-    """Apply all pending forward migrations. Returns count applied. Idempotent.
-
-    Args:
-        get_connection: Callable returning a fresh connection for this run.
-        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
-        fail_closed: Raise on migration failure instead of skipping.
-        close_on_exit: If True (default), the connection is released when the run
-            finishes. Set False only when the caller keeps the connection alive
-            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
-            schema-init ':memory:' connection.
-        owns_connection: If True (default), treat the returned connection as
-            freshly-owned (non-pooled) and close it in the finally block. Set
-            False when the connection belongs to an external pool that must be
-            returned, not closed. Existing callers can rely on the default True
-            (fresh connection). PGVectorMemoryStore passes a pooled connection
-            and sets this False.
-
-        The connection is closed only when ``owns_connection`` AND
-        ``close_on_exit`` are both True. Otherwise it is handed back through the
-        factory owner's ``_return_connection`` hook (when present) or closed as
-        a last-resort fallback.
-    """
-    applied_total = 0
-    conn = get_connection()
-    should_close = owns_connection and close_on_exit
-    try:
-        cur = conn.cursor()
-        # The ledger (v2) must exist before we can read it; bootstrap directly.
-        _m2_migration_ledger(cur)
-        conn.commit()
-
-        done = _applied_versions(cur)
-        _validate_applied_migration_names(cur)
-        for migration in MIGRATIONS:
-            if migration.version in done:
-                continue
-            fn = migration.postgres if is_postgres else migration.sqlite
-            if fn is None:
-                continue
-            try:
-                # SQLite's Python driver does not implicitly begin a transaction
-                # for DDL. Explicitly begin each migration so schema changes and
-                # the schema_migrations ledger row commit or roll back together.
-                if not is_postgres:
-                    conn.execute("BEGIN")
-                elif bool(getattr(conn, "autocommit", False)):
-                    # PostgreSQL migration DDL and data backfills must be atomic
-                    # even when the caller supplies an autocommit connection.
-                    cur.execute("BEGIN")
-                if is_postgres and migration.version == 15:
-                    fn(
-                        cur,
-                        expected_admin_role=admin_role,
-                        runtime_role=runtime_role,
-                    )
-                elif is_postgres and migration.version == 16:
-                    fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (17, 21, 22):
-                    fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (18, 20):
-                    fn(
-                        cur,
-                        expected_admin_role=admin_role,
-                        runtime_role=runtime_role,
-                    )
-                else:
-                    fn(cur)
-                cur.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
-                    if is_postgres
-                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
-                    (migration.version, migration.name, time.time()),
-                )
-                conn.commit()
-                applied_total += 1
-                logger.info("Applied migration v%d: %s", migration.version, migration.name)
-            except Exception as e:
-                conn.rollback()
-                if fail_closed:
-                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
-                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
-    finally:
-        try:
-            if should_close:
-                conn.close()
-            else:
-                # Return pooled connections to the pool instead of closing.
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                try:
-                    owner = getattr(get_connection, "__self__", None)
-                    if owner is not None:
-                        owner._return_connection(conn)
-                    else:
-                        conn.close()
-                except Exception:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-    return applied_total
-
+               OR pg_catalog.char_length(p_tenant_id) < 1
+               OR pg_catalog.char_length(p_tenant_id) > 128
+               OR p_tenant_id !~ '^[A-Za-z0-9_.-]+$'
                OR p_run_id IS NULL
-               OR p_run_id !~ '^[A-Za-z0-9._:-]{1,128}
-    Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
-    Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
-    Migration(3, "backfill_dimension", _m3_backfill_dimension, _m3_backfill_dimension),
-    Migration(4, "content_plain_search_projection", _m4_content_plain_search_projection, _m4_content_plain_search_projection),
-    Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
-    Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
-    Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
-    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
-    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
-    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
-    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
-    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
-    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
-    Migration(14, "auth_table_isolation", m14_auth_table_isolation_sqlite, m14_auth_table_isolation_postgres),
-    Migration(15, "granular_auth_scopes", m15_granular_auth_scopes_sqlite, m15_granular_auth_scopes_postgres),
-    Migration(16, "subject_ref_key_bindings", m16_subject_ref_key_bindings_sqlite, m16_subject_ref_key_bindings_postgres),
-    Migration(17, "subject_attribution_delete_guard", m17_subject_attribution_delete_guard_sqlite, m17_subject_attribution_delete_guard_postgres),
-    Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
-    Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
-    Migration(20, "durable_api_key_lifecycle_operations", _m20_create_operations_sqlite, _m20_create_operations_postgres),
-    Migration(21, "same_subject_memory_lineage_guard", m21_memory_lineage_guard_sqlite, m21_memory_lineage_guard_postgres),
-]
-
-
-def _applied_versions(cur: Any) -> set:
-    try:
-        cur.execute("SELECT version FROM schema_migrations;")
-        rows = cur.fetchall()
-        return {int(r[0] if isinstance(r, (tuple, list)) else r["version"]) for r in rows}
-    except Exception:
-        # Ledger table doesn't exist yet -> nothing applied.
-        return set()
-
-
-def _validate_applied_migration_names(cur: Any) -> None:
-    """Reject a ledger whose version was previously assigned to another migration.
-
-    A version collision between independently developed branches must never
-    silently skip a required schema change. This check is deliberately
-    unconditional: an ambiguous schema history is unsafe even in best-effort mode.
-    """
-    cur.execute("SELECT version, name FROM schema_migrations;")
-    rows = cur.fetchall()
-    expected = {migration.version: migration.name for migration in MIGRATIONS}
-    for row in rows:
-        version = int(row[0] if isinstance(row, (tuple, list)) else row["version"])
-        name = row[1] if isinstance(row, (tuple, list)) else row["name"]
-        expected_name = expected.get(version)
-        if expected_name is None:
-            raise RuntimeError(
-                f"Schema migration history contains unknown version v{version} "
-                f"({name!r}); this runtime is older than the database schema."
-            )
-        if name != expected_name:
-            raise RuntimeError(
-                f"Schema migration history conflict at v{version}: "
-                f"ledger records {name!r}, expected {expected_name!r}. "
-                "Stop deployment and reconcile the database history manually."
-            )
-
-
-def run_migrations(
-    get_connection: Callable[[], Any],
-    is_postgres: bool,
-    fail_closed: bool = False,
-    close_on_exit: bool = True,
-    owns_connection: bool = True,
-    admin_role: Optional[str] = None,
-    runtime_role: Optional[str] = None,
-) -> int:
-    """Apply all pending forward migrations. Returns count applied. Idempotent.
-
-    Args:
-        get_connection: Callable returning a fresh connection for this run.
-        is_postgres: Dialect to apply (SQLite vs PostgreSQL).
-        fail_closed: Raise on migration failure instead of skipping.
-        close_on_exit: If True (default), the connection is released when the run
-            finishes. Set False only when the caller keeps the connection alive
-            and reuses it afterwards, e.g. SQLiteMemoryStore caching its
-            schema-init ':memory:' connection.
-        owns_connection: If True (default), treat the returned connection as
-            freshly-owned (non-pooled) and close it in the finally block. Set
-            False when the connection belongs to an external pool that must be
-            returned, not closed. Existing callers can rely on the default True
-            (fresh connection). PGVectorMemoryStore passes a pooled connection
-            and sets this False.
-
-        The connection is closed only when ``owns_connection`` AND
-        ``close_on_exit`` are both True. Otherwise it is handed back through the
-        factory owner's ``_return_connection`` hook (when present) or closed as
-        a last-resort fallback.
-    """
-    applied_total = 0
-    conn = get_connection()
-    should_close = owns_connection and close_on_exit
-    try:
-        cur = conn.cursor()
-        # The ledger (v2) must exist before we can read it; bootstrap directly.
-        _m2_migration_ledger(cur)
-        conn.commit()
-
-        done = _applied_versions(cur)
-        _validate_applied_migration_names(cur)
-        for migration in MIGRATIONS:
-            if migration.version in done:
-                continue
-            fn = migration.postgres if is_postgres else migration.sqlite
-            if fn is None:
-                continue
-            try:
-                # SQLite's Python driver does not implicitly begin a transaction
-                # for DDL. Explicitly begin each migration so schema changes and
-                # the schema_migrations ledger row commit or roll back together.
-                if not is_postgres:
-                    conn.execute("BEGIN")
-                elif bool(getattr(conn, "autocommit", False)):
-                    # PostgreSQL migration DDL and data backfills must be atomic
-                    # even when the caller supplies an autocommit connection.
-                    cur.execute("BEGIN")
-                if is_postgres and migration.version == 15:
-                    fn(
-                        cur,
-                        expected_admin_role=admin_role,
-                        runtime_role=runtime_role,
-                    )
-                elif is_postgres and migration.version == 16:
-                    fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (17, 21):
-                    fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (18, 20):
-                    fn(
-                        cur,
-                        expected_admin_role=admin_role,
-                        runtime_role=runtime_role,
-                    )
-                else:
-                    fn(cur)
-                cur.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (%s, %s, %s);"
-                    if is_postgres
-                    else "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
-                    (migration.version, migration.name, time.time()),
-                )
-                conn.commit()
-                applied_total += 1
-                logger.info("Applied migration v%d: %s", migration.version, migration.name)
-            except Exception as e:
-                conn.rollback()
-                if fail_closed:
-                    raise RuntimeError(f"Migration v{migration.version} failed: {e}") from e
-                logger.warning("Migration v%d (%s) skipped: %s", migration.version, migration.name, e)
-    finally:
-        try:
-            if should_close:
-                conn.close()
-            else:
-                # Return pooled connections to the pool instead of closing.
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                try:
-                    owner = getattr(get_connection, "__self__", None)
-                    if owner is not None:
-                        owner._return_connection(conn)
-                    else:
-                        conn.close()
-                except Exception:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-    return applied_total
-
+               OR pg_catalog.char_length(p_run_id) < 1
+               OR pg_catalog.char_length(p_run_id) > 128
+               OR p_run_id !~ '^[A-Za-z0-9._:-]+$'
                OR pg_catalog.current_setting('app.current_tenant', true)
                     IS DISTINCT FROM p_tenant_id
                OR NOT public.synapse_tenant_context_valid(p_tenant_id) THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'agent run deletion requires a valid signed tenant context';
             END IF;
+
             DELETE FROM public.agent_runs
             WHERE tenant_id = p_tenant_id AND run_id = p_run_id;
             RETURN FOUND;
@@ -1557,11 +1213,18 @@ def run_migrations(
         $synapse_delete_agent_run$;
         """
     )
+
     role_ident = '"' + migration_role.replace('"', '""') + '"'
     runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
-    cur.execute("ALTER FUNCTION public.synapse_delete_agent_run(text,text) OWNER TO " + role_ident)
-    cur.execute("REVOKE ALL ON FUNCTION public.synapse_delete_agent_run(text,text) FROM PUBLIC")
-    cur.execute("GRANT EXECUTE ON FUNCTION public.synapse_delete_agent_run(text,text) TO " + runtime_ident)
+    cur.execute(
+        "ALTER FUNCTION public.synapse_delete_agent_run(text,text) OWNER TO " + role_ident
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_delete_agent_run(text,text) FROM PUBLIC"
+    )
+    cur.execute(
+        "GRANT EXECUTE ON FUNCTION public.synapse_delete_agent_run(text,text) TO " + runtime_ident
+    )
     cur.execute(
         "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
         "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
@@ -1574,15 +1237,17 @@ def run_migrations(
     )
     verified = cur.fetchone()
     if (
-        not verified or not bool(verified[0]) or verified[1] != migration_role
+        not verified
+        or not bool(verified[0])
+        or verified[1] != migration_role
         or list(verified[2] or []) != ["search_path=pg_catalog"]
-        or not bool(verified[3]) or bool(verified[4])
+        or not bool(verified[3])
+        or bool(verified[4])
     ):
         raise RuntimeError(
             "v22 run-deletion function must be migration-owned, SECURITY DEFINER, "
             "fixed-search-path, runtime-executable, and not executable by PUBLIC"
         )
-
 
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
