@@ -192,6 +192,12 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
+                '{"retrieval_id":"non-finite-score","memory_evidence":['
+                '{"memory_id":"' + self.memory_id
+                + '","rank":1,"score_components":{"dense_score":1e400}}]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
                 '{"retrieval_id":"bad-non-retrieval","memory_evidence":[]}',
                 RunEventType.RUN_STARTED.value,
             ),
