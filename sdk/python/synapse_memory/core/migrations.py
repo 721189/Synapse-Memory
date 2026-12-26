@@ -1206,6 +1206,15 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
                     MESSAGE = 'agent run deletion requires a valid signed tenant context';
             END IF;
 
+            -- Acquire the same transaction-scoped lock used by trace writers and
+            -- subject erasure. The function must remain safe when called directly,
+            -- not only through RunTraceStore._session().
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(
+                    'synapse-memory:trace-tenant:' || p_tenant_id, 0
+                )
+            );
+
             DELETE FROM public.agent_runs
             WHERE tenant_id = p_tenant_id AND run_id = p_run_id;
             RETURN FOUND;
