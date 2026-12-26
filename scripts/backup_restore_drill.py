@@ -138,6 +138,13 @@ def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
+def _connect_postgres(dsn):
+    """Open a bounded PostgreSQL connection for post-restore verification."""
+    import psycopg2  # type: ignore
+
+    return psycopg2.connect(dsn, connect_timeout=5)
+
+
 def _target_database_dsn(database_url, target_db):
     """Replace only the database path and preserve all libpq query parameters."""
     base_dsn, separator, query = database_url.partition("?")
@@ -185,8 +192,8 @@ def postgres_drill(database_url):
             print("[postgres] restored OK; psycopg2 not installed, skipping row/ledger verification.")
             return True
 
-        src_conn = psycopg2.connect(database_url)
-        dst_conn = psycopg2.connect(target_dsn)
+        src_conn = _connect_postgres(database_url)
+        dst_conn = _connect_postgres(target_dsn)
         try:
             cur_src = src_conn.cursor()
             cur_dst = dst_conn.cursor()
