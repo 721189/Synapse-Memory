@@ -704,7 +704,7 @@ class SubjectErasureService:
                     (f"synapse-memory:trace-tenant:{tenant_id}",),
                 )
                 cur.execute(
-                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id COLLATE "C" FOR UPDATE",
+                    'SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id COLLATE "C" FOR UPDATE',
                     (tenant_id, list(subject_refs)),
                 )
             else:
