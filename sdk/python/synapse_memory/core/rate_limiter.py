@@ -33,6 +33,8 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("SynapseRateLimit")
 
+from synapse_memory.core.redis_security import validate_redis_url
+
 # Atomic sliding-window check:
 #   KEYS[1] = bucket key
 #   ARGV[1] = now (epoch seconds)   ARGV[2] = window (seconds)
@@ -158,6 +160,10 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
     if not url:
         logger.info("REDIS_URL not set; using in-process rate limiter (single-replica only).")
         return InProcessRateLimiter()
+    # A configured production Redis endpoint must not silently downgrade to
+    # plaintext transport; this policy check intentionally sits outside the
+    # availability fallback below.
+    validate_redis_url(url)
     try:
         import redis  # type: ignore
     except Exception:
@@ -166,12 +172,17 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
         )
         return InProcessRateLimiter()
     try:
-        client = redis.Redis.from_url(
-            url,
-            socket_connect_timeout=2.0,
-            socket_timeout=2.0,
-            decode_responses=False,
-        )
+        connection_options = {
+            "socket_connect_timeout": 2.0,
+            "socket_timeout": 2.0,
+            "decode_responses": False,
+        }
+        if url.lower().startswith("rediss://"):
+            connection_options.update(
+                ssl_cert_reqs="required",
+                ssl_check_hostname=True,
+            )
+        client = redis.Redis.from_url(url, **connection_options)
         client.ping()
         logger.info("Distributed rate limiting enabled via Redis.")
         return RedisRateLimiter(client)
