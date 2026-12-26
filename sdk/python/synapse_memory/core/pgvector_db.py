@@ -462,23 +462,42 @@ class PGVectorMemoryStore:
                         f"expression using {expected_opclass}). Rebuild the index before enabling traffic."
                     )
 
-                cur.execute(
-                    "SELECT c.relrowsecurity, c.relforcerowsecurity "
-                    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname = 'public' AND c.relname = 'memories';"
+                # Every tenant-scoped table created by migration v13 must retain
+                # forced RLS and exactly one signed-context policy. Checking only
+                # memories is insufficient: trace and erasure-ledger tables are
+                # independently queryable by the runtime role.
+                tenant_rls_contracts = (
+                    ("memories", "tenant_isolation_policy"),
+                    ("agent_runs", "agent_runs_tenant_policy"),
+                    ("agent_run_events", "agent_run_events_tenant_policy"),
+                    ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+                    ("erasure_receipts", "erasure_receipts_tenant_policy"),
+                    ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
                 )
-                rls_row = cur.fetchone()
-                if not rls_row or not bool(rls_row[0]) or not bool(rls_row[1]):
-                    raise RuntimeError(
-                        "Security violation: public.memories must have ENABLE and FORCE ROW LEVEL SECURITY."
+                for table_name, policy_name in tenant_rls_contracts:
+                    cur.execute(
+                        "SELECT c.relrowsecurity, c.relforcerowsecurity "
+                        "FROM pg_catalog.pg_class c "
+                        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = 'public' AND c.relname = %s "
+                        "AND c.relkind IN ('r', 'p')",
+                        (table_name,),
                     )
-                if not self._signed_tenant_policy_is_valid(
-                    cur, "memories", "tenant_isolation_policy"
-                ):
-                    raise RuntimeError(
-                        "Security violation: public.memories must have exactly one "
-                        "signed tenant-context RLS policy."
-                    )
+                    rls_row = cur.fetchone()
+                    if not rls_row or not bool(rls_row[0]) or not bool(rls_row[1]):
+                        raise RuntimeError(
+                            "Security violation: public."
+                            + table_name
+                            + " must have ENABLE and FORCE ROW LEVEL SECURITY."
+                        )
+                    if not self._signed_tenant_policy_is_valid(
+                        cur, table_name, policy_name
+                    ):
+                        raise RuntimeError(
+                            "Security violation: public."
+                            + table_name
+                            + " must have exactly one signed tenant-context RLS policy."
+                        )
 
                 # The runtime role must not start against a schema where raw SQL
                 # can remove subject-attributed memories or strip their attribution.
