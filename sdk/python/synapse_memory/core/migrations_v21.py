@@ -100,6 +100,22 @@ def m21_memory_lineage_guard_postgres(
         raise RuntimeError("v21 requires the direct configured migration role")
 
     cur.execute(
+        "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, "
+        "r.rolinherit, r.rolreplication, EXISTS ("
+        "SELECT 1 FROM pg_catalog.pg_auth_members membership "
+        "WHERE membership.member = r.oid) "
+        "FROM pg_catalog.pg_roles r WHERE r.rolname = %s",
+        (expected_admin,),
+    )
+    owner_attributes = cur.fetchone()
+    if owner_attributes is None or any(bool(value) for value in owner_attributes):
+        raise RuntimeError(
+            "v21 SECURITY DEFINER owner must be non-superuser, NOBYPASSRLS, "
+            "NOCREATEROLE, NOCREATEDB, NOINHERIT, NOREPLICATION and have "
+            "no additional role memberships"
+        )
+
+    cur.execute(
         "SELECT a.attname FROM pg_catalog.pg_attribute a "
         "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
         "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
