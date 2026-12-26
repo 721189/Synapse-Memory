@@ -580,7 +580,29 @@ class TestVerificationLogic(unittest.TestCase):
         )
         joined = " | ".join(failures)
         self.assertIn("missing required INSERT on public.agent_runs", joined)
+        self.assertIn("must NOT hold UPDATE on public.agent_run_events", joined)
         self.assertIn("must NOT hold TRUNCATE on public.agent_run_events", joined)
+
+    def test_trace_event_policy_revokes_direct_mutation(self):
+        policy = self.mod.TRACE_TABLE_PRIVILEGES["agent_run_events"]
+        self.assertEqual(policy["required"], ("SELECT", "INSERT"))
+        self.assertIn("UPDATE", policy["forbidden"])
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            trace_tables=("agent_runs", "agent_run_events"),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.agent_run_events TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER '
+            'ON TABLE public.agent_run_events FROM "synapse_app"',
+            statements,
+        )
 
     def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
         receipt_privs = {
