@@ -1,5 +1,7 @@
 """Schema v23: enforce subject-scoped trace evidence cleanup in PostgreSQL."""
 
+from __future__ import annotations
+
 import os
 import re
 from typing import Any
@@ -8,7 +10,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
 def m23_trace_evidence_scrub_sqlite(cur: Any) -> None:
-    """SQLite keeps its single-writer transactional evidence scrub implementation."""
+    """SQLite retains its single-writer transactional evidence scrub."""
     return
 
 
@@ -17,13 +19,13 @@ def m23_trace_evidence_scrub_postgres(
     expected_admin_role: str | None = None,
     runtime_role: str | None = None,
 ) -> None:
-    """Move evidence mutation behind a transaction-bound, tenant-scoped DB capability."""
-    expected_admin = (expected_admin_role or os.environ.get(
-        "SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"
-    )).strip()
-    expected_runtime = (runtime_role or os.environ.get(
-        "SYNAPSE_DB_RUNTIME_ROLE", "synapse_app"
-    )).strip()
+    """Install a signed, tenant-scoped SECURITY DEFINER trace-evidence scrubber."""
+    expected_admin = (
+        expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    ).strip()
+    expected_runtime = (
+        runtime_role or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+    ).strip()
     if (
         not _IDENTIFIER_RE.fullmatch(expected_admin)
         or not _IDENTIFIER_RE.fullmatch(expected_runtime)
@@ -33,7 +35,11 @@ def m23_trace_evidence_scrub_postgres(
 
     cur.execute("SELECT session_user, current_user")
     identity = cur.fetchone()
-    if not identity or identity[0] != expected_admin or identity[1] != expected_admin:
+    if (
+        not identity
+        or identity[0] != expected_admin
+        or identity[1] != expected_admin
+    ):
         raise RuntimeError("v23 requires the direct configured migration role")
 
     cur.execute(
@@ -43,9 +49,11 @@ def m23_trace_evidence_scrub_postgres(
     )
     extension_row = cur.fetchone()
     extension_schema = extension_row[0] if extension_row else None
-    if not isinstance(extension_schema, str) or not _IDENTIFIER_RE.fullmatch(extension_schema):
+    if (
+        not isinstance(extension_schema, str)
+        or not _IDENTIFIER_RE.fullmatch(extension_schema)
+    ):
         raise RuntimeError("PostgreSQL pgcrypto extension is required for migration v23")
-    crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
 
     cur.execute(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
@@ -56,11 +64,13 @@ def m23_trace_evidence_scrub_postgres(
         "WHERE n.nspname = 'public' AND c.relname = 'memories' AND c.relkind = 'r'), "
         "EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
         "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' AND c.relkind = 'r')"
+        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
+        "AND c.relkind = 'r')"
     )
     objects = cur.fetchone()
     if not objects or not all(bool(value) for value in objects):
         raise RuntimeError("v23 requires trace, memory, and private tenant-key tables")
+
     cur.execute(
         "SELECT tableowner FROM pg_catalog.pg_tables "
         "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
@@ -74,8 +84,11 @@ def m23_trace_evidence_scrub_postgres(
     role_ident = '"' + expected_admin.replace('"', '""') + '"'
     runtime_ident = '"' + expected_runtime.replace('"', '""') + '"'
     runtime_literal = "'" + expected_runtime.replace("'", "''") + "'"
+    crypto_ident = '"' + extension_schema.replace('"', '""') + '"'
 
-    function_sql = f"""
+    # A plain template plus fixed identifier/literal substitution avoids
+    # accidental Python f-string interpretation of PostgreSQL regex/JSON braces.
+    function_sql = """
         CREATE OR REPLACE FUNCTION public.synapse_scrub_agent_run_evidence(
             p_tenant_id text,
             p_subject_refs text[],
@@ -88,7 +101,8 @@ def m23_trace_evidence_scrub_postgres(
             lineage_references_removed integer,
             remaining_hits integer
         )
-        LANGUAGE plpgsql SECURITY DEFINER
+        LANGUAGE plpgsql
+        SECURITY DEFINER
         SET search_path = pg_catalog
         AS $synapse_scrub_agent_run_evidence$
         DECLARE
@@ -128,22 +142,29 @@ def m23_trace_evidence_scrub_postgres(
             v_remaining_hits integer := 0;
         BEGIN
             IF p_tenant_id IS NULL
-               OR p_tenant_id !~ '^[A-Za-z0-9_.-]{{1,128}}$'
+               OR p_tenant_id !~ '^[A-Za-z0-9_.-]{1,128}$'
                OR pg_catalog.current_setting('app.current_tenant', true)
                     IS DISTINCT FROM p_tenant_id
-               OR session_user::text IS DISTINCT FROM {runtime_literal}
+               OR session_user::text IS DISTINCT FROM @RUNTIME_LITERAL@
                OR NOT public.synapse_tenant_context_valid(p_tenant_id) THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'trace evidence scrub requires a valid signed tenant context';
             END IF;
 
-            v_context_tenant := pg_catalog.current_setting('app.subject_erasure_tenant', true);
-            v_refs_text := pg_catalog.current_setting('app.subject_erasure_subject_refs', true);
-            v_signature := pg_catalog.current_setting('app.subject_erasure_signature', true);
+            v_context_tenant := pg_catalog.current_setting(
+                'app.subject_erasure_tenant', true
+            );
+            v_refs_text := pg_catalog.current_setting(
+                'app.subject_erasure_subject_refs', true
+            );
+            v_signature := pg_catalog.current_setting(
+                'app.subject_erasure_signature', true
+            );
             v_xid := pg_catalog.pg_current_xact_id_if_assigned()::text;
+
             IF v_context_tenant IS DISTINCT FROM p_tenant_id
                OR v_refs_text IS NULL OR v_refs_text = ''
-               OR v_signature IS NULL OR v_signature !~ '^[a-f0-9]{{64}}$'
+               OR v_signature IS NULL OR v_signature !~ '^[a-f0-9]{64}$'
                OR v_xid IS NULL
                OR p_subject_refs IS NULL
                OR p_memory_ids IS NULL THEN
@@ -154,24 +175,31 @@ def m23_trace_evidence_scrub_postgres(
             v_refs := pg_catalog.string_to_array(v_refs_text, pg_catalog.chr(10));
             IF v_refs IS NULL OR pg_catalog.cardinality(v_refs) = 0
                OR EXISTS (
-                    SELECT 1 FROM pg_catalog.unnest(v_refs) AS refs(ref)
-                    WHERE ref IS NULL OR ref !~ '^[A-Za-z0-9_-]{{1,32}}:[a-f0-9]{{64}}$'
+                    SELECT 1
+                    FROM pg_catalog.unnest(v_refs) AS refs(ref)
+                    WHERE ref IS NULL
+                       OR ref !~ '^[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}$'
                ) THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'subject-erasure capability references are invalid';
             END IF;
+
             SELECT pg_catalog.array_agg(ref ORDER BY ref COLLATE "C")
             INTO v_sorted_refs
             FROM (
                 SELECT DISTINCT ref COLLATE "C" AS ref
                 FROM pg_catalog.unnest(v_refs) AS refs(ref)
             ) AS canonical_refs;
-            IF pg_catalog.cardinality(v_sorted_refs) <> pg_catalog.cardinality(v_refs)
-               OR pg_catalog.array_to_string(v_sorted_refs, pg_catalog.chr(10)) <> v_refs_text
+
+            IF pg_catalog.cardinality(v_sorted_refs)
+                    <> pg_catalog.cardinality(v_refs)
+               OR pg_catalog.array_to_string(v_sorted_refs, pg_catalog.chr(10))
+                    <> v_refs_text
                OR p_subject_refs IS DISTINCT FROM v_sorted_refs THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'requested subject references do not match the signed capability';
             END IF;
+
             SELECT pg_catalog.array_agg(version ORDER BY version COLLATE "C")
             INTO v_allowed_versions
             FROM (
@@ -179,18 +207,22 @@ def m23_trace_evidence_scrub_postgres(
                 FROM pg_catalog.unnest(v_sorted_refs) AS refs(ref)
             ) AS configured_versions;
 
-            IF v_allowed_versions IS NULL OR pg_catalog.cardinality(v_allowed_versions) = 0 THEN
+            IF v_allowed_versions IS NULL
+               OR pg_catalog.cardinality(v_allowed_versions) = 0 THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'subject-erasure capability has no configured key versions';
             END IF;
 
             IF EXISTS (
-                SELECT 1 FROM pg_catalog.unnest(p_memory_ids) AS ids(memory_id)
-                WHERE memory_id IS NULL OR memory_id !~ '^[A-Za-z0-9._:-]{{1,128}}$'
+                SELECT 1
+                FROM pg_catalog.unnest(p_memory_ids) AS ids(memory_id)
+                WHERE memory_id IS NULL
+                   OR memory_id !~ '^[A-Za-z0-9._:-]{1,128}$'
             ) THEN
                 RAISE EXCEPTION USING ERRCODE = '22023',
                     MESSAGE = 'trace evidence scrub memory inventory is invalid';
             END IF;
+
             SELECT COALESCE(
                 pg_catalog.array_agg(memory_id ORDER BY memory_id COLLATE "C"),
                 ARRAY[]::text[]
@@ -200,8 +232,9 @@ def m23_trace_evidence_scrub_postgres(
                 SELECT DISTINCT memory_id
                 FROM pg_catalog.unnest(p_memory_ids) AS ids(memory_id)
             ) AS canonical_ids;
-            IF pg_catalog.cardinality(v_sorted_memory_ids) IS DISTINCT FROM
-               pg_catalog.cardinality(p_memory_ids)
+
+            IF pg_catalog.cardinality(v_sorted_memory_ids)
+                    IS DISTINCT FROM pg_catalog.cardinality(p_memory_ids)
                OR p_memory_ids IS DISTINCT FROM v_sorted_memory_ids THEN
                 RAISE EXCEPTION USING ERRCODE = '22023',
                     MESSAGE = 'trace evidence scrub memory inventory is not canonical';
@@ -222,48 +255,72 @@ def m23_trace_evidence_scrub_postgres(
                 ))::text || ':' || pg_catalog.pg_backend_pid()::text
                 || pg_catalog.octet_length(pg_catalog.convert_to(v_xid, 'UTF8'))::text
                 || ':' || v_xid
-                || pg_catalog.octet_length(pg_catalog.convert_to(v_context_tenant, 'UTF8'))::text
-                || ':' || v_context_tenant
-                || pg_catalog.octet_length(pg_catalog.convert_to(v_refs_text, 'UTF8'))::text
-                || ':' || v_refs_text;
+                || pg_catalog.octet_length(pg_catalog.convert_to(
+                    v_context_tenant, 'UTF8'
+                ))::text || ':' || v_context_tenant
+                || pg_catalog.octet_length(pg_catalog.convert_to(
+                    v_refs_text, 'UTF8'
+                ))::text || ':' || v_refs_text;
 
-            SELECT hmac_key INTO v_key
+            SELECT hmac_key
+            INTO v_key
             FROM synapse_private.tenant_context_keys
             WHERE singleton = TRUE;
+
             IF v_key IS NULL OR pg_catalog.octet_length(v_key) <> 32 THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'subject-erasure authorization is unavailable';
             END IF;
-            EXECUTE 'SELECT {crypto_schema}.hmac(pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
-                INTO v_expected USING v_message, v_key;
+
+            EXECUTE
+                'SELECT @CRYPTO_SCHEMA@.hmac('
+                'pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
+            INTO v_expected
+            USING v_message, v_key;
+
             v_signature_bytes := pg_catalog.decode(v_signature, 'hex');
             IF pg_catalog.octet_length(v_expected) <> 32
                OR pg_catalog.octet_length(v_signature_bytes) <> 32 THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'subject-erasure capability is invalid';
             END IF;
+
             FOR v_index IN 0..31 LOOP
                 v_mismatch := v_mismatch | (
                     pg_catalog.get_byte(v_signature_bytes, v_index)
                     # pg_catalog.get_byte(v_expected, v_index)
                 );
             END LOOP;
+
             IF v_mismatch <> 0 THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'subject-erasure capability is invalid';
             END IF;
 
-            -- Serialize even direct function calls with subject-attributed
-            -- ingestion before checking the live inventory. Normal erasure
-            -- already holds this lock; transaction advisory locks are reentrant.
+            -- Match the exclusive lock taken by the service and the shared lock
+            -- used by the memory INSERT guard. This blocks new subject writes.
             PERFORM pg_catalog.pg_advisory_xact_lock(
                 pg_catalog.hashtextextended(
                     'synapse-memory:subject-inventory:' || p_tenant_id, 0
                 )
             );
 
-            -- Bind the caller's candidate inventory to the actual live memory
-            -- rows. No caller-supplied ID can authorize an unrelated evidence edit.
+            -- Trace writers use the same tenant lock. Lock ordering matches the
+            -- service: subject inventory first, trace events second.
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(
+                    'synapse-memory:trace-tenant:' || p_tenant_id, 0
+                )
+            );
+
+            -- Lock target memories even for direct function callers, then derive
+            -- the authoritative candidate IDs inside the database.
+            PERFORM 1
+            FROM public.memories AS m
+            WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
+              AND m.subject_ref::text COLLATE "C" = ANY(v_sorted_refs)
+            FOR UPDATE;
+
             SELECT COALESCE(
                 pg_catalog.array_agg(m.id::text ORDER BY m.id::text COLLATE "C"),
                 ARRAY[]::text[]
@@ -272,17 +329,11 @@ def m23_trace_evidence_scrub_postgres(
             FROM public.memories AS m
             WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
               AND m.subject_ref::text COLLATE "C" = ANY(v_sorted_refs);
+
             IF v_db_memory_ids IS DISTINCT FROM p_memory_ids THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'memory inventory does not match the signed subject scope';
             END IF;
-
-            -- Serialize direct calls with the normal trace writers as well.
-            PERFORM pg_catalog.pg_advisory_xact_lock(
-                pg_catalog.hashtextextended(
-                    'synapse-memory:trace-tenant:' || p_tenant_id, 0
-                )
-            );
 
             FOR v_event IN
                 SELECT e.run_id, e.sequence_number, e.metadata_json
@@ -292,16 +343,19 @@ def m23_trace_evidence_scrub_postgres(
                 FOR UPDATE
             LOOP
                 v_attempted := v_attempted + 1;
+
                 BEGIN
                     v_metadata := v_event.metadata_json::jsonb;
                 EXCEPTION WHEN invalid_text_representation THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'stored trace metadata is invalid; erasure aborted';
                 END;
+
                 IF pg_catalog.jsonb_typeof(v_metadata) IS DISTINCT FROM 'object' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'stored trace metadata is invalid; erasure aborted';
                 END IF;
+
                 IF v_metadata ? 'memory_evidence' THEN
                     v_evidence := v_metadata -> 'memory_evidence';
                     IF pg_catalog.jsonb_typeof(v_evidence) IS DISTINCT FROM 'array' THEN
@@ -313,19 +367,24 @@ def m23_trace_evidence_scrub_postgres(
                 END IF;
 
                 v_clean_evidence := '[]'::jsonb;
+
                 FOR v_item IN
-                    SELECT element FROM pg_catalog.jsonb_array_elements(v_evidence) AS items(element)
+                    SELECT element
+                    FROM pg_catalog.jsonb_array_elements(v_evidence) AS items(element)
                 LOOP
                     IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'stored trace evidence item is invalid; erasure aborted';
                     END IF;
-                    IF pg_catalog.jsonb_typeof(v_item -> 'memory_id') IS DISTINCT FROM 'string' THEN
+
+                    IF pg_catalog.jsonb_typeof(v_item -> 'memory_id')
+                            IS DISTINCT FROM 'string' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'stored trace memory reference is invalid; erasure aborted';
                     END IF;
+
                     v_memory_id := v_item ->> 'memory_id';
-                    IF v_memory_id !~ '^[A-Za-z0-9._:-]{{1,128}}$' THEN
+                    IF v_memory_id !~ '^[A-Za-z0-9._:-]{1,128}$' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'stored trace memory reference is invalid; erasure aborted';
                     END IF;
@@ -333,12 +392,83 @@ def m23_trace_evidence_scrub_postgres(
                     v_subject_ref := NULL;
                     v_stored_subject_ref := NULL;
                     v_memory_found := false;
-                    IF v_item ? 'subject_ref' AND pg_catalog.jsonb_typeof(v_item -> 'subject_ref') <> 'null' THEN
-                        IF pg_catalog.jsonb_typeof(v_item -> 'subject_ref') IS DISTINCT FROM 'string'
-                           OR (v_item ->> 'subject_ref') !~ '^[A-Za-z0-9_-]{{1,32}}:[a-f0-9]{{64}}
-                    IF v_item ? 'supersedes' AND pg_catalog.jsonb_typeof(v_item -> 'supersedes') <> 'null' THEN
-                        IF pg_catalog.jsonb_typeof(v_item -> 'supersedes') IS DISTINCT FROM 'string'
-                           OR (v_item ->> 'supersedes') !~ '^[A-Za-z0-9._:-]{{1,128}}
+
+                    IF v_item ? 'subject_ref'
+                       AND pg_catalog.jsonb_typeof(v_item -> 'subject_ref') <> 'null' THEN
+                        IF pg_catalog.jsonb_typeof(v_item -> 'subject_ref')
+                                IS DISTINCT FROM 'string'
+                           OR (v_item ->> 'subject_ref')
+                                !~ '^[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}$' THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'stored trace subject reference is invalid; erasure aborted';
+                        END IF;
+
+                        v_subject_ref := v_item ->> 'subject_ref';
+                        IF pg_catalog.split_part(v_subject_ref, ':', 1)
+                                <> ALL(v_allowed_versions) THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'stored trace subject key version is unavailable';
+                        END IF;
+
+                        -- New evidence is self-attributed. Keep support for
+                        -- evidence whose memory row was independently deleted.
+                        SELECT m.subject_ref::text
+                        INTO v_stored_subject_ref
+                        FROM public.memories AS m
+                        WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
+                          AND m.id::text COLLATE "C" = v_memory_id COLLATE "C"
+                        FOR KEY SHARE;
+                        v_memory_found := FOUND;
+
+                        IF v_memory_found
+                           AND v_subject_ref IS DISTINCT FROM v_stored_subject_ref THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace memory attribution mismatch; erasure aborted';
+                        END IF;
+                    ELSE
+                        -- Legacy evidence has no subject_ref; require a live row
+                        -- before attributing it. A missing row must fail closed.
+                        SELECT m.subject_ref::text
+                        INTO v_stored_subject_ref
+                        FROM public.memories AS m
+                        WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
+                          AND m.id::text COLLATE "C" = v_memory_id COLLATE "C"
+                        FOR KEY SHARE;
+
+                        IF NOT FOUND THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace memory attribution cannot be verified; erasure aborted';
+                        END IF;
+                        v_subject_ref := v_stored_subject_ref;
+                    END IF;
+
+                    FOREACH v_lineage_key IN ARRAY ARRAY['supersedes', 'superseded_by'] LOOP
+                        IF v_item ? v_lineage_key
+                           AND pg_catalog.jsonb_typeof(v_item -> v_lineage_key) <> 'null' THEN
+                            IF pg_catalog.jsonb_typeof(v_item -> v_lineage_key)
+                                    IS DISTINCT FROM 'string'
+                               OR (v_item ->> v_lineage_key)
+                                    !~ '^[A-Za-z0-9._:-]{1,128}$' THEN
+                                RAISE EXCEPTION USING ERRCODE = '22023',
+                                    MESSAGE = 'stored trace lineage reference is invalid; erasure aborted';
+                            END IF;
+
+                            v_lineage_id := v_item ->> v_lineage_key;
+                            SELECT m.subject_ref::text
+                            INTO v_lineage_subject_ref
+                            FROM public.memories AS m
+                            WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
+                              AND m.id::text COLLATE "C" = v_lineage_id COLLATE "C"
+                            FOR KEY SHARE;
+
+                            IF NOT FOUND
+                               OR v_lineage_subject_ref IS DISTINCT FROM v_subject_ref THEN
+                                RAISE EXCEPTION USING ERRCODE = '22023',
+                                    MESSAGE = 'trace lineage attribution cannot be verified; erasure aborted';
+                            END IF;
+                        END IF;
+                    END LOOP;
+
                     IF v_memory_id = ANY(v_db_memory_ids)
                        OR v_subject_ref = ANY(v_sorted_refs) THEN
                         v_evidence_removed := v_evidence_removed + 1;
@@ -354,18 +484,21 @@ def m23_trace_evidence_scrub_postgres(
                             v_lineage_removed := v_lineage_removed + 1;
                         END IF;
                     END LOOP;
-                    v_clean_evidence := v_clean_evidence || pg_catalog.jsonb_build_array(v_clean_item);
+
+                    v_clean_evidence := v_clean_evidence
+                        || pg_catalog.jsonb_build_array(v_clean_item);
                 END LOOP;
 
                 IF v_clean_evidence IS DISTINCT FROM v_evidence THEN
                     v_metadata := pg_catalog.jsonb_set(
-                        v_metadata, '{{memory_evidence}}', v_clean_evidence, true
+                        v_metadata, '{memory_evidence}', v_clean_evidence, true
                     );
                     UPDATE public.agent_run_events
                     SET metadata_json = v_metadata::text
                     WHERE tenant_id = p_tenant_id
                       AND run_id = v_event.run_id
                       AND sequence_number = v_event.sequence_number;
+
                     GET DIAGNOSTICS v_updated = ROW_COUNT;
                     IF v_updated <> 1 THEN
                         RAISE EXCEPTION USING ERRCODE = '40001',
@@ -375,8 +508,7 @@ def m23_trace_evidence_scrub_postgres(
                 END IF;
             END LOOP;
 
-            -- Re-read persisted rows inside this transaction. Malformed JSON or
-            -- any surviving target reference aborts the entire erasure transaction.
+            -- Verify persisted evidence again inside the same transaction.
             FOR v_event IN
                 SELECT e.run_id, e.sequence_number, e.metadata_json
                 FROM public.agent_run_events AS e
@@ -389,22 +521,27 @@ def m23_trace_evidence_scrub_postgres(
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'trace post-check metadata is invalid';
                 END;
+
                 IF pg_catalog.jsonb_typeof(v_metadata) IS DISTINCT FROM 'object' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'trace post-check metadata is invalid';
                 END IF;
+
                 v_evidence := COALESCE(v_metadata -> 'memory_evidence', '[]'::jsonb);
                 IF pg_catalog.jsonb_typeof(v_evidence) IS DISTINCT FROM 'array' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'trace post-check evidence is invalid';
                 END IF;
+
                 FOR v_item IN
-                    SELECT element FROM pg_catalog.jsonb_array_elements(v_evidence) AS items(element)
+                    SELECT element
+                    FROM pg_catalog.jsonb_array_elements(v_evidence) AS items(element)
                 LOOP
                     IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'trace post-check evidence item is invalid';
                     END IF;
+
                     IF (
                         pg_catalog.jsonb_typeof(v_item -> 'memory_id') = 'string'
                         AND (v_item ->> 'memory_id') = ANY(v_db_memory_ids)
@@ -434,7 +571,13 @@ def m23_trace_evidence_scrub_postgres(
         END;
         $synapse_scrub_agent_run_evidence$;
     """
+    function_sql = (
+        function_sql
+        .replace("@RUNTIME_LITERAL@", runtime_literal)
+        .replace("@CRYPTO_SCHEMA@", crypto_ident)
+    )
     cur.execute(function_sql)
+
     cur.execute(
         "ALTER FUNCTION public.synapse_scrub_agent_run_evidence(text,text[],text[]) OWNER TO "
         + role_ident
