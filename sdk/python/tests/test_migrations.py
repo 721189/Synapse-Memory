@@ -551,6 +551,58 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(second, 0, "re-running migrations must apply nothing new")
         self.assertGreaterEqual(first, 2)
 
+    def test_v20_migration_rolls_back_and_recovers_after_interruption(self):
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        prior_registry = tuple(
+            migration for migration in original_registry if migration.version < 20
+        )
+        with patch.object(migration_module, "MIGRATIONS", prior_registry):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+        v20 = next(m for m in original_registry if m.version == 20)
+
+        def interrupted_after_schema_changes(cur):
+            v20.sqlite(cur)
+            raise RuntimeError("simulated process interruption before ledger commit")
+
+        interrupted_v20 = migration_module.Migration(
+            version=v20.version,
+            name=v20.name,
+            sqlite=interrupted_after_schema_changes,
+            postgres=v20.postgres,
+        )
+        interrupted_registry = tuple(
+            interrupted_v20 if migration.version == 20 else migration
+            for migration in original_registry
+        )
+        with patch.object(migration_module, "MIGRATIONS", interrupted_registry):
+            with self.assertRaisesRegex(RuntimeError, "Migration v20 failed"):
+                run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+        conn = self._get_conn()
+        try:
+            version_20 = conn.execute(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 20"
+            ).fetchone()[0]
+            operations_table = conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'auth_key_operations'"
+            ).fetchone()[0]
+            self.assertEqual(version_20, 0)
+            self.assertEqual(operations_table, 0)
+        finally:
+            conn.close()
+
+        with patch.object(migration_module, "MIGRATIONS", original_registry):
+            applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+            self.assertEqual(applied, 1)
+            self.assertEqual(
+                run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
+                0,
+            )
+
     def test_v16_subject_reference_key_bindings_are_immutable(self):
         run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
         conn = self._get_conn()
