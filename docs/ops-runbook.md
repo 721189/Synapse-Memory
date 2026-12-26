@@ -159,11 +159,23 @@ Back up the Postgres data, the schema ledger (inside the dump), and every
 required encryption, tenant-context HMAC, subject-reference, tombstone, and
 receipt-signing key described in `docs/backup-recovery.md`. Keep key material
 in a separate secret-management system, never alongside the database dump.
-After restore, verify `SELECT version FROM schema_migrations;` reports v22
-and complete the clean-environment restore drill before resuming traffic.
+After restore, verify `SELECT version FROM schema_migrations;` reports the
+schema version required by the deployed build (v23 for this candidate) and
+complete the clean-environment restore drill before resuming traffic.
+
 Drill before every release:
-`python scripts/backup_restore_drill.py` (SQLite, anywhere) and
-`python scripts/backup_restore_drill.py --postgres` (+ client tools).
+`python scripts/backup_restore_drill.py` (SQLite, anywhere).
+
+For PostgreSQL, use a sanitized disposable source database only. Configure
+`DATABASE_URL` for the privileged backup/restore role and
+`SYNAPSE_APP_DATABASE_URL` for the least-privilege runtime role; both must
+address the same source server/database. Then run
+`python scripts/backup_restore_drill.py --postgres --allow-source-clone`
+with PostgreSQL client tools installed. The explicit flag acknowledges that
+the drill copies the full source database into a disposable clone; never use a
+production or irreplaceable database. The runtime DSN is used for synthetic
+erasure and restored-state verification. See `docs/backup-recovery.md` for
+the complete safety contract and credential handling.
 Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
 pass). Retention: `clear_memories(tenant_id)` / legacy GDPR delete
 (`POST /api/security/gdpr-delete`) operate only on ordinary, unattributed

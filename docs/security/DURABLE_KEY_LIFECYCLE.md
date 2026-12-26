@@ -1,8 +1,8 @@
 # Durable API-Key Lifecycle Audit Protocol
 
-Status: design baseline for security implementation work  
+Status: implemented design contract for schema v20 in the unmerged v1.5.3 / schema-v23 candidate  
 Scope: API-key create, revoke, and rotate operations on SQLite and PostgreSQL  
-Schema target: v20 (v19 is the current registered migration on the implementation branch)
+Schema target: migration v20 implements the lifecycle ledger; the current integration candidate is schema v23.
 
 ## 1. Security objective
 
@@ -10,11 +10,13 @@ A successful API-key mutation must have one durable, tenant-attributed operation
 
 The protocol must not persist plaintext API tokens, include credential material in audit metadata, or expose encrypted recovery material through operation-status APIs.
 
-## 2. Why the existing approach is insufficient
+## 2. Historical failure mode and implemented correction
 
-The current route performs a key mutation and then queues its lifecycle audit event in a separate in-memory buffer. The lifecycle helper's boolean result is not enforced by create/revoke/rotate routes. Consequently, a process crash can leave a key mutation without durable audit evidence. For create and rotate, a crash after commit but before response delivery can also strand a one-time secret that cannot be retrieved.
+Before schema v20, the route could mutate a key and then queue its lifecycle audit event in a separate in-memory buffer. A process crash could leave a key mutation without durable audit evidence. For create and rotate, a crash after commit but before response delivery could also strand a one-time secret that could not be retrieved.
 
-A simple synchronous flush after mutation is not an adequate fix: it still creates two transactions and can make the client observe an error after the credential mutation already committed.
+Schema v20 replaces that path in fail-closed mode. The create, revoke, and rotation lifecycle functions commit the key-state mutation, operation record, and linked audit evidence in the same transaction. They use actor-scoped idempotency and request fingerprints; create/rotate credentials are recoverable only through a bounded AES-256-GCM envelope. The legacy non-idempotent `generate_api_key()` and `revoke_api_key()` helpers are disabled when `fail_closed=True`. Exact retries resolve the committed operation instead of generating another credential or repeating the mutation.
+
+This document remains the protocol/design contract. It does not claim independent security approval; the current implementation and regression evidence are tracked in `docs/security-review.md` and the integration PR.
 
 ## 3. Operation identity and idempotency
 
@@ -140,7 +142,13 @@ PostgreSQL tests must additionally exercise RLS under forged GUC, wrong tenant/o
 
 ## 9. Administrative and maintenance-path audit
 
-Before release, inspect and test:
+The implementation author has completed a source-level review of the current bootstrap,
+key lifecycle, audit read/export/prune, role-provisioning, expiry, and cleanup paths.
+Regression tests cover system-principal separation, idempotent mutation, cross-tenant
+access, expiry/confirmation races, and forced-RLS ownership. This is not independent
+assurance; the reviewer who did not author the implementation must repeat and challenge
+this analysis before release.
+
 - root/bootstrap key creation and environment master-key validation/revocation;
 - direct `SecurityManager.generate_api_key`, `revoke_api_key`, and `list_api_keys` call sites;
 - audit read/export/prune authorization and actor/tenant attribution;

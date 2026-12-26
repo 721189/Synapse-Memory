@@ -101,6 +101,8 @@ The current integration candidate's CI run also exercises the Python 3.10/3.11/3
 ## Remaining release gates
 
 - Complete any remaining CI jobs on the exact release-candidate head and fix all failures.
-- Complete the broader maintenance/admin authorization audit and review its residual risks.
+- The author-maintained admin/maintenance source review is recorded in
+  `docs/security-review.md`; the independent reviewer must challenge the
+  bootstrap, emergency-key, lifecycle, retention, cleanup and provisioning paths.
 - Obtain an independent security review from a reviewer who did not author these controls, including database migration rollout/recovery, trigger/function bodies, runtime roles, tenant RLS, lifecycle operations and DPDP erasure.
 - Keep PR #153 draft and unmerged until the independent review findings are resolved and explicit maintainer approval is given.
