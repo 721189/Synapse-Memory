@@ -880,6 +880,8 @@ class SubjectErasureService:
                     pass
             if isinstance(exc, ErasureOperationError):
                 raise
+            if isinstance(exc, ReceiptVerificationError):
+                raise ErasureOperationError("verification_failed") from None
             raise ErasureOperationError("operation_failed") from None
         finally:
             if conn is not None:
