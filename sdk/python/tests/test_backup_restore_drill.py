@@ -42,13 +42,13 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
     def test_target_database_dsn_preserves_tls_query_parameters(self):
         source = (
-            "postgresql://app:secret@db.example.invalid:5432/source"
+            "postgresql://db.example.invalid:5432/source"
             "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem"
         )
         target = drill._target_database_dsn(source, "synapse_drill_restore")
         self.assertEqual(
             target,
-            "postgresql://app:secret@db.example.invalid:5432/synapse_drill_restore"
+            "postgresql://db.example.invalid:5432/synapse_drill_restore"
             "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem",
         )
 
