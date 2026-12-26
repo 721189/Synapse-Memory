@@ -1147,13 +1147,21 @@ def _m22_tenant_bound_agent_run_deletion_sqlite(cur: Any) -> None:
     return
 
 
-def _m22_tenant_bound_agent_run_deletion_postgres(cur: Any) -> None:
+def _m22_tenant_bound_agent_run_deletion_postgres(
+    cur: Any, expected_admin_role: str | None = None
+) -> None:
     """v22: move PostgreSQL run deletion behind a signed-tenant SECURITY DEFINER API."""
-    cur.execute("SELECT current_user")
+    expected_admin = expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    cur.execute("SELECT session_user, current_user")
     row = cur.fetchone()
-    migration_role = row[0] if row else None
-    if not isinstance(migration_role, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role):
-        raise RuntimeError("v22 cannot resolve a safe migration role")
+    session_role, migration_role = row if row else (None, None)
+    if (
+        not isinstance(expected_admin, str)
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", expected_admin)
+        or session_role != expected_admin
+        or migration_role != expected_admin
+    ):
+        raise RuntimeError("v22 requires the direct configured migration role")
     runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
         raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe role identifier")
