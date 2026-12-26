@@ -285,6 +285,7 @@ def build_receipt_payload(
     previous_receipt_hash: Optional[str],
     requested_at: Optional[datetime] = None,
     completed_at: Optional[datetime] = None,
+    receipt_id: Optional[str] = None,
     exclusions: Tuple[str, ...] = (
         "backups", "external_processors", "replicas", "model_weights",
         "application_logs", "infrastructure_snapshots", "unclassified_legacy_records",
@@ -303,7 +304,7 @@ def build_receipt_payload(
 
     payload = {
         "schema_version": 3,
-        "receipt_id": "ers_" + uuid.uuid4().hex,
+        "receipt_id": receipt_id or ("ers_" + uuid.uuid4().hex),
         "tenant_ref": tenant_ref,
         "subject_ref": subject_ref,
         "requested_at": timestamp(requested),
