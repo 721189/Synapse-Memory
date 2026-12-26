@@ -83,7 +83,7 @@ def m24_trace_metadata_guard_postgres(
                OR NEW.tenant_id !~ '^[A-Za-z0-9_.-]{1,128}$'
                OR pg_catalog.current_setting('app.current_tenant', true)
                     IS DISTINCT FROM NEW.tenant_id::text
-               OR session_user::text <> current_setting('synapse.v24_runtime_role', true)
+               OR session_user::text <> @RUNTIME_LITERAL@
                OR NOT public.synapse_tenant_context_valid(NEW.tenant_id::text) THEN
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'trace metadata requires a valid signed tenant context';
@@ -311,7 +311,8 @@ def m24_trace_metadata_guard_postgres(
         END;
         $synapse_trace_metadata_guard$;
     """
-    cur.execute(function_sql)
+    runtime_literal = "'" + runtime.replace("'", "''") + "'"
+    cur.execute(function_sql.replace("@RUNTIME_LITERAL@", runtime_literal))
     cur.execute(
         "ALTER FUNCTION public.synapse_validate_agent_run_event_metadata() OWNER TO " + admin_ident
     )
@@ -330,13 +331,6 @@ def m24_trace_metadata_guard_postgres(
         "FOR EACH ROW EXECUTE FUNCTION public.synapse_validate_agent_run_event_metadata()"
     )
 
-    # Store the configured runtime role as a transaction-independent function
-    # constant via a function-local setting set by migration. It is read-only to
-    # the runtime role and never contains tenant data.
-    cur.execute(
-        "ALTER FUNCTION public.synapse_validate_agent_run_event_metadata() "
-        "RESET ALL"
-    )
     cur.execute(
         "COMMENT ON FUNCTION public.synapse_validate_agent_run_event_metadata() IS "
         + "'" + ("v24 runtime role: " + runtime).replace("'", "''") + "'"
