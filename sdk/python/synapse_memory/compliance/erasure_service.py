@@ -681,9 +681,10 @@ class SubjectErasureService:
                 )
             memory_ids = [str(self._row_value(row, 0, "id")) for row in cur.fetchall()]
 
-            # Clear links to the deletion set before DELETE. Migration v21
-            # rejects raw deletes that would orphan lineage; the tenant inventory
-            # lock above prevents a concurrent writer from recreating a link.
+            # Clear pre-existing dangling/cross-subject pointers first, then
+            # references to the deletion set. Both must happen before DELETE:
+            # migration v21 rejects any delete that would orphan lineage.
+            pre_lineage = self._scrub_memory_lineage(cur, tenant_id)
             deleted_lineage_references = self._scrub_lineage_references_to_ids(
                 cur, tenant_id, memory_ids
             )
@@ -721,7 +722,9 @@ class SubjectErasureService:
                 raise ErasureOperationError("verification_failed")
 
             memory_lineage = self._scrub_memory_lineage(cur, tenant_id)
-            memory_lineage["lineage_references_removed"] += deleted_lineage_references
+            memory_lineage["lineage_references_removed"] += (
+                pre_lineage["lineage_references_removed"] + deleted_lineage_references
+            )
             trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
