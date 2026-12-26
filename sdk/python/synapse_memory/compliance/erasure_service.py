@@ -398,6 +398,43 @@ class SubjectErasureService:
         self, cur: Any, tenant_id: str, memory_ids: List[str],
         subject_refs: Tuple[str, ...],
     ) -> Dict[str, int]:
+        if self.is_postgres:
+            # PostgreSQL v23 deliberately denies runtime UPDATE on trace events.
+            # The migration-owned SECURITY DEFINER function verifies the same
+            # transaction-bound HMAC capability used by the memory DELETE trigger,
+            # derives the live target inventory itself, and commits its scrub in
+            # this caller-owned transaction.
+            cur.execute(
+                "SELECT attempted_events, updated_events, evidence_removed, "
+                "lineage_references_removed, remaining_hits "
+                "FROM public.synapse_scrub_agent_run_evidence(%s, %s, %s)",
+                (
+                    tenant_id,
+                    list(sorted(set(subject_refs))),
+                    memory_ids,
+                ),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise ErasureOperationError("verification_failed")
+            values = (
+                {key: row[key] for key in row.keys()}
+                if hasattr(row, "keys")
+                else dict(zip(
+                    (
+                        "attempted_events", "updated_events", "evidence_removed",
+                        "lineage_references_removed", "remaining_hits",
+                    ),
+                    row,
+                ))
+            )
+            result = {key: int(value) for key, value in values.items()}
+            if result["remaining_hits"] != 0:
+                raise ErasureOperationError("verification_failed")
+            return result
+
+        # SQLite performs the same strict parsing, scrubbing, and post-check
+        # within BEGIN IMMEDIATE; it does not use PostgreSQL privilege functions.
         # Subject references are persisted in new trace evidence so cleanup still
         # works after the corresponding memory row has already been hard-deleted.
         p = self._placeholder()
@@ -667,7 +704,7 @@ class SubjectErasureService:
                     (f"synapse-memory:trace-tenant:{tenant_id}",),
                 )
                 cur.execute(
-                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id FOR UPDATE",
+                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) ORDER BY id COLLATE "C" FOR UPDATE",
                     (tenant_id, list(subject_refs)),
                 )
             else:
