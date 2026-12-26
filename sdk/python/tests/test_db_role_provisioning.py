@@ -211,7 +211,7 @@ class TestProvisioningContract(unittest.TestCase):
             "must NOT hold SELECT on public.api_keys", " | ".join(failures)
         )
 
-    def test_trace_tables_get_explicit_dml_grants_when_present(self):
+    def test_trace_tables_get_explicit_privileges_when_present(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
@@ -221,20 +221,25 @@ class TestProvisioningContract(unittest.TestCase):
         )
         statements = [sql for _label, sql, _params in plan]
         for table in self.mod.TRACE_TABLES:
+            policy = self.mod.TRACE_TABLE_PRIVILEGES[table]
             self.assertIn(
                 f'REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM "{RUNTIME}"',
                 statements,
             )
-            self.assertIn(
-                f'GRANT SELECT, INSERT, UPDATE ON TABLE public.{table} TO "{RUNTIME}"',
-                statements,
-            )
-            self.assertIn(
-                f'REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.{table} FROM "{RUNTIME}"',
-                statements,
-            )
+            if policy["required"]:
+                self.assertIn(
+                    "GRANT " + ", ".join(policy["required"])
+                    + f' ON TABLE public.{table} TO "{RUNTIME}"',
+                    statements,
+                )
+            if policy["forbidden"]:
+                self.assertIn(
+                    "REVOKE " + ", ".join(policy["forbidden"])
+                    + f' ON TABLE public.{table} FROM "{RUNTIME}"',
+                    statements,
+                )
 
-    def test_trace_tables_are_not_directly_deletable_by_runtime(self):
+    def test_trace_events_are_append_only_for_runtime(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
@@ -242,19 +247,23 @@ class TestProvisioningContract(unittest.TestCase):
             trace_tables=self.mod.TRACE_TABLES,
         )
         statements = [sql for _label, sql, _params in plan]
-        for table in self.mod.TRACE_TABLES:
-            self.assertIn(
-                f'GRANT SELECT, INSERT, UPDATE ON TABLE public.{table} TO "{RUNTIME}"',
-                statements,
-            )
-            self.assertIn(
-                f'REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.{table} FROM "{RUNTIME}"',
-                statements,
-            )
-            self.assertNotIn(
-                f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.{table} TO "{RUNTIME}"',
-                statements,
-            )
+        self.assertIn(
+            f'GRANT SELECT, INSERT ON TABLE public.agent_run_events TO "{RUNTIME}"',
+            statements,
+        )
+        self.assertIn(
+            f'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER '
+            f'ON TABLE public.agent_run_events FROM "{RUNTIME}"',
+            statements,
+        )
+        self.assertIn(
+            f'GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_runs TO "{RUNTIME}"',
+            statements,
+        )
+        self.assertNotIn(
+            f'GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_run_events TO "{RUNTIME}"',
+            statements,
+        )
 
     def test_future_tables_default_to_no_runtime_privileges(self):
         plan = self.mod.build_plan(
