@@ -21,7 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
-from synapse_memory.core.runtime_config import resolve_apply_db_schema
+from synapse_memory.core.runtime_config import parse_bool_env, resolve_apply_db_schema
 from synapse_memory.core.embedder import SynapseEmbedder
 from synapse_memory.core.memory_manager import (
     DEFAULT_MAX_RECORD_LIMIT, MemoryManager, estimate_token_cost_upper_bound,
@@ -84,9 +84,8 @@ if _subject_ref_configured:
 # Strict attribution is an explicit deployment boundary. Generic Synapse
 # deployments remain backward-compatible; DPDP-covered deployments reject
 # unclassified API ingestion and must have durable subject/tombstone keys.
-REQUIRE_SUBJECT_ATTRIBUTION = (
-    os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
-    in {"1", "true", "yes", "on"}
+REQUIRE_SUBJECT_ATTRIBUTION = parse_bool_env(
+    "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False
 )
 # Receipt signing is separately configured and uses a distinct Ed25519 key.
 _signing_configured = bool(
