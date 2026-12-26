@@ -323,16 +323,27 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
     # Grant existing tables explicitly when this script is re-run post-migration;
     # default privileges alone do not change permissions on tables already created.
     for table in trace_tables:
-        stmts += [
-            (f"runtime: strip every existing privilege on {table}",
-             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant tenant-scoped trace access on {table}",
-             "GRANT " + ", ".join(TRACE_REQUIRED_PRIVILEGES)
-             + f" ON TABLE public.{table} TO " + rt, ()),
-            (f"runtime: revoke destructive trace privileges on {table}",
-             "REVOKE " + ", ".join(TRACE_FORBIDDEN_PRIVILEGES)
-             + f" ON TABLE public.{table} FROM " + rt, ()),
-        ]
+        table_policy = TRACE_TABLE_PRIVILEGES.get(table)
+        if table_policy is None:
+            raise ValueError("no explicit runtime privilege policy for trace table " + table)
+        required = table_policy["required"]
+        forbidden = table_policy["forbidden"]
+        stmts.append((
+            f"runtime: strip every existing privilege on {table}",
+            f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, (),
+        ))
+        if required:
+            stmts.append((
+                f"runtime: grant tenant-scoped trace access on {table}",
+                "GRANT " + ", ".join(required)
+                + f" ON TABLE public.{table} TO " + rt, (),
+            ))
+        if forbidden:
+            stmts.append((
+                f"runtime: revoke forbidden trace privileges on {table}",
+                "REVOKE " + ", ".join(forbidden)
+                + f" ON TABLE public.{table} FROM " + rt, (),
+            ))
     for table in append_only_tables:
         stmts += [
             (f"runtime: strip every existing privilege on append-only {table}",
@@ -495,11 +506,15 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                                     + " on public." + table)
     if trace_table_privs is not None:
         for table, perms in trace_table_privs.items():
-            for priv in TRACE_REQUIRED_PRIVILEGES:
+            policy = TRACE_TABLE_PRIVILEGES.get(table)
+            if policy is None:
+                failures.append(runtime_role + ": no explicit privilege policy for public." + table)
+                continue
+            for priv in policy["required"]:
                 if not perms.get(priv):
                     failures.append(runtime_role + ": missing required " + priv
                                     + " on public." + table)
-            for priv in TRACE_FORBIDDEN_PRIVILEGES:
+            for priv in policy["forbidden"]:
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
@@ -1285,7 +1300,13 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
-                for priv in TRACE_REQUIRED_PRIVILEGES + TRACE_FORBIDDEN_PRIVILEGES:
+                table_policy = TRACE_TABLE_PRIVILEGES.get(table)
+                if table_policy is None:
+                    failures.append(
+                        "no explicit runtime privilege policy for public." + table
+                    )
+                    continue
+                for priv in table_policy["required"] + table_policy["forbidden"]:
                     row = _fetchone(
                         cur,
                         "SELECT has_table_privilege(%s, %s, %s)",
