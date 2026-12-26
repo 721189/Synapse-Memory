@@ -263,8 +263,7 @@ def m24_trace_metadata_guard_postgres(
                 FOREACH v_key IN ARRAY ARRAY['created_at', 'observed_at', 'valid_from', 'valid_until', 'retracted_at'] LOOP
                     IF v_item ? v_key AND v_item -> v_key <> 'null'::jsonb AND (
                         pg_catalog.jsonb_typeof(v_item -> v_key) IS DISTINCT FROM 'number'
-                        OR (v_item ->> v_key)::numeric < 0
-                        OR (v_key = 'created_at' AND (v_item ->> v_key)::numeric < '-Infinity'::numeric)
+                        OR (v_key <> 'created_at' AND (v_item ->> v_key)::numeric < 0)
                     ) THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory evidence timestamp is invalid';
