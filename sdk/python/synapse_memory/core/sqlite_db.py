@@ -292,14 +292,14 @@ class SQLiteMemoryStore:
             # resolve inside this tenant AND to the same subject binding.
             for lineage_id in lineage_refs:
                 cursor.execute(
-                    "SELECT subject_ref, tombstone_ref FROM memories "
+                    "SELECT tombstone_ref FROM memories "
                     "WHERE id = ? AND tenant_id = ?",
                     (lineage_id, tenant_id),
                 )
                 lineage_target = cursor.fetchone()
                 if lineage_target is None:
                     raise RuntimeError("memory_lineage_tenant_violation")
-                if lineage_target[1] != tombstone_ref:
+                if lineage_target[0] != tombstone_ref:
                     raise RuntimeError("memory_lineage_subject_violation")
             if tombstone_ref is not None:
                 cursor.execute(
