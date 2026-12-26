@@ -2187,6 +2187,15 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     )
                 self.assertEqual(parent_delete.exception.pgcode, "42501")
             conn.rollback()
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, tenant)
+                with self.assertRaises(psycopg2.Error) as child_delete:
+                    cur.execute(
+                        "DELETE FROM agent_run_events WHERE tenant_id = %s AND run_id = %s",
+                        (tenant, run_id),
+                    )
+                self.assertEqual(child_delete.exception.pgcode, "42501")
+            conn.rollback()
         finally:
             conn.close()
 
