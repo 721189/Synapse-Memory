@@ -110,6 +110,11 @@ class PGVectorMemoryStore:
             "DATABASE_URL", "postgresql://synapse_admin:CHANGEME_dev_only@127.0.0.1:5432/synapse_cognitive"
         )
         if "CHANGEME" in self.connection_string:
+            if self.fail_closed:
+                raise RuntimeError(
+                    "Fail-closed PostgreSQL mode refuses the development placeholder DSN; "
+                    "configure an explicit DATABASE_URL."
+                )
             logger.warning(
                 "Using insecure dev-only Postgres credentials. Set DATABASE_URL with a strong password for any shared deployment."
             )
