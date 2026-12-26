@@ -140,7 +140,7 @@ class TestSignedTenantRLSPolicyContract(unittest.TestCase):
             ),
         )
 
-class TestSignedTenantRLSPolicyContract(unittest.TestCase):
+
     def test_tenant_table_policy_requires_signed_verifier(self) -> None:
         valid_expression = "public.synapse_tenant_context_valid((tenant_id)::text)"
         valid = (
