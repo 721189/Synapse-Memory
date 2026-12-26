@@ -706,6 +706,31 @@ class SubjectErasureService:
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                     (f"synapse-memory:tombstone:{lock_scope}",),
                 )
+                # A completed tombstone is the durable idempotency record. It
+                # is checked while holding the same locks as subject writers,
+                # so retries after a client/process restart return the original
+                # verified receipt instead of appending a second completion.
+                cur.execute(
+                    "SELECT receipt_hash FROM subject_erasure_tombstones "
+                    "WHERE tenant_id = %s AND tombstone_ref = %s",
+                    (tenant_id, tombstone_ref),
+                )
+                existing_tombstone = cur.fetchone()
+                if existing_tombstone is not None:
+                    existing_hash = self._row_value(
+                        existing_tombstone, 0, "receipt_hash"
+                    )
+                    existing_receipt = self._load_receipt_by_hash(
+                        cur, tenant_id, existing_hash
+                    )
+                    if (
+                        existing_receipt is None
+                        or existing_receipt["payload"].get("status") != "COMPLETED"
+                        or existing_receipt["payload"].get("subject_ref") not in subject_refs
+                    ):
+                        raise ErasureOperationError("receipt_persistence_failed")
+                    conn.commit()
+                    return existing_receipt
                 # Inventory validation must happen AFTER the subject lock: an
                 # older worker may still write a retained key version between
                 # an unlocked scan and the erasure lock otherwise.
@@ -721,6 +746,29 @@ class SubjectErasureService:
                     (tenant_id, list(subject_refs)),
                 )
             else:
+                # SQLite BEGIN IMMEDIATE serializes subject writers and makes
+                # the tombstone a durable idempotency marker across restarts.
+                cur.execute(
+                    "SELECT receipt_hash FROM subject_erasure_tombstones "
+                    "WHERE tenant_id = ? AND tombstone_ref = ?",
+                    (tenant_id, tombstone_ref),
+                )
+                existing_tombstone = cur.fetchone()
+                if existing_tombstone is not None:
+                    existing_hash = self._row_value(
+                        existing_tombstone, 0, "receipt_hash"
+                    )
+                    existing_receipt = self._load_receipt_by_hash(
+                        cur, tenant_id, existing_hash
+                    )
+                    if (
+                        existing_receipt is None
+                        or existing_receipt["payload"].get("status") != "COMPLETED"
+                        or existing_receipt["payload"].get("subject_ref") not in subject_refs
+                    ):
+                        raise ErasureOperationError("receipt_persistence_failed")
+                    conn.commit()
+                    return existing_receipt
                 # SQLite BEGIN IMMEDIATE was acquired in _open, so no writer can
                 # add a new key-version row during this inventory check.
                 self._validate_subject_key_inventory(cur, tenant_id)
@@ -831,6 +879,35 @@ class SubjectErasureService:
         finally:
             if conn is not None:
                 self._release(conn, cur)
+
+    def _load_receipt_by_hash(
+        self, cur: Any, tenant_id: str, receipt_hash: str
+    ) -> Optional[Dict[str, Any]]:
+        """Load and verify the receipt named by a durable erasure tombstone."""
+        p = self._placeholder()
+        cur.execute(
+            f"SELECT payload_json, payload_sha256, signing_key_id, signature "
+            f"FROM erasure_receipts WHERE tenant_id = {p} AND payload_sha256 = {p}",
+            (tenant_id, receipt_hash),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        payload_json = self._row_value(row, 0, "payload_json")
+        payload = json.loads(payload_json) if isinstance(payload_json, str) else payload_json
+        receipt = {
+            "payload": payload,
+            "payload_sha256": self._row_value(row, 1, "payload_sha256"),
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": self._row_value(row, 2, "signing_key_id"),
+            "signature": self._row_value(row, 3, "signature"),
+        }
+        verify_signed_receipt(
+            receipt,
+            Ed25519PublicKey.from_public_bytes(self.signer.public_key_bytes()),
+            expected_tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
+        )
+        return receipt
 
     def _load_receipt_by_id(
         self, cur: Any, tenant_id: str, receipt_id: str
