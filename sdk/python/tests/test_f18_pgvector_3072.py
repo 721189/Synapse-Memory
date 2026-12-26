@@ -10,7 +10,7 @@ import unittest
 
 import pytest
 
-from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore, TENANT_RLS_POLICY_CONTRACTS
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 LIVE = os.environ.get("SYNAPSE_LIVE_PGVECTOR_3072") == "1" and bool(DATABASE_URL)
@@ -124,6 +124,20 @@ class _FakePolicyCursor:
     def fetchall(self):
         return self.rows
 
+
+class TestSignedTenantRLSPolicyContract(unittest.TestCase):
+    def test_startup_contract_covers_every_tenant_scoped_table(self) -> None:
+        self.assertEqual(
+            TENANT_RLS_POLICY_CONTRACTS,
+            (
+                ("memories", "tenant_isolation_policy"),
+                ("agent_runs", "agent_runs_tenant_policy"),
+                ("agent_run_events", "agent_run_events_tenant_policy"),
+                ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+                ("erasure_receipts", "erasure_receipts_tenant_policy"),
+                ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+            ),
+        )
 
 class TestSignedTenantRLSPolicyContract(unittest.TestCase):
     def test_tenant_table_policy_requires_signed_verifier(self) -> None:
