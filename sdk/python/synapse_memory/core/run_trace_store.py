@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from synapse_memory.runtime import RunEventType, RunStatus
+from synapse_memory.core.runtime_config import parse_bool_env
 
 __all__ = [
     "RunTraceStore",
@@ -106,12 +107,16 @@ class RunTraceStore:
         self,
         backend: Any,
         *,
-        require_subject_attribution: bool = False,
+        require_subject_attribution: Optional[bool] = None,
         validate_retrieval_evidence: Optional[bool] = None,
     ):
         self.backend = backend
         self.is_postgres = callable(getattr(backend, "_set_tenant_context", None))
-        self.require_subject_attribution = bool(require_subject_attribution)
+        self.require_subject_attribution = (
+            parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False)
+            if require_subject_attribution is None
+            else bool(require_subject_attribution)
+        )
         # Evidence liveness checks are required whenever subject erasure is
         # enabled, even if ingestion does not globally require subject IDs.
         # Preserve legacy trace-only behavior for callers that do not enable
