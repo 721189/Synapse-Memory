@@ -8,7 +8,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
-    """Reject dangling, cross-tenant, and cross-subject lineage at the DB boundary."""
+    """Backfill invalid lineage and enforce tenant/subject-bound pointers in SQLite."""
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_insert")
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_update")
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_delete")
@@ -139,7 +139,7 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
 def m21_memory_lineage_guard_postgres(
     cur: Any, expected_admin_role: str | None = None
 ) -> None:
-    """Install a SECURITY DEFINER trigger that enforces subject-bound lineage."""
+    """Backfill legacy pointers and install a least-privilege lineage trigger."""
     expected_admin = expected_admin_role or os.environ.get(
         "SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"
     )
