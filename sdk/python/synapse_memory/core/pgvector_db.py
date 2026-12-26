@@ -827,6 +827,7 @@ class PGVectorMemoryStore:
                             "pg_advisory_xact_lock",
                             "FOR UPDATE",
                             "synapse_json_has_duplicate_object_keys",
+                            "octet_length(v_event.metadata_json) > 262144",
                             "jsonb_array_elements",
                             "v_remaining_hits",
                             "UPDATE public.agent_run_events",
@@ -865,6 +866,7 @@ class PGVectorMemoryStore:
                             "pg_catalog.json_each",
                             "pg_catalog.json_array_elements",
                             "v_pair.key = ANY(v_seen_keys)",
+                            "v_node_count > 10000",
                         )
                     )
                 ):
