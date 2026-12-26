@@ -594,7 +594,9 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self._create(idem="create-before-prune-guard-0001")
         before = self._count("auth_audit_logs")
         with self.assertRaisesRegex(PermissionError, "authenticated actor"):
-            self.manager.prune_audit_logs(older_than_seconds=0)
+            self.manager.prune_audit_logs(
+                older_than_seconds=0, tenant_id="tenant_alpha"
+            )
         self.assertEqual(self._count("auth_audit_logs"), before)
         self.assertEqual(self._count("auth_key_operations"), 1)
 
