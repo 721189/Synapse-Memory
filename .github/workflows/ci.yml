@@ -581,7 +581,7 @@ jobs:
           echo "OK: helm refuses deterministic, renders with the default provider"
 
   deployment-smoke:
-    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+# Release gate: run fresh-volume deployment smoke on every PR and full/tag/scheduled validation.
     if: github.event_name == 'pull_request' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Deployment Smoke (Compose)
     runs-on: ubuntu-latest
