@@ -149,6 +149,13 @@ def test_receipt_schema_rejects_raw_subject_and_float_counts():
         canonicalize_receipt_payload(payload)
 
 
+def test_schema_v3_rejects_unbound_or_non_pseudonymous_tenant_reference():
+    payload = _payload()
+    payload["tenant_ref"] = "customer-123"
+    with pytest.raises(ValueError, match="tenant_ref"):
+        canonicalize_receipt_payload(payload)
+
+
 @pytest.mark.parametrize("invalid_value", [1.5, -1, True])
 def test_trace_lineage_reference_count_must_be_non_negative_safe_integer(invalid_value):
     payload = _payload()
