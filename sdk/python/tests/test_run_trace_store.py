@@ -236,6 +236,7 @@ class TestRunTraceStore(unittest.TestCase):
                 "category": "fact",
                 "confidence": 0.9,
                 "created_at": 1760000000.0,
+                "token_cost": 0,
                 "embedding": [0.1] * 384,
                 "tenant_id": tenant_id,
                 "subject_ref": subject_ref,
@@ -289,6 +290,7 @@ class TestRunTraceStore(unittest.TestCase):
             "category": "fact",
             "confidence": 0.9,
             "created_at": 1760000000.0,
+            "token_cost": 0,
             "embedding": [0.1] * 384,
             "tenant_id": tenant_id,
         })
