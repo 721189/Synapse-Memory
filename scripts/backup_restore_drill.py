@@ -44,6 +44,7 @@ if SDK not in sys.path:
 from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
+from synapse_memory.core.postgres_security import validate_postgres_dsn  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
 
 
@@ -139,6 +140,7 @@ def _pg_tools_available():
 
 def postgres_drill(database_url):
     """Full pg_dump -> pg_restore drill when client tools + a DSN are present.
+    validate_postgres_dsn(database_url)
 
     Returns True if it ran, False if it was skipped (reported, not a silent pass).
     """
