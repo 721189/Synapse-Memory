@@ -62,6 +62,8 @@ To help us triage and resolve the issue quickly, please include:
      export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
+     # Production PostgreSQL: require CA and hostname verification on every DSN.
+     export SYNAPSE_REQUIRE_DB_TLS=true
      python scripts/provision_db_roles.py \
        --runtime-role synapse_app --admin-role synapse_admin \
        --runtime-password "$SYNAPSE_APP_DB_PASSWORD" \
@@ -88,6 +90,16 @@ To help us triage and resolve the issue quickly, please include:
      configured database URL) default to and require
      `SYNAPSE_APPLY_DB_SCHEMA=false`: schema DDL/migrations run separately under
      the migration role, and API traffic connects with the DML-only runtime DSN.
+   - Production PostgreSQL connections require `sslmode=verify-full` on the
+     runtime, bootstrap, and migration DSNs. This verifies both the certificate
+     chain and server hostname; `sslmode=require` and `verify-ca` are insufficient.
+     Set `sslrootcert` to the trusted CA bundle path for private database CAs, or
+     install the CA in the system trust store. The Helm engine enforces this by
+     default. The single-host Compose stack explicitly disables the check only
+     for its private bridge-network PostgreSQL service; do not copy that exception
+     to a remote or shared database deployment. `SYNAPSE_REQUIRE_DB_TLS` defaults
+     to true when `NODE_ENV=production`; set it false only for an isolated trusted
+     network with an accepted compensating control.
      Explicitly enabling in-process schema bootstrap in production PostgreSQL
      fails startup. Production SQLite keeps its normal schema initialization.
      The runtime process refuses to start with a missing/incompatible schema
