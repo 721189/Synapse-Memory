@@ -184,6 +184,20 @@ VERIFY_DEFAULT_FUNCTION_PRIVS_SQL = (
     "(SELECT oid FROM pg_roles WHERE rolname = %s) "
     "ORDER BY 3, 1, 2"
 )
+VERIFY_DEFAULT_SEQUENCE_PRIVS_SQL = (
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(n.nspname, '<all schemas>') "
+    "FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, acldefault('S', d.defaclrole))) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'S' "
+    "AND (d.defaclnamespace = 0 OR n.nspname = 'public') "
+    "AND (acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
+    "ORDER BY 3, 1, 2"
+)
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname, p.prosecdef, p.proconfig, "
     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
