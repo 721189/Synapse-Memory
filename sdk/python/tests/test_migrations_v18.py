@@ -35,7 +35,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         self.assertEqual(MIGRATIONS[-4].name, "receipt_trigger_fixed_search_path")
         self.assertIsNotNone(MIGRATIONS[-4].sqlite)
         self.assertIsNotNone(MIGRATIONS[-4].postgres)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 22)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 23)
         self.assertEqual(MIGRATIONS[-3].version, 20)
         self.assertEqual(MIGRATIONS[-3].name, "durable_api_key_lifecycle_operations")
 
