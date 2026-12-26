@@ -159,7 +159,7 @@ Back up the Postgres data, the schema ledger (inside the dump), and every
 required encryption, tenant-context HMAC, subject-reference, tombstone, and
 receipt-signing key described in `docs/backup-recovery.md`. Keep key material
 in a separate secret-management system, never alongside the database dump.
-After restore, verify `SELECT version FROM schema_migrations;` reports v21
+After restore, verify `SELECT version FROM schema_migrations;` reports v22
 and complete the clean-environment restore drill before resuming traffic.
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
