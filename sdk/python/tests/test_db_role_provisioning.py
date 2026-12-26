@@ -96,6 +96,25 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertEqual(self.mod.ownership_statements(ADMIN, ADMIN, ADMIN), [])
         self.assertEqual(self.mod.ownership_statements(RUNTIME, ADMIN, "some_other"), [])
 
+    def test_all_existing_public_tables_are_revoked_before_explicit_grants(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("api_keys", "auth_audit_logs"),
+            trace_tables=self.mod.TRACE_TABLES,
+            append_only_tables=("erasure_receipt_heads", "erasure_receipts",
+                                 "subject_erasure_tombstones", "subject_ref_key_bindings"),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        revoke_tables = "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM \"synapse_app\""
+        revoke_sequences = "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM \"synapse_app\""
+        self.assertIn(revoke_tables, statements)
+        self.assertIn(revoke_sequences, statements)
+        self.assertLess(statements.index(revoke_tables), statements.index(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.memories TO "synapse_app"'
+        ))
+
     def test_runtime_grants_are_tenant_scoped_dml_only(self):
         dml = [sql for _l, sql, _p in self.plan
                if sql.startswith("GRANT ") and "TABLE public.memories" in sql]
@@ -206,6 +225,12 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertEqual(len(default_privileges), 1)
         self.assertIn("REVOKE ALL ON TABLES", default_privileges[0])
         self.assertNotIn("GRANT SELECT, INSERT ON TABLES", default_privileges[0])
+        default_sequences = [
+            sql for label, sql, _params in plan
+            if "ALTER DEFAULT PRIVILEGES" in sql and "SEQUENCES" in sql
+        ]
+        self.assertEqual(len(default_sequences), 1)
+        self.assertIn("REVOKE ALL ON SEQUENCES", default_sequences[0])
 
     def test_receipt_tables_get_append_only_and_chain_head_grants(self):
         plan = self.mod.build_plan(
