@@ -21,6 +21,10 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
   schema with `SYNAPSE_APPLY_DB_SCHEMA=false` → refuse to start; demo routes
   off (`ENABLE_DEMO_ROUTES=false`).
 
+## 1b. PostgreSQL security drift checks
+
+Every PostgreSQL API process verifies the applied schema ledger, signed tenant RLS policies, role memberships/privileges, protected erasure functions, and the schema-v24 trace metadata trigger before it accepts traffic. The role verification command (`python scripts/provision_db_roles.py --verify-only`) also validates the migration-owned v24 trigger/function ownership, fixed `search_path`, enabled state, and runtime/PUBLIC ACLs. A disabled or replaced guard is a deployment failure: restore the migration-owned trigger/function contract through a reviewed migration/forward-fix; do not grant the runtime role direct trace-event UPDATE or trigger privileges.
+
 ## 2. Health model — which probe means what
 
 | Probe | Target | Meaning |
