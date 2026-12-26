@@ -36,6 +36,17 @@ def _payload(previous=None):
     )
 
 
+def _private_seed_b64(private_key):
+    from cryptography.hazmat.primitives import serialization
+
+    raw = private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return base64.b64encode(raw).decode("ascii")
+
+
 def test_schema_v2_receipts_remain_verifiable():
     signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
     payload = _payload()
@@ -226,9 +237,7 @@ def test_historical_verification_key_ring_survives_signing_key_rotation():
     }
     rotated_signer = ErasureReceiptSigner.from_env({
         "SYNAPSE_ERASURE_SIGNING_KEY_ID": "signing-key-2",
-        "SYNAPSE_ERASURE_SIGNING_KEY": base64.b64encode(
-            new_private_key.private_bytes_raw()
-        ).decode("ascii"),
+        "SYNAPSE_ERASURE_SIGNING_KEY": _private_seed_b64(new_private_key),
         "SYNAPSE_ERASURE_VERIFY_KEYS": json.dumps(verify_keys),
     })
 
@@ -255,9 +264,7 @@ def test_verification_key_ring_rejects_duplicate_key_ids():
     with pytest.raises(RuntimeError, match="SYNAPSE_ERASURE_VERIFY_KEYS"):
         ErasureReceiptSigner.from_env({
             "SYNAPSE_ERASURE_SIGNING_KEY_ID": "active",
-            "SYNAPSE_ERASURE_SIGNING_KEY": base64.b64encode(
-                private_key.private_bytes_raw()
-            ).decode("ascii"),
+            "SYNAPSE_ERASURE_SIGNING_KEY": _private_seed_b64(private_key),
             "SYNAPSE_ERASURE_VERIFY_KEYS": (
                 '{"retired":"' + public_b64 + '","retired":"' + public_b64 + '"}'
             ),
@@ -278,3 +285,15 @@ def test_verification_key_ring_rejects_mismatched_active_key_id():
             ).decode("ascii"),
             "SYNAPSE_ERASURE_VERIFY_KEYS": json.dumps({"active": active_b64}),
         })
+
+def test_verification_key_ring_rejects_missing_historical_key():
+    old_signer = ErasureReceiptSigner(
+        "retired-key", Ed25519PrivateKey.generate()
+    )
+    new_signer = ErasureReceiptSigner(
+        "active-key", Ed25519PrivateKey.generate()
+    )
+    with pytest.raises(ReceiptVerificationError, match="not configured"):
+        new_signer.public_key_for(old_signer.key_id)
+
+
