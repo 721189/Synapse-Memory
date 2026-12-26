@@ -49,6 +49,7 @@ if SDK not in sys.path:
 from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
+from synapse_memory.core.postgres_security import validate_postgres_dsn  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore  # noqa: E402
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring  # noqa: E402
@@ -437,6 +438,12 @@ def _postgres_clone_access_sql(
     return "; ".join(statements) + ";"
 
 
+def _validate_postgres_drill_dsn_pair(source_dsn, runtime_dsn):
+    """Apply the production CA + hostname-verification policy to both DSNs."""
+    validate_postgres_dsn(source_dsn)
+    validate_postgres_dsn(runtime_dsn)
+
+
 def postgres_drill(database_url):
     """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
 
@@ -476,6 +483,9 @@ def postgres_drill(database_url):
             raise AssertionError(
                 "SYNAPSE_APP_DATABASE_URL is required for the PostgreSQL erasure recovery drill"
             )
+        # Validate both credentialed source DSNs before any psql/pg_dump call.
+        # Production defaults to sslmode=verify-full (CA + hostname verification).
+        _validate_postgres_drill_dsn_pair(database_url, runtime_database_url)
         runtime_tmp = os.path.join(tmp, "runtime")
         os.makedirs(runtime_tmp, mode=0o700, exist_ok=True)
         runtime_source_dsn, runtime_target_dsn, runtime_pg_env = (
