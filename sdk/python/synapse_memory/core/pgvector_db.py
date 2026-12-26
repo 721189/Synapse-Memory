@@ -818,10 +818,11 @@ class PGVectorMemoryStore:
     def _apply_rls_policy(self, cur: Any) -> None:
         """Applies or updates the row-level security policy idempotently.
 
-        Enforces tenant isolation for normal operations:
-            tenant_id = NULLIF(current_setting('app.current_tenant', true), '') AND tenant_id IS NOT NULL
-        Matching USING and WITH CHECK clauses ensure cross-tenant writes/updates are rejected (SQLSTATE 42501).
-        Intentional cross-tenant administrative operations require the admin role and explicit bypass flag.
+        Every tenant policy calls the database-owned signed-context verifier.
+        A caller-controlled app.current_tenant GUC is not an identity; the
+        HMAC assertion binds tenant, database, authenticated login, backend PID
+        and transaction ID. Intentional unscoped access is restricted to the
+        configured migration/admin login plus the explicit bypass flag.
         """
         cur.execute("ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;")
         cur.execute("ALTER TABLE public.memories FORCE ROW LEVEL SECURITY;")
