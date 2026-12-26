@@ -255,7 +255,8 @@ def m24_trace_metadata_guard_postgres(
                 END IF;
                 IF v_item ? 'source_id' AND v_item -> 'source_id' <> 'null'::jsonb AND (
                     pg_catalog.jsonb_typeof(v_item -> 'source_id') IS DISTINCT FROM 'string'
-                    OR (v_item ->> 'source_id') !~ '^[A-Za-z0-9._:-]{1,256}
+                    OR (v_item ->> 'source_id') !~ '^[A-Za-z0-9._:-]{1,256}$'
+                ) THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'memory evidence source_id is invalid';
                 END IF;
@@ -272,7 +273,8 @@ def m24_trace_metadata_guard_postgres(
                 FOREACH v_key IN ARRAY ARRAY['supersession_reason', 'retraction_reason'] LOOP
                     IF v_item ? v_key AND v_item -> v_key <> 'null'::jsonb AND (
                         pg_catalog.jsonb_typeof(v_item -> v_key) IS DISTINCT FROM 'string'
-                        OR (v_item ->> v_key) !~ '^[a-z][a-z0-9_]{0,127}
+                        OR (v_item ->> v_key) !~ '^[a-z][a-z0-9_]{0,127}$'
+                    ) THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory evidence reason is invalid';
                     END IF;
