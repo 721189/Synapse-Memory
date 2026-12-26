@@ -2600,6 +2600,19 @@ class PGVectorMemoryStore:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
                 if tenant_id is not None and tenant_id != "*":
+                    tenants_to_lock = [tenant_id]
+                else:
+                    cur.execute("SELECT DISTINCT tenant_id FROM memories ORDER BY tenant_id")
+                    tenants_to_lock = [
+                        row[0] if isinstance(row, (tuple, list)) else row["tenant_id"]
+                        for row in cur.fetchall()
+                    ]
+                for lock_tenant in tenants_to_lock:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{lock_tenant}",),
+                    )
+                if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT 1 FROM memories WHERE tenant_id = %s "
                         "AND subject_ref IS NOT NULL LIMIT 1",
