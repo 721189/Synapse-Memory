@@ -53,5 +53,5 @@ def validate_postgres_dsn(dsn: str, *, require_tls: bool | None = None) -> None:
     if sslmode != "verify-full":
         raise RuntimeError(
             "Production PostgreSQL connections require sslmode=verify-full; "
-            "configure a trusted CA using sslrootcert when the system trust store is insufficient."
+            "configure sslrootcert when the system trust store is insufficient."
         )
