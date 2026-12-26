@@ -322,10 +322,13 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_APPEND_ONLY_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
+    # Unknown future tables must be inaccessible until an explicit,
+    # reviewed per-table grant is added. Default SELECT/INSERT grants can
+    # expose a newly created tenant table before its RLS policy is installed.
     stmts.append(
-        ("future tables created by the migration role: read/append only by default",
+        ("future tables created by the migration role: deny runtime access by default",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES) + " ON TABLES TO " + rt,
+         "REVOKE ALL ON TABLES FROM " + rt,
          ())
     )
     return stmts
