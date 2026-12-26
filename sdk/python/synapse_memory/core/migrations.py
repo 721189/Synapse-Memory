@@ -1258,6 +1258,10 @@ def run_migrations(
                 # the schema_migrations ledger row commit or roll back together.
                 if not is_postgres:
                     conn.execute("BEGIN")
+                elif bool(getattr(conn, "autocommit", False)):
+                    # PostgreSQL migration DDL and data backfills must be atomic
+                    # even when the caller supplies an autocommit connection.
+                    cur.execute("BEGIN")
                 if is_postgres and migration.version == 15:
                     fn(
                         cur,
