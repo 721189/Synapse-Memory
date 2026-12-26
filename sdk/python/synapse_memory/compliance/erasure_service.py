@@ -689,12 +689,19 @@ class SubjectErasureService:
                 cur, tenant_id, memory_ids
             )
 
+            # Establish the signed subject-erasure capability before any destructive
+            # operation. PostgreSQL validates this capability again in the database.
             if self.is_postgres:
-                # The database trigger rejects every subject-attributed DELETE
-                # without this backend- and transaction-bound HMAC capability.
                 self.store._set_subject_erasure_delete_context(
                     cur, tenant_id, tuple(sorted(set(subject_refs)))
                 )
+
+            # Scrub trace evidence while the subject's memory rows still exist.
+            # This is required to attribute legacy evidence without subject_ref;
+            # after hard deletion, missing legacy IDs must fail closed.
+            trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
+
+            if self.is_postgres:
                 cur.execute(
                     "DELETE FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
                     (tenant_id, list(subject_refs)),
@@ -725,7 +732,6 @@ class SubjectErasureService:
             memory_lineage["lineage_references_removed"] += (
                 pre_lineage["lineage_references_removed"] + deleted_lineage_references
             )
-            trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
                 tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
