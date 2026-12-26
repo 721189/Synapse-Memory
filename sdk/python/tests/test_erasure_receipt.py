@@ -23,6 +23,7 @@ def _payload(previous=None):
         memory_target={
             "target": "memory_store", "status": "VERIFIED",
             "attempted_count": 3, "deleted_count": 3, "remaining_count": 0,
+            "lineage_references_removed": 2, "remaining_lineage_references": 0,
         },
         trace_target={
             "target": "agent_run_evidence", "status": "VERIFIED",
@@ -33,6 +34,35 @@ def _payload(previous=None):
         requested_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
         completed_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
     )
+
+
+def test_schema_v2_receipts_remain_verifiable():
+    signer = ErasureReceiptSigner("signing-key-1", Ed25519PrivateKey.generate())
+    payload = _payload()
+    payload["schema_version"] = 2
+    payload["targets"][0].pop("lineage_references_removed")
+    payload["targets"][0].pop("remaining_lineage_references")
+    receipt = signer.sign(payload)
+    verify_signed_receipt(
+        receipt,
+        signer._private_key.public_key(),
+        expected_tenant_ref="tr1:" + "b" * 64,
+    )
+
+
+@pytest.mark.parametrize("invalid_value", [1.5, -1, True])
+def test_memory_lineage_reference_count_must_be_non_negative_safe_integer(invalid_value):
+    payload = _payload()
+    payload["targets"][0]["lineage_references_removed"] = invalid_value
+    with pytest.raises(ValueError, match="lineage_references_removed"):
+        canonicalize_receipt_payload(payload)
+
+
+def test_verified_memory_target_requires_zero_remaining_lineage_references():
+    payload = _payload()
+    payload["targets"][0]["remaining_lineage_references"] = 1
+    with pytest.raises(ValueError, match="clean lineage"):
+        canonicalize_receipt_payload(payload)
 
 
 def test_sign_and_verify_receipt_with_ed25519():
