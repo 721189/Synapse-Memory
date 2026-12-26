@@ -138,23 +138,31 @@ def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
+def _target_database_dsn(database_url, target_db):
+    """Replace only the database path and preserve all libpq query parameters."""
+    base_dsn, separator, query = database_url.partition("?")
+    head, slash, _tail = base_dsn.rpartition("/")
+    if not slash:
+        raise ValueError("PostgreSQL drill requires a URI-style database DSN.")
+    return head + "/" + target_db + (separator + query if separator else "")
+
+
 def postgres_drill(database_url):
     """Full pg_dump -> pg_restore drill when client tools + a DSN are present.
-    validate_postgres_dsn(database_url)
 
     Returns True if it ran, False if it was skipped (reported, not a silent pass).
     """
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
         return False
+    validate_postgres_dsn(database_url)
     if not _pg_tools_available():
         print("[postgres] SKIPPED: pg_dump/pg_restore/psql not on PATH. "
               "Install postgresql-client or run the CI pgvector job.")
         return False
 
     target_db = "synapse_drill_restore"
-    head, _sep, _tail = database_url.rpartition("/")
-    target_dsn = head + "/" + target_db
+    target_dsn = _target_database_dsn(database_url, target_db)
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     dump = os.path.join(tmp, "synapse.dump")
     try:
