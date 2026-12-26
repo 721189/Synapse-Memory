@@ -88,6 +88,8 @@ services:
     restart: "no"
     environment:
       - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
+      # The strict subject-attribution policy must match the runtime engine.
+      - SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=${SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION:-false}
       # Bootstrap DSN must remain a true superuser so it can install extensions
       # and provision roles; schema DDL then runs using the distinct migration DSN.
       - SYNAPSE_BOOTSTRAP_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
