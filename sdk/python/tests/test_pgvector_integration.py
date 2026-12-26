@@ -260,6 +260,92 @@ class TestPGVectorIntegration(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_v14_auth_definer_functions_enforce_signed_organization_context(self):
+        """A valid signature for org B must not operate on org A's auth rows."""
+        organization_a = "org_v14_auth_boundary_a_" + uuid.uuid4().hex
+        organization_b = "org_v14_auth_boundary_b_" + uuid.uuid4().hex
+        key_id = "v14-boundary-" + uuid.uuid4().hex
+        key_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        conn = self._app_connection()
+        try:
+            with conn.cursor() as cur:
+                _set_signed_auth_context(cur, organization_a)
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (
+                        key_id, key_hash, "v14-signed-context-test",
+                        organization_a, "project_v14_boundary", "tenant_v14_boundary",
+                        '["memories:read"]', "developer", None, time.time(), None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                # The hash lookup is intentionally unscoped: possession of the
+                # high-entropy bearer token is the authentication proof. All
+                # state-changing and listing operations must still require the
+                # matching signed organization context.
+                cur.execute(
+                    "SELECT organization_id FROM public.synapse_auth_lookup_key(%s)",
+                    (key_hash,),
+                )
+                self.assertEqual(cur.fetchone()[0], organization_a)
+
+                _set_signed_auth_context(cur, organization_b)
+                cur.execute(
+                    "SELECT count(*) FROM public.synapse_auth_list_keys(%s)",
+                    (organization_a,),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+                cur.execute(
+                    "SELECT public.synapse_auth_touch_key(%s, %s)",
+                    (key_hash, time.time()),
+                )
+                self.assertFalse(cur.fetchone()[0])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                # Unattributed audit events are a system-only operation; a
+                # tenant-signed context cannot write into the global partition.
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed("
+                    "%s,%s,%s,%s,%s,%s)",
+                    (
+                        "v14-denied-" + uuid.uuid4().hex, time.time(),
+                        "/test/v14-auth-boundary", "AUTH_CHECK",
+                        "DENIED_INVALID_KEY", None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                _set_signed_auth_context(cur, "*")
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed("
+                    "%s,%s,%s,%s,%s,%s)",
+                    (
+                        "v14-system-" + uuid.uuid4().hex, time.time(),
+                        "/test/v14-auth-boundary", "AUTH_CHECK",
+                        "DENIED_INVALID_KEY", None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                _set_signed_auth_context(cur, organization_a)
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
+            conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def test_rls_isolation_and_cross_tenant_rejection(self):
         # 1. Tenant A inserts a memory
         mem_a = {
