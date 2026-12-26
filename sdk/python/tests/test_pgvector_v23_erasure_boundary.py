@@ -161,14 +161,18 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         result = self.service.erase_subject(self.tenant_id, self.subject_id)
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(
-            result["receipt"]["payload"]["trace_target"]["evidence_removed"], 1
+            result["receipt"]["payload"]["targets"][1]["evidence_removed"], 1
         )
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
         self.assertIsNotNone(
             self.store.get_memory_by_id(self.other_memory_id, tenant_id=self.tenant_id)
         )
         events = self.traces.list_events(self.tenant_id, self.run_id)
-        self.assertEqual(events[0].get("memory_evidence"), [])
+        retrieval_event = next(
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        )
+        self.assertEqual(retrieval_event.get("memory_evidence"), [])
 
     def test_scrubber_rejects_forgery_wrong_tenant_and_unbound_memory_ids(self):
         conn = self.store._get_connection()
@@ -226,10 +230,13 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         self.assertIsNotNone(
             self.store.get_memory_by_id(self.memory_id, tenant_id=self.tenant_id)
         )
+        events = self.traces.list_events(self.tenant_id, self.run_id)
+        retrieval_event = next(
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        )
         self.assertEqual(
-            self.traces.list_events(self.tenant_id, self.run_id)[0]["memory_evidence"][0][
-                "memory_id"
-            ],
+            retrieval_event["memory_evidence"][0]["memory_id"],
             self.memory_id,
         )
 
@@ -322,4 +329,8 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
 
         # Rollback of the direct probe restored the original evidence.
         events = self.traces.list_events(self.tenant_id, self.run_id)
-        self.assertEqual(events[0]["memory_evidence"][0]["memory_id"], self.memory_id)
+        retrieval_event = next(
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        )
+        self.assertEqual(retrieval_event["memory_evidence"][0]["memory_id"], self.memory_id)
