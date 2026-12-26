@@ -40,6 +40,22 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
+    def test_target_database_dsn_preserves_tls_query_parameters(self):
+        source = (
+            "postgresql://app:secret@db.example.invalid:5432/source"
+            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem"
+        )
+        target = drill._target_database_dsn(source, "synapse_drill_restore")
+        self.assertEqual(
+            target,
+            "postgresql://app:secret@db.example.invalid:5432/synapse_drill_restore"
+            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem",
+        )
+
+    def test_target_database_dsn_rejects_non_uri_dsn(self):
+        with self.assertRaisesRegex(ValueError, "URI-style"):
+            drill._target_database_dsn("host=db.example.invalid dbname=source", "target")
+
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
