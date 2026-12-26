@@ -3,7 +3,10 @@ import pytest
 from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from synapse_memory.compliance.erasure_receipt import (
     ErasureReceiptSigner,
