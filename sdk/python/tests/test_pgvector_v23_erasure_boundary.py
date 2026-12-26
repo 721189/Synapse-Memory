@@ -105,6 +105,85 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             },
         )
 
+    def _raw_insert_event(self, metadata, event_type=None):
+        """Exercise the database trigger without going through RunTraceStore."""
+        conn = self.store._get_connection()
+        event_id = "v24_raw_" + uuid.uuid4().hex
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "INSERT INTO public.agent_run_events ("
+                    "tenant_id, run_id, sequence_number, event_id, schema_version, "
+                    "event_type, timestamp, run_status, metadata_json, recorded_at"
+                    ") VALUES (%s, %s, 3, %s, 1, %s, %s, %s, %s, %s)",
+                    (
+                        self.tenant_id, self.run_id, event_id,
+                        event_type or RunEventType.MEMORY_RETRIEVAL.value,
+                        time.time(), RunStatus.RUNNING.value, metadata, time.time(),
+                    ),
+                )
+            conn.commit()
+            return event_id
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.store._return_connection(conn)
+
+    def test_v24_runtime_raw_insert_accepts_valid_metadata(self):
+        import json
+
+        metadata = json.dumps({
+            "retrieval_id": "v24-valid-" + uuid.uuid4().hex,
+            "memory_evidence": [
+                {"memory_id": self.memory_id, "rank": 1, "token_cost": 4}
+            ],
+        }, separators=(",", ":"))
+        event_id = self._raw_insert_event(metadata)
+        events = self.traces.list_events(self.tenant_id, self.run_id)
+        self.assertTrue(any(event.get("event_id") == event_id for event in events))
+
+    def test_v24_runtime_raw_insert_rejects_forged_or_unbounded_metadata(self):
+        invalid_cases = [
+            (
+                '{"retrieval_id":"bad-extra","memory_evidence":[],"arbitrary":"forged"}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"bad-subject","memory_evidence":['
+                '{"memory_id":"' + self.memory_id + '","rank":1,"subject_ref":"'
+                + self.other_ref + '"}]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"bad-memory","memory_evidence":['
+                '{"memory_id":"' + self.tenant_id + '_missing","rank":1}]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"bad-non-retrieval","memory_evidence":[]}',
+                RunEventType.RUN_STARTED.value,
+            ),
+            (
+                '{"retrieval_id":"duplicate","memory_evidence":[],'
+                '"memory_evidence":[]}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+            (
+                '{"retrieval_id":"oversized","padding":"' + ("x" * 65537) + '"}',
+                RunEventType.MEMORY_RETRIEVAL.value,
+            ),
+        ]
+        for metadata, event_type in invalid_cases:
+            with self.subTest(event_type=event_type, prefix=metadata[:48]):
+                with self.assertRaises(psycopg2.Error) as rejected:
+                    self._raw_insert_event(metadata, event_type)
+                self.assertIn(rejected.exception.pgcode, {"22023", "42501"})
+
+        events = self.traces.list_events(self.tenant_id, self.run_id)
+        self.assertEqual(len(events), 2)
+
     def tearDown(self):
         pool = getattr(self.store, "_pool", None)
         if pool is not None:
