@@ -562,6 +562,21 @@ class TestCliSafety(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = load_module()
 
+    def test_bootstrap_connection_uses_bounded_timeout(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        connection = Mock()
+        driver = SimpleNamespace(connect=Mock(return_value=connection))
+        with patch.dict("sys.modules", {"psycopg2": driver}):
+            result = self.mod._connect("postgresql://bootstrap.invalid/db")
+
+        driver.connect.assert_called_once_with(
+            "postgresql://bootstrap.invalid/db", connect_timeout=5
+        )
+        self.assertIs(result, connection)
+        self.assertTrue(connection.autocommit)
+
     def test_identifier_validation_rejects_injection(self):
         for hostile in ("synapse_app; DROP TABLE memories", "synapse app",
                         '"synapse_app"', "1abc", "", "a-b", "app'--",
