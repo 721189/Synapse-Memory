@@ -222,13 +222,12 @@ class TestProvisioningContract(unittest.TestCase):
             sql for label, sql, _params in plan
             if "ALTER DEFAULT PRIVILEGES" in sql
         ]
-        self.assertEqual(len(default_privileges), 1)
-        self.assertIn("REVOKE ALL ON TABLES", default_privileges[0])
-        self.assertNotIn("GRANT SELECT, INSERT ON TABLES", default_privileges[0])
-        default_sequences = [
-            sql for label, sql, _params in plan
-            if "ALTER DEFAULT PRIVILEGES" in sql and "SEQUENCES" in sql
-        ]
+        self.assertEqual(len(default_privileges), 2)
+        default_tables = [sql for sql in default_privileges if "TABLES" in sql]
+        default_sequences = [sql for sql in default_privileges if "SEQUENCES" in sql]
+        self.assertEqual(len(default_tables), 1)
+        self.assertIn("REVOKE ALL ON TABLES", default_tables[0])
+        self.assertNotIn("GRANT SELECT, INSERT ON TABLES", default_tables[0])
         self.assertEqual(len(default_sequences), 1)
         self.assertIn("REVOKE ALL ON SEQUENCES", default_sequences[0])
 
