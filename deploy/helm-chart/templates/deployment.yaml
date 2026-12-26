@@ -33,6 +33,9 @@ spec:
             # Helm uses an external PostgreSQL service: require CA + hostname verification.
             - name: SYNAPSE_REQUIRE_DB_TLS
               value: "true"
+            # External Redis must use rediss:// with certificate + hostname checks.
+            - name: SYNAPSE_REQUIRE_REDIS_TLS
+              value: "true"
             - name: SYNAPSE_REQUIRE_REDIS_TLS
               value: "true"
             - name: SYNAPSE_DB_ADMIN_ROLE
