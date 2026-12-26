@@ -415,7 +415,6 @@ class SQLiteMemoryStore:
                           SELECT 1 FROM memories AS successor
                           WHERE successor.id = ?
                             AND successor.tenant_id = memories.tenant_id
-                            AND successor.subject_ref IS memories.subject_ref
                             AND successor.tombstone_ref IS memories.tombstone_ref
                       )
                     """,
