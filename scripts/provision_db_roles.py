@@ -261,6 +261,19 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
                 (),
             ),
         ))
+    # Clear inherited/legacy grants on every existing public table before
+    # re-applying the explicit allowlist below. This also removes stale access
+    # to schema_migrations and any table not yet known to this provisioner.
+    stmts.append((
+        "runtime: revoke all privileges on existing public tables",
+        "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM " + rt,
+        (),
+    ))
+    stmts.append((
+        "runtime: revoke all privileges on existing public sequences",
+        "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM " + rt,
+        (),
+    ))
     if has_memories_table:
         stmts += [
             ("runtime: strip every existing table privilege",
@@ -329,6 +342,12 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
         ("future tables created by the migration role: deny runtime access by default",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
          "REVOKE ALL ON TABLES FROM " + rt,
+         ())
+    )
+    stmts.append(
+        ("future sequences created by the migration role: deny runtime access by default",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE ALL ON SEQUENCES FROM " + rt,
          ())
     )
     return stmts
