@@ -802,6 +802,14 @@ def test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost(
         ) == result["receipt_hash"]
         assert store.count_memories("tenant-ambiguous") == 0
 
+        # A fresh service instance models a process restart and client retry.
+        # The durable tombstone must resolve to the exact original receipt.
+        restarted_service = SubjectErasureService(store, keyring, signer)
+        replay = restarted_service.erase_subject("tenant-ambiguous", subject_id)
+        assert replay["status"] == "COMPLETED"
+        assert replay["receipt_hash"] == result["receipt_hash"]
+        assert replay["receipt"]["payload"]["receipt_id"] == result["receipt"]["payload"]["receipt_id"]
+
         conn = store._get_connection()
         try:
             receipt_rows = conn.execute(
