@@ -165,6 +165,47 @@ def test_subject_reference_key_rotation_adds_version_without_rebinding_old_key()
         store.close()
 
 
+def test_subject_erasure_scrubs_memory_lineage_and_proves_post_check():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    try:
+        tenant_id = "tenant-lineage-erasure"
+        subject_a = "subject-lineage-a"
+        subject_b = "subject-lineage-b"
+        ref_a = keyring.derive(tenant_id, subject_a)
+        ref_b = keyring.derive(tenant_id, subject_b)
+        tombstone_a = keyring.derive_tombstone_ref(tenant_id, subject_a)
+        tombstone_b = keyring.derive_tombstone_ref(tenant_id, subject_b)
+        service.verify_tombstone_key_continuity(tenant_id)
+        store.insert_memory(_memory("mem_lineage_a", tenant_id, ref_a, tombstone_a))
+        store.insert_memory(_memory("mem_lineage_b", tenant_id, ref_b, tombstone_b))
+
+        # Simulate cross-subject lineage left by a pre-hardening release.
+        with store._get_connection() as conn:
+            conn.execute(
+                "UPDATE memories SET supersedes = ?, superseded_by = ? WHERE id = ?",
+                ("mem_lineage_a", "mem_lineage_a", "mem_lineage_b"),
+            )
+
+        result = service.erase_subject(tenant_id, subject_a)
+        assert result["status"] == "COMPLETED"
+        memory_target = next(
+            target for target in result["receipt"]["payload"]["targets"]
+            if target["target"] == "memory_store"
+        )
+        assert memory_target["lineage_references_removed"] == 2
+        assert memory_target["remaining_lineage_references"] == 0
+        survivor = store.get_memory_by_id("mem_lineage_b", tenant_id=tenant_id)
+        assert survivor is not None
+        assert survivor["supersedes"] is None
+        assert survivor["superseded_by"] is None
+    finally:
+        store.close()
+
+
 def test_subject_erasure_commits_memory_trace_cleanup_and_signed_receipt_atomically():
     store = SQLiteMemoryStore(
         ":memory:",
