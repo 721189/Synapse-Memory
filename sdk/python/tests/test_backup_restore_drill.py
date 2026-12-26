@@ -62,7 +62,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
         connection = Mock()
         driver = SimpleNamespace(connect=Mock(return_value=connection))
-        with patch.dict(sys.modules, {"psycopg2": driver}):
+        with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(
+            os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}
+        ):
             result = drill._connect_postgres("postgresql://db.example.invalid/app")
 
         driver.connect.assert_called_once_with(
