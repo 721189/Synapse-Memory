@@ -1193,7 +1193,7 @@ class PGVectorMemoryStore:
         if self._pool is not None:
             return self._pool.getconn()
         if psycopg2 is not None:
-            return psycopg2.connect(self.connection_string)
+            return psycopg2.connect(self.connection_string, connect_timeout=5)
         raise RuntimeError("psycopg2 driver not installed.")
 
     def _return_connection(self, conn: Any) -> None:
