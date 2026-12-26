@@ -187,6 +187,7 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
             self.engine,
             r'- name: SYNAPSE_REQUIRE_DB_TLS\s+value: "true"',
         )
+        self.assertIn("?sslmode=verify-full", self.engine)
 
     def test_configmap_no_longer_carries_unexpandable_redis_url(self):
         # envFrom values are passed literally; a passwordless REDIS_URL in the
