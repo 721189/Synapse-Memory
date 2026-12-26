@@ -820,6 +820,7 @@ class PGVectorMemoryStore:
                         for fragment in (
                             "synapse-memory-subject-erasure-delete-v1",
                             "public.synapse_tenant_context_valid(p_tenant_id)",
+                            "synapse-memory:subject-inventory:",
                             "pg_advisory_xact_lock",
                             "FOR UPDATE",
                             "jsonb_array_elements",
