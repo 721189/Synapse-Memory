@@ -568,7 +568,9 @@ class TestCliSafety(unittest.TestCase):
 
         connection = Mock()
         driver = SimpleNamespace(connect=Mock(return_value=connection))
-        with patch.dict("sys.modules", {"psycopg2": driver}):
+        with patch.dict("sys.modules", {"psycopg2": driver}), patch.dict(
+            "os.environ", {"SYNAPSE_REQUIRE_DB_TLS": "false"}
+        ):
             result = self.mod._connect("postgresql://bootstrap.invalid/db")
 
         driver.connect.assert_called_once_with(
