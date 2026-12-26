@@ -189,6 +189,13 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
         )
         self.assertIn("?sslmode=verify-full", self.engine)
 
+    def test_external_redis_requires_verified_tls(self):
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn('value: "rediss://:', self.engine)
+
     def test_configmap_no_longer_carries_unexpandable_redis_url(self):
         # envFrom values are passed literally; a passwordless REDIS_URL in the
         # ConfigMap would be a second, wrong definition of the same setting.
