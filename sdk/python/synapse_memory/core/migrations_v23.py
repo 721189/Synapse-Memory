@@ -273,8 +273,8 @@ def m23_trace_evidence_scrub_postgres(
             END IF;
 
             EXECUTE
-                'SELECT @CRYPTO_SCHEMA@.hmac('
-                'pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
+                'SELECT ' || '@CRYPTO_SCHEMA@' ||
+                '.hmac(pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
             INTO v_expected
             USING v_message, v_key;
 
