@@ -1389,6 +1389,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                             "synapse-memory:subject-inventory:",
                             "pg_advisory_xact_lock",
                             "FOR UPDATE",
+                            "synapse_json_has_duplicate_object_keys",
                             "jsonb_array_elements",
                             "v_remaining_hits",
                             "UPDATE public.agent_run_events",
@@ -1400,6 +1401,41 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "SECURITY DEFINER, fixed-search-path, runtime-executable, "
                         "non-PUBLIC, and unable to expose its private HMAC key; "
                         "direct runtime UPDATE must be revoked"
+                    )
+
+                duplicate_guard = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                    "p.proconfig, pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), p.prosrc "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = pg_catalog.to_regprocedure("
+                    "'public.synapse_json_has_duplicate_object_keys(json)')",
+                    (runtime_role,),
+                )
+                duplicate_guard_source = duplicate_guard[5] if duplicate_guard else ""
+                if (
+                    not duplicate_guard
+                    or bool(duplicate_guard[0])
+                    or duplicate_guard[1] != admin_role
+                    or list(duplicate_guard[2] or []) != ["search_path=pg_catalog"]
+                    or bool(duplicate_guard[3])
+                    or bool(duplicate_guard[4])
+                    or not all(
+                        fragment in str(duplicate_guard_source)
+                        for fragment in (
+                            "pg_catalog.json_each",
+                            "pg_catalog.json_array_elements",
+                            "v_pair.key = ANY(v_seen_keys)",
+                        )
+                    )
+                ):
+                    failures.append(
+                        "public.synapse_json_has_duplicate_object_keys(json) must be "
+                        "migration-owned, SECURITY INVOKER, fixed-search-path, and "
+                        "unavailable to PUBLIC and runtime role"
                     )
 
             append_only_table_privs = {}

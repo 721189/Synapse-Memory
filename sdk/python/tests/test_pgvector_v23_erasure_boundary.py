@@ -221,6 +221,69 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             self.memory_id,
         )
 
+    def test_scrubber_rejects_duplicate_raw_json_keys_before_jsonb_normalization(self):
+        duplicate_event_id = "v23_duplicate_keys_" + uuid.uuid4().hex
+        raw_metadata = (
+            '{"retrieval_id":"duplicate-key-probe","memory_evidence":['
+            '{"memory_id":"' + self.memory_id
+            + '","subject_ref":"' + self.subject_ref
+            + '"}],"memory_evidence":[]}'
+        )
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "INSERT INTO public.agent_run_events ("
+                    "tenant_id, run_id, sequence_number, event_id, schema_version, "
+                    "event_type, timestamp, run_status, metadata_json, recorded_at"
+                    ") VALUES (%s, %s, %s, %s, 1, %s, %s, %s, %s, %s)",
+                    (
+                        self.tenant_id,
+                        self.run_id,
+                        2,
+                        duplicate_event_id,
+                        RunEventType.MEMORY_RETRIEVAL.value,
+                        time.time(),
+                        RunStatus.RUNNING.value,
+                        raw_metadata,
+                        time.time(),
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.store._return_connection(conn)
+
+        # The JSONB cast used to discard the first memory_evidence key and
+        # allow a false COMPLETED receipt. The DB scrubber must now reject the
+        # malformed raw JSON before any memory or evidence mutation.
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 2)
+        self.assertIsNotNone(
+            self.store.get_memory_by_id(self.memory_id, tenant_id=self.tenant_id)
+        )
+
+        verify_conn = self.store._get_connection()
+        try:
+            with verify_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT metadata_json FROM public.agent_run_events "
+                    "WHERE tenant_id = %s AND event_id = %s",
+                    (self.tenant_id, duplicate_event_id),
+                )
+                persisted = cur.fetchone()
+                self.assertIsNotNone(persisted)
+                self.assertEqual(persisted[0], raw_metadata)
+                self.assertIn('"memory_id":"' + self.memory_id + '"', persisted[0])
+        finally:
+            self.store._return_connection(verify_conn)
+
     def test_scrubber_is_idempotent_within_one_erasure_transaction(self):
         conn = self.store._get_connection()
         try:

@@ -86,6 +86,109 @@ def m23_trace_evidence_scrub_postgres(
     runtime_literal = "'" + expected_runtime.replace("'", "''") + "'"
     crypto_ident = '"' + extension_schema.replace('"', '""') + '"'
 
+    duplicate_key_sql = """
+        CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
+            p_document json
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        STRICT
+        SET search_path = pg_catalog
+        AS $synapse_json_duplicate_keys$
+        DECLARE
+            v_stack json[] := ARRAY[p_document];
+            v_node json;
+            v_top integer;
+            v_pair record;
+            v_child record;
+            v_seen_keys text[];
+        BEGIN
+            WHILE pg_catalog.cardinality(v_stack) > 0 LOOP
+                v_top := pg_catalog.cardinality(v_stack);
+                v_node := v_stack[v_top];
+                IF v_top = 1 THEN
+                    v_stack := ARRAY[]::json[];
+                ELSE
+                    v_stack := v_stack[1:v_top - 1];
+                END IF;
+
+                IF pg_catalog.json_typeof(v_node) = 'object' THEN
+                    v_seen_keys := ARRAY[]::text[];
+                    FOR v_pair IN
+                        SELECT key, value FROM pg_catalog.json_each(v_node)
+                    LOOP
+                        IF v_pair.key = ANY(v_seen_keys) THEN
+                            RETURN TRUE;
+                        END IF;
+                        v_seen_keys := pg_catalog.array_append(
+                            v_seen_keys, v_pair.key
+                        );
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_pair.value
+                        );
+                    END LOOP;
+                ELSIF pg_catalog.json_typeof(v_node) = 'array' THEN
+                    FOR v_child IN
+                        SELECT value FROM pg_catalog.json_array_elements(v_node)
+                    LOOP
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_child.value
+                        );
+                    END LOOP;
+                END IF;
+            END LOOP;
+            RETURN FALSE;
+        END;
+        $synapse_json_duplicate_keys$;
+    """
+    cur.execute(duplicate_key_sql)
+    cur.execute(
+        "ALTER FUNCTION public.synapse_json_has_duplicate_object_keys(json) OWNER TO "
+        + role_ident
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM PUBLIC"
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM "
+        + runtime_ident
+    )
+
+    cur.execute(
+        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+        "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+        "pg_catalog.acldefault('f', p.proowner))) acl "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), p.prosrc "
+        "FROM pg_catalog.pg_proc p "
+        "WHERE p.oid = pg_catalog.to_regprocedure("
+        "'public.synapse_json_has_duplicate_object_keys(json)')",
+        (expected_runtime,),
+    )
+    duplicate_guard = cur.fetchone()
+    duplicate_guard_source = duplicate_guard[5] if duplicate_guard else ""
+    if (
+        not duplicate_guard
+        or bool(duplicate_guard[0])
+        or duplicate_guard[1] != expected_admin
+        or list(duplicate_guard[2] or []) != ["search_path=pg_catalog"]
+        or bool(duplicate_guard[3])
+        or bool(duplicate_guard[4])
+        or not all(
+            fragment in str(duplicate_guard_source)
+            for fragment in (
+                "pg_catalog.json_each",
+                "pg_catalog.json_array_elements",
+                "v_pair.key = ANY(v_seen_keys)",
+            )
+        )
+    ):
+        raise RuntimeError(
+            "v23 duplicate-key validator must be migration-owned, SECURITY INVOKER, "
+            "fixed-search-path, and unavailable to PUBLIC and the runtime role"
+        )
+
     # A plain template plus fixed identifier/literal substitution avoids
     # accidental Python f-string interpretation of PostgreSQL regex/JSON braces.
     function_sql = """
@@ -122,6 +225,7 @@ def m23_trace_evidence_scrub_postgres(
             v_sorted_memory_ids text[];
             v_db_memory_ids text[];
             v_event record;
+            v_metadata_document json;
             v_metadata jsonb;
             v_evidence jsonb;
             v_item jsonb;
@@ -345,11 +449,20 @@ def m23_trace_evidence_scrub_postgres(
                 v_attempted := v_attempted + 1;
 
                 BEGIN
-                    v_metadata := v_event.metadata_json::jsonb;
+                    v_metadata_document := v_event.metadata_json::json;
                 EXCEPTION WHEN invalid_text_representation THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'stored trace metadata is invalid; erasure aborted';
                 END;
+
+                -- jsonb discards duplicate object keys. Inspect the original
+                -- TEXT as json first so an earlier memory_evidence value cannot
+                -- be hidden by a later duplicate key during erasure.
+                IF public.synapse_json_has_duplicate_object_keys(v_metadata_document) THEN
+                    RAISE EXCEPTION USING ERRCODE = '22023',
+                        MESSAGE = 'stored trace metadata has duplicate object keys; erasure aborted';
+                END IF;
+                v_metadata := v_metadata_document::jsonb;
 
                 IF pg_catalog.jsonb_typeof(v_metadata) IS DISTINCT FROM 'object' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
@@ -516,11 +629,17 @@ def m23_trace_evidence_scrub_postgres(
                 ORDER BY e.run_id, e.sequence_number
             LOOP
                 BEGIN
-                    v_metadata := v_event.metadata_json::jsonb;
+                    v_metadata_document := v_event.metadata_json::json;
                 EXCEPTION WHEN invalid_text_representation THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'trace post-check metadata is invalid';
                 END;
+
+                IF public.synapse_json_has_duplicate_object_keys(v_metadata_document) THEN
+                    RAISE EXCEPTION USING ERRCODE = '22023',
+                        MESSAGE = 'trace post-check metadata has duplicate object keys';
+                END IF;
+                v_metadata := v_metadata_document::jsonb;
 
                 IF pg_catalog.jsonb_typeof(v_metadata) IS DISTINCT FROM 'object' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
