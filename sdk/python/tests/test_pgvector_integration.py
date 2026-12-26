@@ -2282,7 +2282,7 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         }
 
 
-    def test_cross_subject_memory_lineage_is_rejected_and_legacy_links_are_scrubbed(self):
+    def test_cross_subject_lineage_backfill_and_erasure_cleanup(self):
         tenant_id = self.tenant_id
         subject_a = self.subject_id + "_lineage_a"
         subject_b = self.subject_id + "_lineage_b"
@@ -2358,6 +2358,22 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             raise
         finally:
             admin_conn.close()
+
+        # v21 backfill must remove the legacy cross-subject pointers before
+        # the migration returns, without relying on a later subject erasure.
+        legacy_survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(legacy_survivor)
+        self.assertIsNone(legacy_survivor.get("supersedes"))
+        self.assertIsNone(legacy_survivor.get("superseded_by"))
+
+        # A valid same-subject lineage is still recorded in the receipt when
+        # that subject is subsequently erased.
+        memory_a2 = "pg_lineage_a2_" + uuid.uuid4().hex
+        self.store.insert_memory({
+            **self._memory(memory_a2, tenant_id, ref_a, tombstone_a),
+            "supersedes": memory_a,
+        })
+        self.store.mark_superseded(memory_a, memory_a2, tenant_id=tenant_id)
 
         result = self.service.erase_subject(tenant_id, subject_a)
         self.assertEqual(result["status"], "COMPLETED")
