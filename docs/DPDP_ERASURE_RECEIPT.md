@@ -55,9 +55,42 @@ Set the private seed only as a protected server secret:
 ```text
 SYNAPSE_ERASURE_SIGNING_KEY_ID=signing-v1
 SYNAPSE_ERASURE_SIGNING_KEY=<base64-encoded-32-byte-private-seed>
+# Optional JSON object mapping retired signing IDs to base64 raw public keys:
+SYNAPSE_ERASURE_VERIFY_KEYS={"signing-v0":"<base64-encoded-32-byte-public-key>"}
 ```
 
-Keep the public key separately and distribute it to receipt verifiers. Do not reuse the subject-reference HMAC key as the signing key.
+The active public key is derived from the configured private seed automatically.
+`SYNAPSE_ERASURE_VERIFY_KEYS` supplies verification-only public keys for receipts
+signed by retired key IDs. It must be a JSON object with unique, safe key IDs
+and base64-encoded 32-byte Ed25519 public keys (maximum 128 entries). Duplicate
+IDs, invalid base64, wrong key lengths, or a conflicting public key for the
+active ID fail configuration. The public keys are not confidential, but their
+integrity is security-sensitive: protect this setting from unauthorized edits.
+Do not reuse the subject-reference HMAC key as the receipt-signing key.
+
+### Signing-key rotation
+
+1. Generate a new Ed25519 key pair and assign a new key ID. Keep the old
+   private key protected until the rollout is complete; do not put it in the
+   verification ring.
+2. First distribute the new public key in `SYNAPSE_ERASURE_VERIFY_KEYS` to
+   every engine replica while all replicas still sign with the old active key.
+   This prepares every replica to verify receipts from either key.
+3. After all replicas have the expanded verification ring, change the active
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID` and private seed to the new pair. During
+   a rolling deployment, old and new replicas can both verify receipts created
+   by either version.
+4. Keep the old public key in the ring for as long as any stored receipt,
+   tombstone retry, backup restore, or external verifier may need it. Remove
+   it only after the corresponding receipt history has passed an approved
+   retention/retirement process. The current receipt ledger is append-only and
+   has no automated retention job, so do not assume an old public key is safe
+   to remove.
+5. Test a repeated erasure request for an already-erased subject and verify
+   that it returns the original receipt hash and original signing-key ID.
+
+The offline CLI still accepts one public key per invocation; use the public
+key matching the receipt envelope's `signing_key_id`.
 
 ## 3. Associate memories with a subject
 
