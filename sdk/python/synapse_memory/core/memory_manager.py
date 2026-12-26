@@ -91,10 +91,11 @@ class MemoryManager:
     ):
         self.store = store
         self.embedder = embedder
+        # A per-instance flag can enable strict attribution but cannot weaken
+        # an environment-level deployment requirement.
         self.require_subject_attribution = (
             parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False)
-            if require_subject_attribution is None
-            else bool(require_subject_attribution)
+            or bool(require_subject_attribution)
         )
         self.subject_erasure_service = subject_erasure_service
         self._subject_key_guard_lock = threading.Lock()
