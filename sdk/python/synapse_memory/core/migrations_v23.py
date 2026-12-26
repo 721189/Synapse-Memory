@@ -95,7 +95,6 @@ def m23_trace_evidence_scrub_postgres(
             v_index integer;
             v_refs text[];
             v_sorted_refs text[];
-            v_memory_ids text[];
             v_sorted_memory_ids text[];
             v_db_memory_ids text[];
             v_event record;
@@ -169,7 +168,10 @@ def m23_trace_evidence_scrub_postgres(
                 RAISE EXCEPTION USING ERRCODE = '22023',
                     MESSAGE = 'trace evidence scrub memory inventory is invalid';
             END IF;
-            SELECT pg_catalog.array_agg(memory_id ORDER BY memory_id COLLATE "C")
+            SELECT COALESCE(
+                pg_catalog.array_agg(memory_id ORDER BY memory_id COLLATE "C"),
+                ARRAY[]::text[]
+            )
             INTO v_sorted_memory_ids
             FROM (
                 SELECT DISTINCT memory_id
@@ -334,8 +336,8 @@ def m23_trace_evidence_scrub_postgres(
                                 MESSAGE = 'stored trace lineage reference is invalid; erasure aborted';
                         END IF;
                         v_lineage_id := v_item ->> 'supersedes';
-                        IF v_subject_ref = v_stored_subject_ref AND
-                           NOT (v_stored_subject_ref = ANY(v_sorted_refs)) THEN
+                        IF v_item ->> 'subject_ref' IS NULL
+                           AND NOT (v_lineage_id = ANY(v_db_memory_ids)) THEN
                             -- Legacy rows require live-reference attribution checks.
                             PERFORM 1 FROM public.memories AS m
                             WHERE m.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
