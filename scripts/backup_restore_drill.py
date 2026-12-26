@@ -188,7 +188,7 @@ def postgres_drill(database_url):
         subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
 
         try:
-            import psycopg2  # type: ignore
+            import psycopg2  # type: ignore  # noqa: F401
         except Exception:
             print("[postgres] restored OK; psycopg2 not installed, skipping row/ledger verification.")
             return True
