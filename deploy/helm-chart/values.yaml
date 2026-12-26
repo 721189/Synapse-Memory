@@ -60,6 +60,13 @@ secrets:
   encryptionKey: ""
   tenantContextHmacKey: ""
   apiKey: ""
+  # Optional subject-erasure secrets. Keep old signing public keys in
+  # erasureVerifyKeys while their receipts may still be retried or verified.
+  subjectRefKeys: ""
+  subjectTombstoneKey: ""
+  erasureSigningKeyId: ""
+  erasureSigningKey: ""
+  erasureVerifyKeys: ""
   appDbPassword: ""
   # Deprecated input alias for appDbPassword; this is NOT a PostgreSQL
   # bootstrap/superuser password. Prefer appDbPassword in new values files.
