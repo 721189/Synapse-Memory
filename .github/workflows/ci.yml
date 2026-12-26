@@ -149,6 +149,7 @@ jobs:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: synapse_test
+          # Ephemeral CI-only service: this job validates SQL roles/RLS, not password auth.
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: synapse_test
         ports:
@@ -189,7 +190,6 @@ jobs:
           pip install -e "sdk/python[pgvector,dev]"
 
       - name: Create isolated database for 3072-dimensional pgvector test
-        env:
         run: |
           createdb -h localhost -U synapse_test synapse_test_3072
           psql -h localhost -U synapse_test -d synapse_test_3072 -v ON_ERROR_STOP=1 \
@@ -253,7 +253,6 @@ jobs:
             --admin-password synapse_admin_ci
 
       - name: Install required extensions (DBA step, as superuser)
-        env:
         run: |
           psql -h localhost -U synapse_test -d synapse_test -v ON_ERROR_STOP=1 \
             -c "CREATE EXTENSION IF NOT EXISTS vector;" \
@@ -297,7 +296,6 @@ jobs:
         run: pytest sdk/python/tests/test_pgvector_integration.py sdk/python/tests/test_pgvector_v23_erasure_boundary.py -v
 
       - name: Create isolated strict-attribution PostgreSQL database
-        env:
         run: |
           createdb -h localhost -U synapse_test synapse_test_strict
           psql -h localhost -U synapse_test -d synapse_test_strict -v ON_ERROR_STOP=1 \
