@@ -187,9 +187,12 @@ compliance. Each item maps to the actual control in this repo.
   DSNs now fail closed unless libpq resolves `sslmode=verify-full`, which verifies
   both the CA chain and hostname. Helm sets the guard and DSN mode explicitly.
   The single-host Compose stack opts out only for its private bridge-network DB.
-- **Remaining operator duty:** validate TLS + authentication on `REDIS_URL` in
-  production; pin provider SDK versions (see `pyproject.toml`). PostgreSQL CA
-  trust and hostname correctness remain deployment responsibilities.
+- **Redis transport control:** production requires `rediss://`; the client
+  enables certificate and hostname verification and rejects query-parameter
+  downgrades. Helm enforces TLS; Compose opts out only on its private bridge.
+- **Remaining operator duty:** validate Redis ACL/password authentication and
+  CA trust configuration; pin provider SDK versions (see `pyproject.toml`).
+  PostgreSQL and Redis CA trust remain deployment responsibilities.
 
 ## Out of scope / deferred
 
