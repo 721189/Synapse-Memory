@@ -888,3 +888,65 @@ def test_completed_erasure_retry_survives_receipt_signing_key_rotation():
         assert count == 1
     finally:
         store.close()
+
+def test_signing_key_rotation_without_retired_public_key_fails_closed():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"subject-ref-key-material-32bytes"},
+        "v1",
+        tombstone_key=b"stable-tombstone-key-material-32bytes",
+    )
+    original_signer = ErasureReceiptSigner(
+        "signing-v1", Ed25519PrivateKey.generate()
+    )
+    tenant_id = "tenant-missing-retired-receipt-key"
+    subject_id = "subject-missing-retired-receipt-key"
+    subject_ref = keyring.derive(tenant_id, subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+    store.insert_memory(
+        _memory("mem_missing_retired_key", tenant_id, subject_ref, tombstone_ref)
+    )
+
+    try:
+        original = SubjectErasureService(
+            store, keyring, original_signer
+        ).erase_subject(tenant_id, subject_id)
+        assert original["status"] == "COMPLETED"
+
+        rotated_signer = ErasureReceiptSigner(
+            "signing-v2", Ed25519PrivateKey.generate()
+        )
+        retry = SubjectErasureService(
+            store, keyring, rotated_signer
+        ).erase_subject(tenant_id, subject_id)
+
+        assert retry["status"] == "PARTIAL"
+        assert retry["receipt"]["payload"]["error_codes"] == [
+            "verification_failed"
+        ]
+        assert verify_signed_receipt(
+            retry["receipt"],
+            rotated_signer.public_key_for("signing-v2"),
+            expected_tenant_ref=keyring.derive_tenant_ref(tenant_id),
+        ) == retry["receipt_hash"]
+        assert store.count_memories(tenant_id) == 0
+        with store._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT receipt_id, payload_sha256 FROM erasure_receipts "
+                "WHERE tenant_id = ? ORDER BY created_at",
+                (tenant_id,),
+            ).fetchall()
+            tombstone = conn.execute(
+                "SELECT receipt_hash FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                (tenant_id, tombstone_ref),
+            ).fetchone()
+        assert len(rows) == 2
+        assert tombstone[0] == original["receipt_hash"]
+        assert rows[0][1] == original["receipt_hash"]
+        assert rows[1][1] == retry["receipt_hash"]
+    finally:
+        store.close()
