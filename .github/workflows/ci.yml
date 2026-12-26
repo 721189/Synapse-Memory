@@ -582,7 +582,7 @@ jobs:
 
   deployment-smoke:
     # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
-    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Deployment Smoke (Compose)
     runs-on: ubuntu-latest
     timeout-minutes: 30
