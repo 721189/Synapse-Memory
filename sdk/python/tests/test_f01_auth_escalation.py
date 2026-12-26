@@ -100,6 +100,26 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
         resp = self._create(role="platform_admin")
         self.assertEqual(resp.status_code, 403, resp.text)
 
+    def test_cannot_mint_into_another_organization(self):
+        resp = self._create(organization_id="org_other", tenant_id="tenant_ws1")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_system_organization(self):
+        resp = self._create(
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="tenant_ws1",
+        )
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_wildcard_tenant_binding(self):
+        resp = self._create(tenant_id="*")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_another_project(self):
+        resp = self._create(project_id="proj_other")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
     def test_legitimate_delegation_still_works(self):
         resp = self._create(role="developer", scopes=["memories:read"])
         self.assertIn(resp.status_code, (200, 201), resp.text)
