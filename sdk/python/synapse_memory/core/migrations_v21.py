@@ -146,6 +146,12 @@ def m21_memory_lineage_guard_postgres(
             "no additional role memberships"
         )
 
+    # Remove an earlier instance before the one-time backfill so rerunning the
+    # migration function cannot invoke the old guard while cleaning legacy rows.
+    cur.execute(
+        "DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard ON public.memories"
+    )
+
     # Temporarily suspend FORCE RLS only inside this migration transaction
     # so the table owner can backfill all tenants. The table lock and transaction
     # prevent other sessions from observing the disabled state.
