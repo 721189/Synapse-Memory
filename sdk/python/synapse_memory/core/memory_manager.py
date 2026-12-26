@@ -14,6 +14,7 @@ from synapse_memory.core.deduplicator import Deduplicator, Action
 from synapse_memory.core.pruner import PruningEngine, CapacityPruningPolicy
 from synapse_memory.core.decay_engine import DecayEngine
 from synapse_memory.core.observability import log_event, instrument_operation
+from synapse_memory.core.runtime_config import parse_bool_env
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 logger = logging.getLogger("SynapseMemoryManager")
@@ -91,8 +92,7 @@ class MemoryManager:
         self.store = store
         self.embedder = embedder
         self.require_subject_attribution = (
-            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
-            in {"1", "true", "yes", "on"}
+            parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False)
             if require_subject_attribution is None
             else bool(require_subject_attribution)
         )
