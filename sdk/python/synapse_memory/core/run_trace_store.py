@@ -112,19 +112,20 @@ class RunTraceStore:
     ):
         self.backend = backend
         self.is_postgres = callable(getattr(backend, "_set_tenant_context", None))
+        # Constructor flags may enable the policy, but must never disable a
+        # deployment-wide environment requirement.
+        env_requires_attribution = parse_bool_env(
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False
+        )
         self.require_subject_attribution = (
-            parse_bool_env("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False)
-            if require_subject_attribution is None
-            else bool(require_subject_attribution)
+            env_requires_attribution or bool(require_subject_attribution)
         )
         # Evidence liveness checks are required whenever subject erasure is
         # enabled, even if ingestion does not globally require subject IDs.
         # Preserve legacy trace-only behavior for callers that do not enable
         # either strict attribution or explicit erasure validation.
         self.validate_retrieval_evidence = (
-            self.require_subject_attribution
-            if validate_retrieval_evidence is None
-            else bool(validate_retrieval_evidence)
+            self.require_subject_attribution or bool(validate_retrieval_evidence)
         )
 
     def _validate_tenant(self, tenant_id: str) -> str:
