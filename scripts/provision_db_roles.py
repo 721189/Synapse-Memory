@@ -96,6 +96,13 @@ APPEND_ONLY_TABLES = (
     "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones",
     "subject_ref_key_bindings",
 )
+# The migration ledger is readable by runtime startup checks, but only the
+# migration role may append versions or otherwise change schema history.
+READ_ONLY_TABLES = ("schema_migrations",)
+READ_ONLY_TABLE_PRIVILEGES = ("SELECT",)
+FORBIDDEN_READ_ONLY_PRIVILEGES = (
+    "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
+)
 
 VERIFY_ROLE_ATTRS_SQL = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin, "
@@ -216,7 +223,7 @@ def membership_revocation_statements(runtime_role, memberships):
 
 def privilege_statements(runtime_role, admin_role, has_memories_table,
                          auth_tables=None, trace_tables=(), append_only_tables=(),
-                         database_name=None):
+                         read_only_tables=(), database_name=None):
     """Least-privilege grants for the runtime role.
 
     Runtime gets schema USAGE, DML on ``memories``, and nothing else: no schema
@@ -335,6 +342,17 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_APPEND_ONLY_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
+    for table in read_only_tables:
+        stmts += [
+            (f"runtime: strip every existing privilege on read-only {table}",
+             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
+            (f"runtime: grant read-only access on {table}",
+             "GRANT " + ", ".join(READ_ONLY_TABLE_PRIVILEGES)
+             + f" ON TABLE public.{table} TO " + rt, ()),
+            (f"runtime: revoke mutation privileges on {table}",
+             "REVOKE " + ", ".join(FORBIDDEN_READ_ONLY_PRIVILEGES)
+             + f" ON TABLE public.{table} FROM " + rt, ()),
+        ]
     # Unknown future tables must be inaccessible until an explicit,
     # reviewed per-table grant is added. Default SELECT/INSERT grants can
     # expose a newly created tenant table before its RLS policy is installed.
@@ -422,7 +440,7 @@ def evaluate_role_row(role, row):
 def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                         runtime_in_admin, owner, admin_role,
                         auth_table_privs=None, trace_table_privs=None,
-                        append_only_table_privs=None):
+                        append_only_table_privs=None, read_only_table_privs=None):
     """Return ``(failures, advisories)`` for the runtime role's privileges.
 
     ``table_privs`` is the 7-tuple from VERIFY_TABLE_PRIVS_SQL, or None when the
@@ -493,13 +511,24 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
+    if read_only_table_privs is not None:
+        for table, perms in read_only_table_privs.items():
+            for priv in READ_ONLY_TABLE_PRIVILEGES:
+                if not perms.get(priv):
+                    failures.append(runtime_role + ": missing required " + priv
+                                    + " on public." + table)
+            for priv in FORBIDDEN_READ_ONLY_PRIVILEGES:
+                if perms.get(priv):
+                    failures.append(runtime_role + ": must NOT hold " + priv
+                                    + " on public." + table)
     return failures, advisories
 
 
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
                auth_tables=None, trace_tables=(), append_only_tables=(),
-               table_owners=None, function_owners=None, database_name=None):
+               read_only_tables=(), table_owners=None, function_owners=None,
+               database_name=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -510,6 +539,7 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
     plan += privilege_statements(runtime_role, admin_role, has_memories_table,
                                  auth_tables=auth_tables, trace_tables=trace_tables,
                                  append_only_tables=append_only_tables,
+                                 read_only_tables=read_only_tables,
                                  database_name=database_name)
     plan += ownership_statements(
         runtime_role, admin_role, current_owner, table_owners=table_owners,
@@ -656,10 +686,17 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
                 (table,)))
 
+        existing_read_only_tables = tuple(
+            table for table in READ_ONLY_TABLES
+            if _fetchone(
+                cur,
+                "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                (table,)))
         security_tables = (
             set(existing_auth_tables)
             | set(existing_trace_tables)
             | set(existing_append_only_tables)
+            | set(existing_read_only_tables)
         )
         security_table_owners = {}
         for table in sorted(security_tables):
@@ -691,6 +728,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                           auth_tables=existing_auth_tables,
                           trace_tables=existing_trace_tables,
                           append_only_tables=existing_append_only_tables,
+                          read_only_tables=existing_read_only_tables,
                           table_owners=security_table_owners,
                           function_owners=receipt_function_owners,
                           database_name=database_name)
@@ -1264,11 +1302,34 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "public." + table + " owner is " + str(append_owner)
                         + ", expected migration role " + admin_role
                     )
+            read_only_table_privs = {}
+            for table in existing_read_only_tables:
+                read_privs = {}
+                for priv in READ_ONLY_TABLE_PRIVILEGES + FORBIDDEN_READ_ONLY_PRIVILEGES:
+                    row = _fetchone(
+                        cur,
+                        "SELECT has_table_privilege(%s, %s, %s)",
+                        (runtime_role, f"public.{table}", priv),
+                    )
+                    read_privs[priv] = bool(row[0]) if row else False
+                read_only_table_privs[table] = read_privs
+                owner_row = _fetchone(
+                    cur,
+                    "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                    (table,),
+                )
+                read_owner = owner_row[0] if owner_row else None
+                if read_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(read_owner)
+                        + ", expected migration role " + admin_role
+                    )
             priv_failures, priv_advisories = evaluate_privileges(
                 runtime_role, privs, can_create, in_admin, current_owner, admin_role,
                 auth_table_privs=auth_table_privs,
                 trace_table_privs=trace_table_privs,
-                append_only_table_privs=append_only_table_privs)
+                append_only_table_privs=append_only_table_privs,
+                read_only_table_privs=read_only_table_privs)
             failures += priv_failures
             advisories += priv_advisories
     finally:
