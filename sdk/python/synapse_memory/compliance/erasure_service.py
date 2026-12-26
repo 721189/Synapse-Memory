@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from synapse_memory.compliance.erasure_receipt import (
     ErasureReceiptSigner,
+    ReceiptVerificationError,
     build_receipt_payload,
     canonicalize_receipt_payload,
     verify_signed_receipt,
@@ -75,7 +76,12 @@ class SubjectErasureService:
                 # Do not sign a receipt under a key configuration that failed
                 # its persisted continuity check.
                 raise
-            code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
+            if isinstance(exc, ErasureOperationError):
+                code = exc.code
+            elif isinstance(exc, ReceiptVerificationError):
+                code = "verification_failed"
+            else:
+                code = "operation_failed"
             try:
                 receipt = self._record_partial_receipt(
                     tenant_id, refs[0], requested_at, code, receipt_id
