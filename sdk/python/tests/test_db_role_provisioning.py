@@ -192,21 +192,20 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
 
-    def test_future_tables_default_to_read_and_append_only(self):
+    def test_future_tables_default_to_no_runtime_privileges(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
             runtime_exists=True, admin_exists=True,
             has_memories_table=False, current_owner=None,
             auth_tables=(), trace_tables=(), append_only_tables=(),
         )
-        default_grants = [
+        default_privileges = [
             sql for label, sql, _params in plan
             if "ALTER DEFAULT PRIVILEGES" in sql
         ]
-        self.assertEqual(len(default_grants), 1)
-        self.assertIn("GRANT SELECT, INSERT ON TABLES", default_grants[0])
-        self.assertNotIn("UPDATE", default_grants[0])
-        self.assertNotIn("DELETE", default_grants[0])
+        self.assertEqual(len(default_privileges), 1)
+        self.assertIn("REVOKE ALL ON TABLES", default_privileges[0])
+        self.assertNotIn("GRANT SELECT, INSERT ON TABLES", default_privileges[0])
 
     def test_receipt_tables_get_append_only_and_chain_head_grants(self):
         plan = self.mod.build_plan(
