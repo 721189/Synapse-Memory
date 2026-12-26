@@ -151,7 +151,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
     if expected_keys is None or isinstance(version, bool):
         raise ValueError("unsupported receipt schema_version")
     _require_exact_keys(payload, expected_keys, "receipt payload")
-    if version == 2 and (
+    if version in {2, 3} and (
         not isinstance(payload["tenant_ref"], str)
         or not _TENANT_REF_RE.fullmatch(payload["tenant_ref"])
     ):
