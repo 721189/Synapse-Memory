@@ -1771,7 +1771,6 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
-                                AND successor.subject_ref IS NOT DISTINCT FROM original.subject_ref
                                 AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
