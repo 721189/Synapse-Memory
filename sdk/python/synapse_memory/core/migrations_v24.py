@@ -85,6 +85,26 @@ def m24_trace_metadata_guard_postgres(
                     MESSAGE = 'trace metadata requires a valid signed tenant context';
             END IF;
 
+            IF NEW.event_type NOT IN (
+                'run.started', 'step.started', 'tool_call.started',
+                'tool_call.succeeded', 'tool_call.failed', 'tool_call.blocked',
+                'tool_call.retrying', 'tool_call.retry_blocked',
+                'tool_call.verification_passed', 'tool_call.verification_failed',
+                'run.limit_exceeded', 'run.finished', 'memory.retrieval',
+                'run.cancelled'
+            ) THEN
+                RAISE EXCEPTION USING ERRCODE = '22023',
+                    MESSAGE = 'trace event_type is unsupported';
+            END IF;
+
+            IF NEW.run_status NOT IN (
+                'created', 'running', 'succeeded', 'failed', 'aborted',
+                'limit_exceeded', 'timed_out'
+            ) THEN
+                RAISE EXCEPTION USING ERRCODE = '22023',
+                    MESSAGE = 'trace run_status is unsupported';
+            END IF;
+
             IF pg_catalog.octet_length(pg_catalog.convert_to(NEW.metadata_json, 'UTF8')) > 65536 THEN
                 RAISE EXCEPTION USING ERRCODE = '22023',
                     MESSAGE = 'trace metadata exceeds the 64 KiB limit';
