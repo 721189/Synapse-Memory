@@ -188,6 +188,11 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
             r'- name: SYNAPSE_REQUIRE_DB_TLS\s+value: "true"',
         )
         self.assertIn("?sslmode=verify-full", self.engine)
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn("rediss://", self.engine)
 
     def test_external_redis_requires_verified_tls(self):
         self.assertRegex(
