@@ -100,7 +100,7 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
                 "run_status": RunStatus.RUNNING.value,
                 "retrieval_id": "v23_retrieval_" + uuid.uuid4().hex,
                 "memory_evidence": [
-                    {"memory_id": self.memory_id, "rank": 1, "token_cost": 4}
+                    {"memory_id": self.memory_id, "rank": 1, "score_components": {}, "token_cost": 4, "packed": False}
                 ],
             },
         )
@@ -161,40 +161,40 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             ),
             (
                 '{"retrieval_id":"bad-subject","memory_evidence":['
-                '{"memory_id":"' + self.memory_id + '","rank":1,"subject_ref":"'
+                '{"memory_id":"' + self.memory_id + '","rank":1,"score_components":{},"token_cost":0,"packed":false,"subject_ref":"'
                 + self.other_ref + '"}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"bad-memory","memory_evidence":['
-                '{"memory_id":"' + self.tenant_id + '_missing","rank":1}]}',
+                '{"memory_id":"' + self.tenant_id + '_missing","rank":1,"score_components":{},"token_cost":0,"packed":false}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"cross-tenant","memory_evidence":['
-                '{"memory_id":"' + cross_tenant_memory_id + '","rank":1}]}',
+                '{"memory_id":"' + cross_tenant_memory_id + '","rank":1,"score_components":{},"token_cost":0,"packed":false}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"bad-rank","memory_evidence":['
-                '{"memory_id":"' + self.memory_id + '","rank":0}]}',
+                '{"memory_id":"' + self.memory_id + '","rank":0,"score_components":{},"token_cost":0,"packed":false}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"bad-evidence-key","memory_evidence":['
-                '{"memory_id":"' + self.memory_id + '","rank":1,"untrusted":"x"}]}',
+                '{"memory_id":"' + self.memory_id + '","rank":1,"score_components":{},"token_cost":0,"packed":false,"untrusted":"x"}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"bad-score-key","memory_evidence":['
                 '{"memory_id":"' + self.memory_id
-                + '","rank":1,"score_components":{"untrusted":0.9}}]}',
+                + '","rank":1,"score_components":{"untrusted":0.9},"token_cost":0,"packed":false}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
                 '{"retrieval_id":"non-finite-score","memory_evidence":['
                 '{"memory_id":"' + self.memory_id
-                + '","rank":1,"score_components":{"dense_score":1e400}}]}',
+                + '","rank":1,"score_components":{"dense_score":1e400},"token_cost":0,"packed":false}]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
             ),
             (
