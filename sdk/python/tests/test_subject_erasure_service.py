@@ -751,3 +751,75 @@ def test_trace_evidence_is_scrubbed_before_subject_memory_hard_delete(monkeypatc
         assert store.get_memory_by_id(memory_id, tenant_id=tenant_id) is None
     finally:
         store.close()
+
+def test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost(tmp_path):
+    store = SQLiteMemoryStore(
+        str(tmp_path / "ambiguous-commit.db"),
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    subject_id = "synthetic-ambiguous-commit-subject"
+    subject_ref = keyring.derive("tenant-ambiguous", subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref("tenant-ambiguous", subject_id)
+    store.insert_memory(
+        _memory("mem_ambiguous_commit", "tenant-ambiguous", subject_ref, tombstone_ref)
+    )
+    service.verify_tombstone_key_continuity("tenant-ambiguous")
+
+    original_open = service._open
+    wrapped = False
+
+    class CommitAcknowledgementLost:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def commit(self):
+            self._connection.commit()
+            raise RuntimeError("synthetic lost COMMIT acknowledgement")
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    def open_with_ambiguous_commit(tenant_id):
+        nonlocal wrapped
+        connection, cursor = original_open(tenant_id)
+        if not wrapped:
+            wrapped = True
+            return CommitAcknowledgementLost(connection), cursor
+        return connection, cursor
+
+    # The continuity check above is complete. Inject the failure into the
+    # destructive transaction's commit, after SQLite has durably committed.
+    service.verify_tombstone_key_continuity = lambda _tenant_id: None
+    service._open = open_with_ambiguous_commit
+    try:
+        result = service.erase_subject("tenant-ambiguous", subject_id)
+        assert result["status"] == "COMPLETED"
+        assert verify_signed_receipt(
+            result["receipt"],
+            signer._private_key.public_key(),
+            expected_tenant_ref=keyring.derive_tenant_ref("tenant-ambiguous"),
+        ) == result["receipt_hash"]
+        assert store.count_memories("tenant-ambiguous") == 0
+
+        conn = store._get_connection()
+        try:
+            receipt_rows = conn.execute(
+                "SELECT receipt_id, payload_sha256 FROM erasure_receipts "
+                "WHERE tenant_id = ? ORDER BY created_at",
+                ("tenant-ambiguous",),
+            ).fetchall()
+            tombstone = conn.execute(
+                "SELECT receipt_hash FROM subject_erasure_tombstones "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("tenant-ambiguous", tombstone_ref),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        assert len(receipt_rows) == 1
+        assert receipt_rows[0][0] == result["receipt"]["payload"]["receipt_id"]
+        assert tombstone is not None
+        assert tombstone[0] == result["receipt_hash"]
+    finally:
+        store.close()
