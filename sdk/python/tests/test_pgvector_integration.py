@@ -291,6 +291,24 @@ class TestPGVectorIntegration(unittest.TestCase):
                 )
                 self.assertEqual(cur.fetchone()[0], organization_a)
 
+                # A signed context is transaction-bound. Replaying its GUC
+                # signature in a fresh transaction must not authorize a write.
+                cur.execute(
+                    "SELECT current_setting('app.auth_scope_signature')"
+                )
+                stale_signature = cur.fetchone()[0]
+                conn.commit()
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', %s, true), "
+                    "set_config('app.auth_scope_signature', %s, true)",
+                    (organization_a, stale_signature),
+                )
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
                 _set_signed_auth_context(cur, organization_b)
                 cur.execute(
                     "SELECT count(*) FROM public.synapse_auth_list_keys(%s)",
