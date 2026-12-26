@@ -56,8 +56,8 @@ Envelope: successes `{success: true, data, request_id}`; failures
    **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and `SYNAPSE_ENCRYPTION_KEY` before provisioning. Bootstrap and migration role names must differ.
 3. **Roles — migrate-then-run (once per cluster):**
    ```bash
-   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>"
-   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
+   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>?sslmode=verify-full"
+   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>?sslmode=verify-full"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
    export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-random-key>"
