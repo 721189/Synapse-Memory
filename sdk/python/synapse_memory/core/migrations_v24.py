@@ -132,6 +132,7 @@ def m24_trace_metadata_guard_postgres(
             IF (v_metadata ? 'retrieval_as_of') AND (
                 pg_catalog.jsonb_typeof(v_metadata -> 'retrieval_as_of') IS DISTINCT FROM 'number'
                 OR (v_metadata ->> 'retrieval_as_of')::numeric < 0
+                OR pg_catalog.abs((v_metadata ->> 'retrieval_as_of')::numeric) > 1.7976931348623157e308
             ) THEN
                 RAISE EXCEPTION USING ERRCODE = '22023',
                     MESSAGE = 'retrieval_as_of must be a finite non-negative number';
@@ -212,7 +213,8 @@ def m24_trace_metadata_guard_postgres(
                 END IF;
                 FOR v_pair IN SELECT key, value FROM pg_catalog.jsonb_each(v_scores)
                 LOOP
-                    IF pg_catalog.jsonb_typeof(v_pair.value) IS DISTINCT FROM 'number' THEN
+                    IF pg_catalog.jsonb_typeof(v_pair.value) IS DISTINCT FROM 'number'
+                       OR pg_catalog.abs((v_pair.value #>> '{}')::numeric) > 1.7976931348623157e308 THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory score components must be finite numbers';
                     END IF;
@@ -260,6 +262,7 @@ def m24_trace_metadata_guard_postgres(
                     IF v_item ? v_key AND v_item -> v_key <> 'null'::jsonb AND (
                         pg_catalog.jsonb_typeof(v_item -> v_key) IS DISTINCT FROM 'number'
                         OR (v_key <> 'created_at' AND (v_item ->> v_key)::numeric < 0)
+                        OR pg_catalog.abs((v_item ->> v_key)::numeric) > 1.7976931348623157e308
                     ) THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory evidence timestamp is invalid';
