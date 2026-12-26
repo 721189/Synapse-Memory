@@ -1558,25 +1558,14 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                # RLS makes foreign-tenant targets invisible. A positive
-                # same-tenant existence check therefore fails closed for both
-                # missing and cross-tenant lineage identifiers.
-                for lineage_id in lineage_refs:
-                    cur.execute(
-                        "SELECT 1 FROM memories WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
-                        (lineage_id, tenant_id),
-                    )
-                    if cur.fetchone() is None:
-                        raise RuntimeError("memory_lineage_tenant_violation")
                 if tombstone_ref is not None:
-                    # Share the tenant-wide subject inventory barrier with
-                    # erasure. Subject erasure takes the exclusive transaction
-                    # lock before scanning all tenant subject-reference versions.
+                    # Acquire the same inventory barrier as erasure BEFORE
+                    # locking lineage targets. This preserves one lock order:
+                    # inventory -> tombstone -> memory rows.
                     cur.execute(
                         "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
                         (f"synapse-memory:subject-inventory:{tenant_id}",),
                     )
-                    # Stable lock shared with erasure, independent of subject-ref rotation.
                     lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
                     cur.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1589,6 +1578,24 @@ class PGVectorMemoryStore:
                     )
                     if cur.fetchone() is not None:
                         raise RuntimeError("subject_erased")
+
+                # Lineage may only connect memories owned by the same subject,
+                # not merely the same tenant. This prevents cross-subject
+                # provenance links and makes subject erasure complete.
+                for lineage_id in lineage_refs:
+                    cur.execute(
+                        "SELECT subject_ref, tombstone_ref FROM memories "
+                        "WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
+                        (lineage_id, tenant_id),
+                    )
+                    lineage_target = cur.fetchone()
+                    if lineage_target is None:
+                        raise RuntimeError("memory_lineage_tenant_violation")
+                    if (
+                        lineage_target[0] != subject_ref
+                        or lineage_target[1] != tombstone_ref
+                    ):
+                        raise RuntimeError("memory_lineage_subject_violation")
                 if subject_ref is not None:
                     if tombstone_ref is None:
                         raise ValueError("subject_ref and tombstone_ref must be supplied together")
