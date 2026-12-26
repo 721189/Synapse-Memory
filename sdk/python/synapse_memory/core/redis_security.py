@@ -42,8 +42,14 @@ def validate_redis_url(url: str, *, require_tls: bool | None = None) -> None:
     if parsed.scheme == "rediss":
         options = parse_qs(parsed.query, keep_blank_values=True)
         cert_reqs = options.get("ssl_cert_reqs", [])
-        if any(value.strip().lower() not in {"required", "cert_required"} for value in cert_reqs):
+        if any(
+            value.strip().lower() not in {"required", "cert_required"}
+            for value in cert_reqs
+        ):
             raise RuntimeError("Redis TLS certificate verification cannot be disabled.")
         hostname_checks = options.get("ssl_check_hostname", [])
-        if any(value.strip().lower() not in {"1", "true", "yes", "on"} for value in hostname_checks):
+        if any(
+            value.strip().lower() not in {"1", "true", "yes", "on"}
+            for value in hostname_checks
+        ):
             raise RuntimeError("Redis TLS hostname verification cannot be disabled.")
