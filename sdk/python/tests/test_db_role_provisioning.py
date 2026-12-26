@@ -53,9 +53,8 @@ class TestProvisioningContract(unittest.TestCase):
             "agent_run_events",
             "t.tgenabled",
             "t.tgtype",
-            "metadata_json",
             "p.prosecdef",
-            "search_path",
+            "p.proconfig",
             "has_function_privilege",
             "aclexplode",
         ):
