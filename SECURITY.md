@@ -55,8 +55,8 @@ To help us triage and resolve the issue quickly, please include:
      non-superuser migration DSN for DDL; use the DML-only runtime DSN for traffic.
      ```bash
      # Three distinct roles/passwords.
-     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/db"
-     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db"
+     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/db?sslmode=verify-full"
+     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db?sslmode=verify-full"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
      export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
@@ -70,7 +70,7 @@ To help us triage and resolve the issue quickly, please include:
        --admin-password "$SYNAPSE_ADMIN_DB_PASSWORD" --apply-migrations
 
      # The engine then uses only the runtime DSN:
-     export DATABASE_URL="postgresql://synapse_app:<runtime-password>@host:5432/db"
+     export DATABASE_URL="postgresql://synapse_app:<runtime-password>@host:5432/db?sslmode=verify-full"
      export SYNAPSE_APPLY_DB_SCHEMA=false
      ```
      The script installs pgvector/pg_trgm/pgcrypto using the bootstrap connection, creates
