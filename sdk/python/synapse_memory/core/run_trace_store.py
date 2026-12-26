@@ -882,6 +882,18 @@ class RunTraceStore:
         run = self._validate_id(run_id, "run_id")
         p = self._placeholder()
         with self._session(tenant, write=True) as (_conn, cur):
+            if self.is_postgres:
+                # PostgreSQL runtime roles cannot directly DELETE from either
+                # trace table. The SECURITY DEFINER function checks the signed,
+                # transaction-bound tenant context; its parent DELETE performs
+                # the FK cascade without widening table privileges.
+                cur.execute(
+                    "SELECT public.synapse_delete_agent_run(%s, %s)",
+                    (tenant, run),
+                )
+                result = cur.fetchone()
+                return bool(result[0]) if result else False
+
             # Explicitly delete children as well: this remains correct even on old
             # SQLite connections created before foreign-key enforcement was enabled.
             cur.execute(
