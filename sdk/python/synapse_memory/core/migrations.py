@@ -49,6 +49,10 @@ from .migrations_v21 import (
     m21_memory_lineage_guard_postgres,
     m21_memory_lineage_guard_sqlite,
 )
+from .migrations_v23 import (
+    m23_trace_evidence_scrub_postgres,
+    m23_trace_evidence_scrub_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
@@ -1282,6 +1286,7 @@ MIGRATIONS: List[Migration] = [
     Migration(20, "durable_api_key_lifecycle_operations", _m20_create_operations_sqlite, _m20_create_operations_postgres),
     Migration(21, "same_subject_memory_lineage_guard", m21_memory_lineage_guard_sqlite, m21_memory_lineage_guard_postgres),
     Migration(22, "tenant_bound_agent_run_deletion", _m22_tenant_bound_agent_run_deletion_sqlite, _m22_tenant_bound_agent_run_deletion_postgres),
+    Migration(23, "guarded_agent_run_evidence_erasure", m23_trace_evidence_scrub_sqlite, m23_trace_evidence_scrub_postgres),
 ]
 
 
@@ -1390,6 +1395,11 @@ def run_migrations(
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version in (17, 21, 22):
                     fn(cur, expected_admin_role=admin_role)
+                elif is_postgres and migration.version == 23:
+                    fn(
+                        cur, expected_admin_role=admin_role,
+                        runtime_role=runtime_role,
+                    )
                 elif is_postgres and migration.version in (18, 20):
                     fn(
                         cur,
