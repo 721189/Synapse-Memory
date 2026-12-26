@@ -245,6 +245,11 @@ class TestRunTraceStore(unittest.TestCase):
 
         self.backend.insert_memory(memory("lineage-a-1", subject_a, tombstone_a))
         self.backend.insert_memory(memory("lineage-a-2", subject_a, tombstone_a, supersedes="lineage-a-1"))
+        # Key rotation changes subject_ref but retains the stable tombstone binding.
+        rotated_ref_a = "v2:" + ("e" * 64)
+        self.backend.insert_memory(
+            memory("lineage-a-rotated", rotated_ref_a, tombstone_a, supersedes="lineage-a-1")
+        )
         self.backend.insert_memory(memory("lineage-b-1", subject_b, tombstone_b))
 
         with self.assertRaisesRegex(RuntimeError, "memory_lineage_subject_violation"):
