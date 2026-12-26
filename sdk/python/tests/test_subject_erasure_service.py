@@ -714,3 +714,36 @@ def test_erasure_storage_failure_suppresses_driver_exception_context():
     assert raised.value.code == "storage_unavailable"
     assert str(raised.value) == "storage_unavailable"
     assert raised.value.__suppress_context__
+
+def test_trace_evidence_is_scrubbed_before_subject_memory_hard_delete(monkeypatch):
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    traces = RunTraceStore(store)
+    tenant_id = "tenant-erasure-order"
+    subject_id = "subject-erasure-order"
+    memory_id = "mem-erasure-order"
+    try:
+        subject_ref = keyring.derive(tenant_id, subject_id)
+        tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+        store.insert_memory(_memory(memory_id, tenant_id, subject_ref, tombstone_ref))
+        _retrieval_trace(traces, tenant_id, "run-erasure-order", memory_id)
+
+        original_scrub = service._scrub_trace_evidence
+        observed = {"called": False}
+
+        def assert_memory_still_exists(cur, current_tenant, memory_ids, subject_refs):
+            assert store.get_memory_by_id(memory_id, tenant_id=tenant_id) is not None
+            observed["called"] = True
+            return original_scrub(cur, current_tenant, memory_ids, subject_refs)
+
+        monkeypatch.setattr(service, "_scrub_trace_evidence", assert_memory_still_exists)
+        result = service.erase_subject(tenant_id, subject_id)
+
+        assert observed["called"] is True
+        assert result["status"] == "COMPLETED"
+        assert store.get_memory_by_id(memory_id, tenant_id=tenant_id) is None
+    finally:
+        store.close()
