@@ -69,16 +69,62 @@ def _signature_message(canonical_payload: bytes, key_id: str) -> bytes:
     )
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate key IDs instead of silently accepting the last value."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate verification key ID")
+        result[key] = value
+    return result
+
+
 class ErasureReceiptSigner:
     """Hold one Ed25519 signing key; signing keys are separate from HMAC keys."""
 
-    def __init__(self, key_id: str, private_key: Ed25519PrivateKey) -> None:
+    def __init__(
+        self,
+        key_id: str,
+        private_key: Ed25519PrivateKey,
+        verification_keys: Optional[Mapping[str, Ed25519PublicKey]] = None,
+    ) -> None:
         if not isinstance(key_id, str) or not _SIGNING_KEY_ID_RE.fullmatch(key_id):
             raise ValueError("signing key ID must be a safe 1-128 character identifier")
         if not isinstance(private_key, Ed25519PrivateKey):
             raise TypeError("private_key must be an Ed25519PrivateKey")
+        if verification_keys is not None and not isinstance(verification_keys, Mapping):
+            raise TypeError("verification_keys must be a mapping of key IDs to Ed25519 public keys")
+
         self.key_id = key_id
         self._private_key = private_key
+        self._verification_keys: dict[str, Ed25519PublicKey] = {}
+
+        active_public_key = private_key.public_key()
+        for historical_key_id, public_key in (verification_keys or {}).items():
+            if (
+                not isinstance(historical_key_id, str)
+                or not _SIGNING_KEY_ID_RE.fullmatch(historical_key_id)
+            ):
+                raise ValueError("verification key IDs must be safe 1-128 character identifiers")
+            if not isinstance(public_key, Ed25519PublicKey):
+                raise TypeError("verification key values must be Ed25519PublicKey instances")
+            self._verification_keys[historical_key_id] = public_key
+
+        configured_active = self._verification_keys.get(key_id)
+        if configured_active is not None and (
+            configured_active.public_bytes_raw() != active_public_key.public_bytes_raw()
+        ):
+            raise ValueError("active signing key ID conflicts with its configured verification key")
+        self._verification_keys[key_id] = active_public_key
+
+    def public_key_for(self, key_id: str) -> Ed25519PublicKey:
+        """Resolve a receipt's verification key by its signed key identifier."""
+        if not isinstance(key_id, str) or not _SIGNING_KEY_ID_RE.fullmatch(key_id):
+            raise ReceiptVerificationError("invalid receipt signing key ID")
+        public_key = self._verification_keys.get(key_id)
+        if public_key is None:
+            raise ReceiptVerificationError("receipt signing key is not configured for verification")
+        return public_key
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "ErasureReceiptSigner":
@@ -93,11 +139,41 @@ class ErasureReceiptSigner:
         try:
             raw = base64.b64decode(encoded, validate=True)
             private_key = Ed25519PrivateKey.from_private_bytes(raw)
-            return cls(key_id, private_key)
         except (ValueError, TypeError) as exc:
             raise RuntimeError(
                 "SYNAPSE_ERASURE_SIGNING_KEY must be base64 for a 32-byte Ed25519 private seed"
             ) from exc
+
+        verification_keys: dict[str, Ed25519PublicKey] = {}
+        encoded_verification_keys = env.get("SYNAPSE_ERASURE_VERIFY_KEYS", "").strip()
+        if encoded_verification_keys:
+            try:
+                parsed = json.loads(
+                    encoded_verification_keys,
+                    object_pairs_hook=_reject_duplicate_json_keys,
+                )
+                if not isinstance(parsed, dict) or len(parsed) > 128:
+                    raise ValueError("verification key set must be an object of at most 128 entries")
+                for verify_key_id, public_key_b64 in parsed.items():
+                    if (
+                        not isinstance(verify_key_id, str)
+                        or not _SIGNING_KEY_ID_RE.fullmatch(verify_key_id)
+                        or not isinstance(public_key_b64, str)
+                    ):
+                        raise ValueError("verification key set contains an invalid entry")
+                    public_key_bytes = base64.b64decode(public_key_b64, validate=True)
+                    if len(public_key_bytes) != 32:
+                        raise ValueError("Ed25519 public keys must contain exactly 32 bytes")
+                    verification_keys[verify_key_id] = Ed25519PublicKey.from_public_bytes(
+                        public_key_bytes
+                    )
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    "SYNAPSE_ERASURE_VERIFY_KEYS must be a JSON object mapping safe key IDs "
+                    "to base64-encoded 32-byte Ed25519 public keys"
+                ) from exc
+
+        return cls(key_id, private_key, verification_keys=verification_keys)
 
     def public_key_bytes(self) -> bytes:
         from cryptography.hazmat.primitives import serialization
