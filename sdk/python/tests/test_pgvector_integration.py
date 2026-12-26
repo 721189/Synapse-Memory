@@ -2007,6 +2007,33 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_runtime_role_cannot_forge_subject_ref_key_binding_rows(self):
+        """The key-binding table rejects an unsigned tenant context at SQL level."""
+        conn = psycopg2.connect(self.app_url)
+        tenant = self.TENANT_A
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_current_xact_id()")
+                cur.execute(
+                    "SELECT set_config('app.current_tenant', %s, true), "
+                    "set_config('app.tenant_context_signature', %s, true), "
+                    "set_config('app.admin_bypass_rls', 'off', true)",
+                    (tenant, "0" * 64),
+                )
+                cur.execute("SELECT tenant_id FROM public.subject_ref_key_bindings")
+                self.assertEqual(cur.fetchall(), [])
+                with self.assertRaises(psycopg2.Error) as caught:
+                    cur.execute(
+                        "INSERT INTO public.subject_ref_key_bindings "
+                        "(tenant_id, key_version, key_fingerprint) "
+                        "VALUES (%s, %s, %s)",
+                        (tenant, "forged_" + uuid.uuid4().hex[:12], "kf1:" + "a" * 64),
+                    )
+                self.assertEqual(caught.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
     def test_runtime_role_subject_ref_key_bindings_are_tenant_scoped_and_append_only(self):
         key_version = "ci_" + uuid.uuid4().hex[:20]
         fingerprint = "kf1:" + ("a" * 64)
