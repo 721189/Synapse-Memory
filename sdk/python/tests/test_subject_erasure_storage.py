@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -169,7 +171,7 @@ def test_sqlite_ordinary_delete_clears_lineage_and_raw_delete_fails_closed():
         )
 
         conn = store._get_connection()
-        with pytest.raises(Exception, match="memory_lineage_references_exist"):
+        with pytest.raises(sqlite3.IntegrityError, match="memory_lineage_references_exist"):
             conn.execute(
                 "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
                 ("ordinary-lineage-a", "tenant-a"),
