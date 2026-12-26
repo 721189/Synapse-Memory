@@ -56,9 +56,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     output = args[args.index("--file") + 1]
                     with open(output, "w", encoding="utf-8") as handle:
                         handle.write(
-                            "SET transaction_timeout = 0;\\n"
-                            "SET statement_timeout = 0;\\n"
-                            "CREATE TABLE public.probe (id integer);\\n"
+                            "SET transaction_timeout = 0;\n"
+                            "SET statement_timeout = 0;\n"
+                            "CREATE TABLE public.probe (id integer);\n"
                         )
                 elif args[0] == "psql":
                     sql_path = args[args.index("-f") + 1]
@@ -88,8 +88,8 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     output = args[args.index("--file") + 1]
                     with open(output, "w", encoding="utf-8") as handle:
                         handle.write(
-                            "SET transaction_timeout = 0;\\n"
-                            "SET transaction_timeout = 0;\\n"
+                            "SET transaction_timeout = 0;\n"
+                            "SET transaction_timeout = 0;\n"
                         )
 
             with patch.object(drill.subprocess, "run", side_effect=fake_run):
