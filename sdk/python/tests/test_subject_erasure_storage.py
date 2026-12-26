@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
 from synapse_memory.compliance.erasure_service import SubjectErasureService
+from synapse_memory.core.migrations_v21 import m21_memory_lineage_guard_sqlite
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
@@ -28,6 +29,44 @@ def _memory(memory_id, tenant_id, subject_ref, tombstone_ref):
         "embedding": [0.1, 0.2],
         "feedback_multiplier": 1.0,
     }
+
+
+def test_sqlite_v21_migration_backfills_legacy_cross_subject_lineage():
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+    )
+    subject_a = keyring.derive("tenant-a", "subject-a")
+    subject_b = keyring.derive("tenant-a", "subject-b")
+    tombstone_a = keyring.derive_tombstone_ref("tenant-a", "subject-a")
+    tombstone_b = keyring.derive_tombstone_ref("tenant-a", "subject-b")
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(_memory("legacy-v21-a", "tenant-a", subject_a, tombstone_a))
+        store.insert_memory(_memory("legacy-v21-b", "tenant-a", subject_b, tombstone_b))
+
+        conn = store._get_connection()
+        for trigger in (
+            "trg_synapse_memory_lineage_guard_insert",
+            "trg_synapse_memory_lineage_guard_update",
+            "trg_synapse_memory_lineage_guard_delete",
+        ):
+            conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        conn.execute(
+            "UPDATE memories SET supersedes = ?, superseded_by = ? WHERE id = ?",
+            ("legacy-v21-a", "legacy-v21-a", "legacy-v21-b"),
+        )
+        m21_memory_lineage_guard_sqlite(conn.cursor())
+        conn.commit()
+
+        survivor = store.get_memory_by_id("legacy-v21-b", tenant_id="tenant-a")
+        assert survivor is not None
+        assert survivor.get("supersedes") is None
+        assert survivor.get("superseded_by") is None
+    finally:
+        store.close()
 
 
 def test_sqlite_erasure_scrubs_lineage_before_delete():
