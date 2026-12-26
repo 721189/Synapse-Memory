@@ -70,7 +70,7 @@ Envelope: successes `{success: true, data, request_id}`; failures
    python scripts/provision_db_roles.py --verify-only
    ```
    The bootstrap connection installs extensions and creates roles, schema DDL
-   runs as the non-superuser migration role, and only `synapse_app` serves API
+   runs as the non-superuser migration role, and only `synapse_app` serves API traffic.
    **Database transport security:** for external PostgreSQL, set
    `SYNAPSE_REQUIRE_DB_TLS=true` and append `sslmode=verify-full` to bootstrap,
    migration, and runtime DSNs. Use `sslrootcert=/path/to/ca.pem` when the server
@@ -80,8 +80,15 @@ Envelope: successes `{success: true, data, request_id}`; failures
    The repository's single-host Compose topology uses a private bridge network
    and explicitly opts out because its bundled PostgreSQL container is not TLS-
    configured; that exception is not suitable for remote/shared database links.
+   **Redis transport security:** Helm deployments require an external
+   TLS-enabled Redis endpoint. Configure `REDIS_URL` with the `rediss://`
+   scheme and set `SYNAPSE_REQUIRE_REDIS_TLS=true`. The application enforces
+   certificate and hostname verification and rejects URL parameters that
+   disable either check. The bundled Compose Redis service is on a private
+   bridge network and uses an explicit local-only `false` override; never use
+   that exception for remote/shared Redis links.
 
-   traffic. The forward-only schema migration v17 installs the subject-attribution
+   The forward-only schema migration v17 installs the subject-attribution
    INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
    for attributed inserts and erasure deletes using the existing private
    `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex characters)
