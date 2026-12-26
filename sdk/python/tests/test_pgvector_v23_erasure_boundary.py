@@ -81,6 +81,18 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             self.run_id,
             {
                 "schema_version": 1,
+                "event_id": "v23_started_" + uuid.uuid4().hex,
+                "run_id": self.run_id,
+                "event_type": RunEventType.RUN_STARTED.value,
+                "timestamp": time.time(),
+                "run_status": RunStatus.RUNNING.value,
+            },
+        )
+        self.traces.append_event(
+            self.tenant_id,
+            self.run_id,
+            {
+                "schema_version": 1,
                 "event_id": "v23_event_" + uuid.uuid4().hex,
                 "run_id": self.run_id,
                 "event_type": RunEventType.MEMORY_RETRIEVAL.value,
@@ -242,7 +254,7 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
                     (
                         self.tenant_id,
                         self.run_id,
-                        2,
+                        3,
                         duplicate_event_id,
                         RunEventType.MEMORY_RETRIEVAL.value,
                         time.time(),
