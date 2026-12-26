@@ -113,8 +113,8 @@ class TestMigrations(unittest.TestCase):
     def test_v19_v20_and_v21_migrations_remain_registered_in_order(self):
         self.assertEqual(MIGRATIONS[-3].version, 19)
         self.assertEqual(MIGRATIONS[-3].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-3].postgres)
+        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-4].postgres)
         self.assertEqual(MIGRATIONS[-2].version, 20)
         self.assertEqual(MIGRATIONS[-2].name, "durable_api_key_lifecycle_operations")
         self.assertEqual(MIGRATIONS[-1].version, 21)
@@ -124,8 +124,8 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
-        self.assertEqual(MIGRATIONS[-3].version, 18)
-        self.assertEqual(MIGRATIONS[-3].name, "database_subject_attribution_policy")
+        self.assertEqual(MIGRATIONS[-4].version, 18)
+        self.assertEqual(MIGRATIONS[-4].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-3].sqlite)
         self.assertIsNotNone(MIGRATIONS[-3].postgres)
 
@@ -368,7 +368,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 20)
+            self.assertEqual(version, 21)
         finally:
             conn.close()
 
@@ -601,7 +601,7 @@ class TestMigrations(unittest.TestCase):
 
         with patch.object(migration_module, "MIGRATIONS", original_registry):
             applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
-            self.assertEqual(applied, 1)
+            self.assertEqual(applied, 2)
             self.assertEqual(
                 run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
                 0,
@@ -669,7 +669,7 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (21, "future_schema", 1.0),
+                (22, "future_schema", 1.0),
             )
             conn.commit()
         finally:
@@ -680,7 +680,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 20)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
 
 
 
