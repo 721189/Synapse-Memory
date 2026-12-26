@@ -126,11 +126,17 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
             "embedding": [0.15] * 128,
         })
 
-        # Query tenant alpha
+        # Query tenant alpha; both alpha records must remain isolated here.
         alpha_mems = self.store.get_all_memories(tenant_id="tenant_alpha")
-        self.assertEqual(len(alpha_mems), 1)
-        self.assertEqual(alpha_mems[0]["id"], "mem_tenant_a_1")
-        self.assertEqual(alpha_mems[0]["content"], "Secret credentials for alpha team")
+        alpha_by_id = {memory["id"]: memory for memory in alpha_mems}
+        self.assertEqual(set(alpha_by_id), {"mem_tenant_a_1", "mem_a_2"})
+        self.assertEqual(
+            alpha_by_id["mem_tenant_a_1"]["content"],
+            "Secret credentials for alpha team",
+        )
+        self.assertEqual(
+            alpha_by_id["mem_a_2"]["content"], "Alpha corrected fact"
+        )
 
         # Query tenant beta
         beta_mems = self.store.get_all_memories(tenant_id="tenant_beta")
