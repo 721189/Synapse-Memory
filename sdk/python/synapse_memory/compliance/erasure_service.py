@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import hmac
 import json
+import uuid
 from datetime import datetime, timezone
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from typing import Any, Dict, List, Optional, Tuple
 
 from synapse_memory.compliance.erasure_receipt import (
     ErasureReceiptSigner,
     build_receipt_payload,
     canonicalize_receipt_payload,
+    verify_signed_receipt,
 )
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
@@ -51,8 +55,15 @@ class SubjectErasureService:
         refs = self.keyring.derive_candidates(tenant_id, subject_id)
         tombstone_ref = self.keyring.derive_tombstone_ref(tenant_id, subject_id)
         requested_at = datetime.now(timezone.utc)
+        # Use one receipt identifier across the transaction and recovery path.
+        # If COMMIT succeeds server-side but its acknowledgement is lost, the
+        # follow-up transaction can find and verify the already committed receipt
+        # instead of appending a contradictory PARTIAL receipt.
+        receipt_id = "ers_" + uuid.uuid4().hex
         try:
-            receipt = self._execute_transaction(tenant_id, refs, tombstone_ref, requested_at)
+            receipt = self._execute_transaction(
+                tenant_id, refs, tombstone_ref, requested_at, receipt_id
+            )
             return {
                 "status": receipt["payload"]["status"],
                 "receipt": receipt,
@@ -67,11 +78,13 @@ class SubjectErasureService:
                 raise
             code = exc.code if isinstance(exc, ErasureOperationError) else "operation_failed"
             try:
-                receipt = self._record_partial_receipt(tenant_id, refs[0], requested_at, code)
+                receipt = self._record_partial_receipt(
+                    tenant_id, refs[0], requested_at, code, receipt_id
+                )
             except Exception:
                 raise ErasureOperationError("receipt_persistence_failed") from None
             return {
-                "status": "PARTIAL",
+                "status": receipt["payload"]["status"],
                 "receipt": receipt,
                 "receipt_hash": receipt["payload_sha256"],
             }
@@ -673,7 +686,7 @@ class SubjectErasureService:
 
     def _execute_transaction(
         self, tenant_id: str, subject_refs: Tuple[str, ...],
-        tombstone_ref: str, requested_at: datetime
+        tombstone_ref: str, requested_at: datetime, receipt_id: str
     ) -> Dict[str, Any]:
         conn = cur = None
         try:
@@ -788,6 +801,7 @@ class SubjectErasureService:
                 previous_receipt_hash=previous_hash,
                 requested_at=requested_at,
                 completed_at=completed_at,
+                receipt_id=receipt_id,
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
             if self.is_postgres:
@@ -818,13 +832,51 @@ class SubjectErasureService:
             if conn is not None:
                 self._release(conn, cur)
 
+    def _load_receipt_by_id(
+        self, cur: Any, tenant_id: str, receipt_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Load and cryptographically verify a receipt after an uncertain COMMIT."""
+        p = self._placeholder()
+        cur.execute(
+            f"SELECT payload_json, payload_sha256, signing_key_id, signature "
+            f"FROM erasure_receipts WHERE tenant_id = {p} AND receipt_id = {p}",
+            (tenant_id, receipt_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        payload_json = self._row_value(row, 0, "payload_json")
+        payload = json.loads(payload_json) if isinstance(payload_json, str) else payload_json
+        receipt = {
+            "payload": payload,
+            "payload_sha256": self._row_value(row, 1, "payload_sha256"),
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": self._row_value(row, 2, "signing_key_id"),
+            "signature": self._row_value(row, 3, "signature"),
+        }
+        if payload.get("receipt_id") != receipt_id:
+            raise ErasureOperationError("receipt_persistence_failed")
+        verify_signed_receipt(
+            receipt,
+            Ed25519PublicKey.from_public_bytes(self.signer.public_key_bytes()),
+            expected_tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
+        )
+        return receipt
+
     def _record_partial_receipt(
-        self, tenant_id: str, subject_ref: str, requested_at: datetime, error_code: str
+        self, tenant_id: str, subject_ref: str, requested_at: datetime,
+        error_code: str, receipt_id: str
     ) -> Dict[str, Any]:
         conn = cur = None
         try:
             conn, cur = self._open(tenant_id)
             previous_hash = self._lock_chain_head(cur, tenant_id)
+            # The prior transaction may have committed even if its client lost
+            # the COMMIT acknowledgement. Re-check only after acquiring the same
+            # tenant chain lock, which serializes this check with that outcome.
+            committed = self._load_receipt_by_id(cur, tenant_id, receipt_id)
+            if committed is not None:
+                return committed
             payload = build_receipt_payload(
                 tenant_ref=self.keyring.derive_tenant_ref(tenant_id),
                 subject_ref=subject_ref,
@@ -844,6 +896,7 @@ class SubjectErasureService:
                 previous_receipt_hash=previous_hash,
                 requested_at=requested_at,
                 completed_at=datetime.now(timezone.utc),
+                receipt_id=receipt_id,
                 error_codes=(error_code if error_code in {
                     "storage_unavailable", "trace_metadata_invalid",
                     "verification_failed", "receipt_persistence_failed",
