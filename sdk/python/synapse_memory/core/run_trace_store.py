@@ -570,7 +570,7 @@ class RunTraceStore:
                     })
                     marks = ", ".join(p for _ in evidence_ids)
                     cur.execute(
-                        f"SELECT id, subject_ref, created_at, token_cost, supersedes, "
+                        f"SELECT id, subject_ref, created_at, supersedes, "
                         f"superseded_by, source_type, source_id, observed_at, valid_from, "
                         f"valid_until, trust_level, supersession_reason, retracted_at, "
                         f"retraction_reason FROM memories "
