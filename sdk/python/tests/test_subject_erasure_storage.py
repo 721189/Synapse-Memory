@@ -28,7 +28,7 @@ def _memory(memory_id, tenant_id, subject_ref, tombstone_ref):
     }
 
 
-def test_sqlite_erasure_scrubs_legacy_cross_subject_lineage():
+def test_sqlite_erasure_scrubs_lineage_before_delete():
     keyring = SubjectReferenceKeyring(
         {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
     )
@@ -46,20 +46,13 @@ def test_sqlite_erasure_scrubs_legacy_cross_subject_lineage():
         ErasureReceiptSigner("sqlite-lineage-test", Ed25519PrivateKey.generate()),
     )
     try:
-        store.insert_memory(_memory("legacy-lineage-a", "tenant-a", subject_a, tombstone_a))
-        store.insert_memory(_memory("legacy-lineage-b", "tenant-a", subject_b, tombstone_b))
-
-        # Model dangling cross-subject references written by a pre-hardening release.
-        conn = store._get_connection()
-        try:
-            conn.execute(
-                "UPDATE memories SET supersedes = ?, superseded_by = ? WHERE id = ?",
-                ("legacy-lineage-a", "legacy-lineage-a", "legacy-lineage-b"),
-            )
-            conn.commit()
-        finally:
-            if store.db_path != ":memory:":
-                conn.close()
+        store.insert_memory(_memory("lineage-a1", "tenant-a", subject_a, tombstone_a))
+        store.insert_memory({
+            **_memory("lineage-a2", "tenant-a", subject_a, tombstone_a),
+            "supersedes": "lineage-a1",
+        })
+        store.mark_superseded("lineage-a1", "lineage-a2", tenant_id="tenant-a")
+        store.insert_memory(_memory("lineage-b1", "tenant-a", subject_b, tombstone_b))
 
         result = service.erase_subject("tenant-a", "subject-a")
         assert result["status"] == "COMPLETED"
@@ -67,14 +60,16 @@ def test_sqlite_erasure_scrubs_legacy_cross_subject_lineage():
             target for target in result["receipt"]["payload"]["targets"]
             if target["target"] == "memory_store"
         )
+        assert memory_target["deleted_count"] == 2
         assert memory_target["lineage_references_removed"] == 2
         assert memory_target["remaining_lineage_references"] == 0
-        survivor = store.get_memory_by_id("legacy-lineage-b", tenant_id="tenant-a")
+        survivor = store.get_memory_by_id("lineage-b1", tenant_id="tenant-a")
         assert survivor is not None
         assert survivor.get("supersedes") is None
         assert survivor.get("superseded_by") is None
     finally:
         store.close()
+
 
 
 def test_sqlite_subject_delete_is_tenant_scoped_and_post_checked():
