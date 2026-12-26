@@ -58,6 +58,36 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
+    def test_postgres_drill_validates_source_and_runtime_tls_dsns(self):
+        from unittest.mock import call, patch
+
+        with patch.object(drill, "validate_postgres_dsn") as validate:
+            drill._validate_postgres_drill_dsn_pair(
+                "postgresql://backup@db.example/source?sslmode=verify-full",
+                "postgresql://synapse_app@db.example/source?sslmode=verify-full",
+            )
+        self.assertEqual(
+            validate.call_args_list,
+            [
+                call("postgresql://backup@db.example/source?sslmode=verify-full"),
+                call("postgresql://synapse_app@db.example/source?sslmode=verify-full"),
+            ],
+        )
+
+    def test_postgres_drill_dsn_validation_fails_closed(self):
+        from unittest.mock import patch
+
+        with patch.object(
+            drill, "validate_postgres_dsn",
+            side_effect=RuntimeError("sslmode=verify-full is required"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "verify-full"):
+                drill._validate_postgres_drill_dsn_pair(
+                    "postgresql://backup@db.example/source",
+                    "postgresql://synapse_app@db.example/source",
+                )
+
+
     def test_postgres_restore_strips_only_newer_session_timeout_setting(self):
         from unittest.mock import patch
 
