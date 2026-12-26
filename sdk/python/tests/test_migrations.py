@@ -130,8 +130,8 @@ class TestMigrations(unittest.TestCase):
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-5].version, 18)
         self.assertEqual(MIGRATIONS[-5].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-4].postgres)
+        self.assertIsNotNone(MIGRATIONS[-5].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-5].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
