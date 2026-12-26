@@ -1,6 +1,7 @@
 """Unit tests for PostgreSQL connection-pool security cleanup."""
 import unittest
 
+import synapse_memory.core.pgvector_db as pgvector_module
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore, _safe_database_error_label
 
 
@@ -48,6 +49,23 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
         store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
         store._pool = pool
         return store
+
+    def test_direct_connection_uses_bounded_timeout_when_pool_unavailable(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        connection = Mock()
+        driver = SimpleNamespace(connect=Mock(return_value=connection))
+        store = self.make_store(None)
+        store.connection_string = "postgresql://runtime.invalid/db"
+
+        with patch.object(pgvector_module, "psycopg2", driver):
+            result = store._get_connection()
+
+        driver.connect.assert_called_once_with(
+            "postgresql://runtime.invalid/db", connect_timeout=5
+        )
+        self.assertIs(result, connection)
 
     def test_database_error_label_uses_safe_root_cause_and_sqlstate(self):
         class FakePgError(Exception):
