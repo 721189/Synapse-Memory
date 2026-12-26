@@ -226,11 +226,33 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
             self.assertIn(
-                f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.{table} TO "{RUNTIME}"',
+                f'GRANT SELECT, INSERT, UPDATE ON TABLE public.{table} TO "{RUNTIME}"',
                 statements,
             )
             self.assertIn(
-                f'REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.{table} FROM "{RUNTIME}"',
+                f'REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.{table} FROM "{RUNTIME}"',
+                statements,
+            )
+
+    def test_trace_tables_are_not_directly_deletable_by_runtime(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            trace_tables=self.mod.TRACE_TABLES,
+        )
+        statements = [sql for _label, sql, _params in plan]
+        for table in self.mod.TRACE_TABLES:
+            self.assertIn(
+                f'GRANT SELECT, INSERT, UPDATE ON TABLE public.{table} TO "{RUNTIME}"',
+                statements,
+            )
+            self.assertIn(
+                f'REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.{table} FROM "{RUNTIME}"',
+                statements,
+            )
+            self.assertNotIn(
+                f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.{table} TO "{RUNTIME}"',
                 statements,
             )
 
