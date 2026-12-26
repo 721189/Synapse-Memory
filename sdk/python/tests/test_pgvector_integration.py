@@ -310,6 +310,19 @@ class TestPGVectorIntegration(unittest.TestCase):
                 self.assertFalse(cur.fetchone()[0])
 
                 _set_signed_auth_context(cur, organization_b)
+                # Changing only the user-settable scope GUC while retaining
+                # org B's signature must not impersonate org A.
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', %s, true)",
+                    (organization_a,),
+                )
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+                _set_signed_auth_context(cur, organization_b)
+
                 cur.execute(
                     "SELECT count(*) FROM public.synapse_auth_list_keys(%s)",
                     (organization_a,),
