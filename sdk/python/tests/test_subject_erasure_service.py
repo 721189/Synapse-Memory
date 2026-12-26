@@ -10,6 +10,7 @@ from synapse_memory.compliance.erasure_receipt import (
     verify_signed_receipt,
 )
 from synapse_memory.compliance.erasure_service import SubjectErasureService
+from synapse_memory.core.migrations_v21 import m21_memory_lineage_guard_sqlite
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.run_trace_store import RunConflictError, RunTraceStore
@@ -185,10 +186,16 @@ def test_subject_erasure_scrubs_memory_lineage_and_proves_post_check():
 
         # Simulate cross-subject lineage left by a pre-hardening release.
         with store._get_connection() as conn:
-            conn.execute(
+            cur = conn.cursor()
+            cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_insert")
+            cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_update")
+            cur.execute(
                 "UPDATE memories SET supersedes = ?, superseded_by = ? WHERE id = ?",
                 ("mem_lineage_a", "mem_lineage_a", "mem_lineage_b"),
             )
+            # Reinstall the current guard after simulating pre-v21 persisted data.
+            m21_memory_lineage_guard_sqlite(cur)
+            conn.commit()
 
         result = service.erase_subject(tenant_id, subject_a)
         assert result["status"] == "COMPLETED"
