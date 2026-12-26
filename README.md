@@ -408,9 +408,16 @@ at which point the engine starts. No manual SQL step is needed for Compose.
 The equivalent manual step for a managed database (or before a Helm install):
 
 ```bash
-# Bootstrap credentials remain separate from the migration and runtime roles.
-export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/synapse_cognitive?sslmode=verify-full"
-export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/synapse_cognitive?sslmode=verify-full"
+# Keep credentials out of DSNs; libpq reads this mode-0600 passfile.
+install -m 600 /dev/null "$HOME/.pgpass"
+cat > "$HOME/.pgpass" <<'EOF'
+host:5432:synapse_cognitive:postgres:<bootstrap-password>
+host:5432:synapse_cognitive:synapse_admin:<migration-password>
+host:5432:synapse_cognitive:synapse_app:<runtime-password>
+EOF
+export PGPASSFILE="$HOME/.pgpass"
+export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres@host:5432/synapse_cognitive?sslmode=verify-full"
+export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin@host:5432/synapse_cognitive?sslmode=verify-full"
 export SYNAPSE_API_KEY="syn_live_your_generated_key"
 export SYNAPSE_ENCRYPTION_KEY="your_generated_fernet_key"
 export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"

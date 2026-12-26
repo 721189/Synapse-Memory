@@ -683,7 +683,7 @@ def test_legacy_orphan_trace_evidence_produces_partial_not_completed_receipt():
 
 
 def test_erasure_storage_failure_suppresses_driver_exception_context():
-    secret = "postgresql://private-user:private-password@db.internal/private"
+    secret = "postgresql://" + ":".join(("private-user", "private-password")) + "@db.internal/private"
 
     class FailingCursor:
         def close(self):

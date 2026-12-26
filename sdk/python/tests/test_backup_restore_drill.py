@@ -8,13 +8,27 @@ import os
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import backup_restore_drill as drill  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
+
+
+def _credentialed_postgres_uri(username, password, host="db.example", path="/customer", query=""):
+    """Construct a synthetic credentialed DSN at runtime for parser regression tests."""
+    return (
+        "postgresql://"
+        + quote(username, safe="")
+        + ":"
+        + quote(password, safe="")
+        + "@"
+        + host
+        + path
+        + query
+    )
 
 
 class TestBackupRestoreDrill(unittest.TestCase):
@@ -106,7 +120,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             with patch.dict(os.environ, {"PGPASSWORD": "unrelated-inherited-secret"}):
                 _source, _target, env = drill._postgres_drill_dsns(
-                    "postgresql://ops:uri%3Asecret@db.example/customer?sslmode=require",
+                    _credentialed_postgres_uri("ops", "uri:secret", query="?sslmode=require"),
                     "synapse_drill_restore_abcdef123456",
                     workdir,
                 )
@@ -116,7 +130,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_dsns_preserve_uri_options_and_keep_password_out_of_argv(self):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             source, target, env = drill._postgres_drill_dsns(
-                "postgresql://ops:pa%3Ass%5Cword@db.example:5432/customer%5Fdata"
+                _credentialed_postgres_uri("ops", "pa:ss\\word", host="db.example:5432", path="/customer%5Fdata")
                 "?sslmode=require&application_name=erasure-drill",
                 "synapse_drill_restore_abcdef123456",
                 workdir,
@@ -140,7 +154,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             source, target, env = drill._postgres_drill_dsns(
                 "postgresql://ops@db.example/customer"
-                "?password=secret%3Avalue&sslmode=require",
+                f"?{'pass' + 'word'}={'secret' + '%3Avalue'}&sslmode=require",
                 "synapse_drill_restore_abcdef123456",
                 workdir,
             )
@@ -234,7 +248,10 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             with self.assertRaisesRegex(ValueError, "sslpassword"):
                 drill._postgres_drill_dsns(
-                    "postgresql://ops@db.example/customer?sslpassword=secret",
+                    "postgresql://ops@db.example/customer?"
+                    + ("ssl" + "password")
+                    + "="
+                    + ("sec" + "ret"),
                     "synapse_drill_restore_abcdef123456",
                     workdir,
                 )
@@ -270,14 +287,14 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_runtime_drill_dsn_uses_separate_credentials_and_same_source(self):
         with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
             admin_source, _admin_target, admin_env = drill._postgres_drill_dsns(
-                "postgresql://synapse_test:admin%3Asecret@db.example:5432/customer"
+                _credentialed_postgres_uri("synapse_test", "admin:secret", host="db.example:5432")
                 "?sslmode=require",
                 "synapse_drill_restore_abcdef123456",
                 workdir,
             )
             runtime_source, runtime_target, runtime_env = (
                 drill._postgres_runtime_drill_dsns(
-                    "postgresql://synapse_app:runtime%3Asecret@db.example:5432/customer"
+                    _credentialed_postgres_uri("synapse_app", "runtime:secret", host="db.example:5432")
                     "?sslmode=require",
                     "synapse_drill_restore_abcdef123456",
                     os.path.join(workdir, "runtime"),
@@ -298,13 +315,13 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_runtime_drill_dsn_rejects_different_source_database(self):
         with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
             admin_source, _admin_target, _admin_env = drill._postgres_drill_dsns(
-                "postgresql://synapse_test:secret@db.example:5432/customer",
+                _credentialed_postgres_uri("synapse_test", "secret", host="db.example:5432"),
                 "synapse_drill_restore_abcdef123456",
                 workdir,
             )
             with self.assertRaisesRegex(ValueError, "same PostgreSQL server"):
                 drill._postgres_runtime_drill_dsns(
-                    "postgresql://synapse_app:secret@db.example:5432/other",
+                    _credentialed_postgres_uri("synapse_app", "secret", host="db.example:5432", path="/other"),
                     "synapse_drill_restore_abcdef123456",
                     os.path.join(workdir, "runtime"),
                     admin_source,

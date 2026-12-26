@@ -149,7 +149,7 @@ jobs:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: synapse_test
-          POSTGRES_PASSWORD: synapse_test
+          POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: synapse_test
         ports:
           - 5432:5432
@@ -190,7 +190,6 @@ jobs:
 
       - name: Create isolated database for 3072-dimensional pgvector test
         env:
-          PGPASSWORD: synapse_test
         run: |
           createdb -h localhost -U synapse_test synapse_test_3072
           psql -h localhost -U synapse_test -d synapse_test_3072 -v ON_ERROR_STOP=1 \
@@ -199,7 +198,7 @@ jobs:
 
       - name: Provision least-privilege roles for 3072 test
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test_3072
         run: |
           python scripts/provision_db_roles.py \
             --runtime-role synapse_app \
@@ -210,7 +209,7 @@ jobs:
       - name: Migrate 3072 schema as admin role
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test_3072
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_APPLY_DB_SCHEMA: "true"
@@ -220,7 +219,7 @@ jobs:
 
       - name: Grant and verify 3072 runtime DML privileges
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test_3072
         run: |
           python scripts/provision_db_roles.py \
             --runtime-role synapse_app \
@@ -233,7 +232,7 @@ jobs:
       - name: Verify 3072-dimensional halfvec HNSW path with synthetic data
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_3072
+          DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test_3072
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_APPLY_DB_SCHEMA: "false"
@@ -245,7 +244,7 @@ jobs:
 
       - name: Provision least-privilege roles (P0-5)
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test
         run: |
           python scripts/provision_db_roles.py \
             --runtime-role synapse_app \
@@ -255,7 +254,6 @@ jobs:
 
       - name: Install required extensions (DBA step, as superuser)
         env:
-          PGPASSWORD: synapse_test
         run: |
           psql -h localhost -U synapse_test -d synapse_test -v ON_ERROR_STOP=1 \
             -c "CREATE EXTENSION IF NOT EXISTS vector;" \
@@ -264,7 +262,7 @@ jobs:
       - name: Migrate schema as the admin role (migrate-then-run topology)
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: |
           python -c "from synapse_memory.core.pgvector_db import PGVectorMemoryStore; s = PGVectorMemoryStore(connection_string='$DATABASE_URL', dimension=384, fail_closed=True); print('schema provisioned; connected =', s.is_connected)"
@@ -275,7 +273,7 @@ jobs:
 
       - name: Re-run provisioning to grant DML on the created tables (idempotency check)
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test
         run: |
           python scripts/provision_db_roles.py \
             --runtime-role synapse_app \
@@ -285,7 +283,7 @@ jobs:
 
       - name: Verify runtime-role invariant (fails the build if broken)
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test
         run: |
           python scripts/provision_db_roles.py \
             --runtime-role synapse_app --admin-role synapse_admin --verify-only
@@ -293,14 +291,13 @@ jobs:
       - name: Run PGVector Integration Tests
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test
-          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
         run: pytest sdk/python/tests/test_pgvector_integration.py sdk/python/tests/test_pgvector_v23_erasure_boundary.py -v
 
       - name: Create isolated strict-attribution PostgreSQL database
         env:
-          PGPASSWORD: synapse_test
         run: |
           createdb -h localhost -U synapse_test synapse_test_strict
           psql -h localhost -U synapse_test -d synapse_test_strict -v ON_ERROR_STOP=1 \
@@ -309,7 +306,7 @@ jobs:
 
       - name: Provision strict-attribution runtime and migration roles
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test_strict
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
@@ -323,7 +320,7 @@ jobs:
       - name: Apply current schema (v23) in strict-attribution mode
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
+          DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test_strict
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
@@ -334,7 +331,7 @@ jobs:
 
       - name: Re-verify strict-attribution runtime grants
         env:
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test_strict
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test_strict
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
@@ -350,8 +347,8 @@ jobs:
       - name: Prove runtime raw SQL cannot bypass strict attribution
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
-          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test_strict
+          DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test_strict
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test_strict
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: "true"
@@ -363,7 +360,7 @@ jobs:
       - name: Verify audit access durability on PostgreSQL runtime role
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test
           # This job uses a local ephemeral PostgreSQL container without TLS.
           SYNAPSE_REQUIRE_DB_TLS: "false"
           SYNAPSE_STORAGE_BACKEND: pgvector
@@ -384,7 +381,7 @@ jobs:
           PYTHONPATH: sdk/python
           # Runtime role DSN: schema was migrated by synapse_admin above; the
           # engine must boot with DDL disabled and prove /readiness READY.
-          DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test
           # The test service is a private local PostgreSQL container without TLS.
           SYNAPSE_REQUIRE_DB_TLS: "false"
           SYNAPSE_APPLY_DB_SCHEMA: "false"
@@ -419,8 +416,8 @@ jobs:
       - name: Verify PostgreSQL backup and erasure recovery
         env:
           PYTHONPATH: sdk/python
-          DATABASE_URL: postgresql://synapse_test:synapse_test@localhost:5432/synapse_test
-          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          DATABASE_URL: postgresql://synapse_test@localhost:5432/synapse_test
+          SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
           SYNAPSE_DB_ADMIN_ROLE: synapse_admin
           SYNAPSE_DB_RUNTIME_ROLE: synapse_app
