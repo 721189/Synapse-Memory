@@ -190,7 +190,8 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.store.mark_superseded("mem_tenant_a_1", "mem_a_2", tenant_id="tenant_alpha")
         alpha_row = self.store.get_memory_by_id("mem_tenant_a_1")
         self.assertEqual(alpha_row["superseded_by"], "mem_a_2")
-        self.assertEqual(len(self.store.get_all_memories(tenant_id="tenant_alpha")), 0)
+        alpha_memories = self.store.get_all_memories(tenant_id="tenant_alpha")
+        self.assertEqual([memory["id"] for memory in alpha_memories], ["mem_a_2"])
 
     def test_key_rotation_revokes_old_and_issues_same_scope(self):
         """Zero-downtime rotation: new key works, old key is revoked."""
