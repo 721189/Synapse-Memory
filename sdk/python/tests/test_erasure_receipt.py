@@ -214,3 +214,67 @@ def test_partial_receipt_cannot_claim_all_targets_verified_without_error():
     payload["status"] = "PARTIAL"
     with pytest.raises(ValueError, match="incomplete target"):
         canonicalize_receipt_payload(payload)
+
+def test_historical_verification_key_ring_survives_signing_key_rotation():
+    old_private_key = Ed25519PrivateKey.generate()
+    old_signer = ErasureReceiptSigner("signing-key-1", old_private_key)
+    old_receipt = old_signer.sign(_payload())
+
+    new_private_key = Ed25519PrivateKey.generate()
+    verify_keys = {
+        "signing-key-1": base64.b64encode(old_signer.public_key_bytes()).decode("ascii")
+    }
+    rotated_signer = ErasureReceiptSigner.from_env({
+        "SYNAPSE_ERASURE_SIGNING_KEY_ID": "signing-key-2",
+        "SYNAPSE_ERASURE_SIGNING_KEY": base64.b64encode(
+            new_private_key.private_bytes_raw()
+        ).decode("ascii"),
+        "SYNAPSE_ERASURE_VERIFY_KEYS": json.dumps(verify_keys),
+    })
+
+    old_digest = verify_signed_receipt(
+        old_receipt,
+        rotated_signer.public_key_for(old_receipt["signing_key_id"]),
+        expected_tenant_ref="tr1:" + "b" * 64,
+    )
+    new_receipt = rotated_signer.sign(_payload())
+    assert old_digest == old_receipt["payload_sha256"]
+    assert old_receipt["signing_key_id"] == "signing-key-1"
+    assert new_receipt["signing_key_id"] == "signing-key-2"
+    assert verify_signed_receipt(
+        new_receipt,
+        rotated_signer.public_key_for(new_receipt["signing_key_id"]),
+    ) == new_receipt["payload_sha256"]
+
+
+def test_verification_key_ring_rejects_duplicate_key_ids():
+    private_key = Ed25519PrivateKey.generate()
+    public_b64 = base64.b64encode(
+        ErasureReceiptSigner("active", private_key).public_key_bytes()
+    ).decode("ascii")
+    with pytest.raises(RuntimeError, match="SYNAPSE_ERASURE_VERIFY_KEYS"):
+        ErasureReceiptSigner.from_env({
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID": "active",
+            "SYNAPSE_ERASURE_SIGNING_KEY": base64.b64encode(
+                private_key.private_bytes_raw()
+            ).decode("ascii"),
+            "SYNAPSE_ERASURE_VERIFY_KEYS": (
+                '{"retired":"' + public_b64 + '","retired":"' + public_b64 + '"}'
+            ),
+        })
+
+
+def test_verification_key_ring_rejects_mismatched_active_key_id():
+    active = Ed25519PrivateKey.generate()
+    conflicting = Ed25519PrivateKey.generate()
+    active_b64 = base64.b64encode(
+        ErasureReceiptSigner("active", conflicting).public_key_bytes()
+    ).decode("ascii")
+    with pytest.raises(ValueError, match="conflicts"):
+        ErasureReceiptSigner.from_env({
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID": "active",
+            "SYNAPSE_ERASURE_SIGNING_KEY": base64.b64encode(
+                active.private_bytes_raw()
+            ).decode("ascii"),
+            "SYNAPSE_ERASURE_VERIFY_KEYS": json.dumps({"active": active_b64}),
+        })
