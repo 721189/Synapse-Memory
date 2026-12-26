@@ -187,6 +187,7 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
             self.engine,
             r'- name: SYNAPSE_REQUIRE_DB_TLS\s+value: "true"',
         )
+        self.assertEqual(self.engine.count("- name: SYNAPSE_REQUIRE_REDIS_TLS"), 1)
         self.assertIn("?sslmode=verify-full", self.engine)
         self.assertRegex(
             self.engine,
