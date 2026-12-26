@@ -89,6 +89,8 @@ FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES"
 
 AUTH_TABLES = ("api_keys", "auth_audit_logs", "auth_key_operations")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
+TRACE_REQUIRED_PRIVILEGES = ("SELECT", "INSERT", "UPDATE")
+TRACE_FORBIDDEN_PRIVILEGES = ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 # Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
 # insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
 MUTABLE_STATE_TABLES = ()
@@ -324,11 +326,11 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
         stmts += [
             (f"runtime: strip every existing privilege on {table}",
              f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant tenant-scoped DML on {table}",
-             "GRANT " + ", ".join(RUNTIME_TABLE_PRIVILEGES)
+            (f"runtime: grant tenant-scoped trace access on {table}",
+             "GRANT " + ", ".join(TRACE_REQUIRED_PRIVILEGES)
              + f" ON TABLE public.{table} TO " + rt, ()),
-            (f"runtime: revoke forbidden privileges on {table}",
-             "REVOKE " + ", ".join(FORBIDDEN_TABLE_PRIVILEGES)
+            (f"runtime: revoke destructive trace privileges on {table}",
+             "REVOKE " + ", ".join(TRACE_FORBIDDEN_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
     for table in append_only_tables:
@@ -493,11 +495,11 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                                     + " on public." + table)
     if trace_table_privs is not None:
         for table, perms in trace_table_privs.items():
-            for priv in RUNTIME_TABLE_PRIVILEGES:
+            for priv in TRACE_REQUIRED_PRIVILEGES:
                 if not perms.get(priv):
                     failures.append(runtime_role + ": missing required " + priv
                                     + " on public." + table)
-            for priv in FORBIDDEN_TABLE_PRIVILEGES:
+            for priv in TRACE_FORBIDDEN_PRIVILEGES:
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
@@ -1080,6 +1082,28 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 (),
             ) if schema_ledger and schema_ledger[0] else None
             schema_version = int(schema_version_row[0]) if schema_version_row else 0
+            if schema_version >= 22:
+                run_delete_function = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                    "FROM pg_catalog.pg_proc p "
+                    "WHERE p.oid = pg_catalog.to_regprocedure('public.synapse_delete_agent_run(text,text)')",
+                    (runtime_role,),
+                )
+                if (
+                    not run_delete_function or not bool(run_delete_function[0])
+                    or run_delete_function[1] != admin_role
+                    or list(run_delete_function[2] or []) != ["search_path=pg_catalog"]
+                    or not bool(run_delete_function[3]) or bool(run_delete_function[4])
+                ):
+                    failures.append(
+                        "public.synapse_delete_agent_run(text,text) must be migration-owned, "
+                        "SECURITY DEFINER, fixed-search-path, runtime-executable, and not executable by PUBLIC"
+                    )
             if schema_version >= 20:
                 operation_table = _fetchone(
                     cur,
@@ -1261,7 +1285,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
-                for priv in RUNTIME_TABLE_PRIVILEGES + FORBIDDEN_TABLE_PRIVILEGES:
+                for priv in TRACE_REQUIRED_PRIVILEGES + TRACE_FORBIDDEN_PRIVILEGES:
                     row = _fetchone(
                         cur,
                         "SELECT has_table_privilege(%s, %s, %s)",
