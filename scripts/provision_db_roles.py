@@ -198,6 +198,25 @@ VERIFY_DEFAULT_SEQUENCE_PRIVS_SQL = (
     "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
     "ORDER BY 3, 1, 2"
 )
+VERIFY_TRACE_METADATA_GUARD_SQL = (
+    "SELECT t.tgenabled, t.tgtype, "
+    "ARRAY(SELECT a.attname FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
+    "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+    "ORDER BY a.attname), pg_catalog.pg_get_userbyid(c.relowner), "
+    "p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+    "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+    "pg_catalog.acldefault('f', p.proowner))) acl "
+    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, t.tgqual IS NULL "
+    "FROM pg_catalog.pg_trigger t "
+    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+    "WHERE n.nspname = 'public' AND c.relname = 'agent_run_events' "
+    "AND t.tgname = 'trg_agent_run_event_metadata_guard' AND NOT t.tgisinternal"
+)
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname, p.prosecdef, p.proconfig, "
     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
@@ -1540,6 +1559,47 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "public.synapse_json_has_duplicate_object_keys(json) must be "
                         "migration-owned, SECURITY INVOKER, fixed-search-path, and "
                         "unavailable to PUBLIC and runtime role"
+                    )
+
+            if schema_version >= 24:
+                metadata_guard = _fetchone(
+                    cur, VERIFY_TRACE_METADATA_GUARD_SQL, (runtime_role,)
+                )
+                metadata_guard_source = metadata_guard[12] if metadata_guard else ""
+                if (
+                    not metadata_guard
+                    or metadata_guard[0] not in {"O", "A"}
+                    or int(metadata_guard[1]) != 23
+                    or list(metadata_guard[2] or []) != ["metadata_json"]
+                    or metadata_guard[3] != admin_role
+                    or not bool(metadata_guard[4])
+                    or metadata_guard[5] != admin_role
+                    or list(metadata_guard[6] or []) != ["search_path=pg_catalog"]
+                    or bool(metadata_guard[7])
+                    or bool(metadata_guard[8])
+                    or metadata_guard[9] != "synapse_validate_agent_run_event_metadata"
+                    or not bool(metadata_guard[10])
+                    or metadata_guard[11] != ""
+                    or not bool(metadata_guard[13])
+                    or not all(
+                        fragment in str(metadata_guard_source)
+                        for fragment in (
+                            "session_user::text <>",
+                            "session_user::text <> '" + runtime_role + "'",
+                            "public.synapse_tenant_context_valid(NEW.tenant_id::text)",
+                            "public.synapse_json_has_duplicate_object_keys(v_document)",
+                            "pg_catalog.octet_length",
+                            "memory_evidence",
+                            "FROM public.memories AS m",
+                            "m.tenant_id::text = NEW.tenant_id::text",
+                            "RETURN NEW",
+                        )
+                    )
+                ):
+                    failures.append(
+                        "schema v24 agent-run metadata trigger must be enabled, "
+                        "migration-owned, fixed-search-path, runtime/PUBLIC-inaccessible, "
+                        "and enforce signed tenant/evidence checks"
                     )
 
             append_only_table_privs = {}
