@@ -52,7 +52,7 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
     cur.execute(
         f"""
         CREATE TRIGGER trg_synapse_memory_lineage_guard_update
-        BEFORE UPDATE OF supersedes, superseded_by ON memories
+        BEFORE UPDATE OF tenant_id, tombstone_ref, supersedes, superseded_by ON memories
         WHEN {guard}
         BEGIN
             SELECT RAISE(ABORT, 'memory_lineage_subject_violation');
@@ -211,7 +211,7 @@ def m21_memory_lineage_guard_postgres(
     cur.execute(
         """
         CREATE TRIGGER trg_synapse_memory_lineage_guard
-        BEFORE INSERT OR UPDATE OF supersedes, superseded_by OR DELETE
+        BEFORE INSERT OR UPDATE OF tenant_id, tombstone_ref, supersedes, superseded_by OR DELETE
         ON public.memories
         FOR EACH ROW
         EXECUTE FUNCTION public.synapse_guard_memory_lineage()
@@ -245,7 +245,7 @@ def m21_memory_lineage_guard_postgres(
     if (
         enabled != "A"
         or int(trigger_type) != 31
-        or "UPDATE OF supersedes, superseded_by" not in definition
+        or "UPDATE OF tenant_id, tombstone_ref, supersedes, superseded_by" not in definition
         or "DELETE" not in definition
         or not bool(security_definer)
         or not config
