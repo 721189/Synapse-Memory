@@ -150,6 +150,7 @@ class TestPGVectorIntegration(unittest.TestCase):
         version = max(m.version for m in migrations_module.MIGRATIONS) + 1
         name = "test_transactional_recovery_" + uuid.uuid4().hex
         table = "migration_recovery_" + uuid.uuid4().hex
+
         def interrupted(cur):
             cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
             cur.execute(f"INSERT INTO {table} (id) VALUES (1)")
