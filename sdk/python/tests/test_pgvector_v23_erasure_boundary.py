@@ -13,7 +13,10 @@ except ImportError:  # pragma: no cover - exercised by minimal SQLite-only insta
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+from synapse_memory.compliance.erasure_receipt import (
+    ErasureReceiptSigner,
+    verify_signed_receipt,
+)
 from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
