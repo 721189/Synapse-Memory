@@ -735,7 +735,11 @@ def test_trace_evidence_is_scrubbed_before_subject_memory_hard_delete(monkeypatc
         observed = {"called": False}
 
         def assert_memory_still_exists(cur, current_tenant, memory_ids, subject_refs):
-            assert store.get_memory_by_id(memory_id, tenant_id=tenant_id) is not None
+            cur.execute(
+                "SELECT id FROM memories WHERE tenant_id = ? AND id = ?",
+                (tenant_id, memory_id),
+            )
+            assert cur.fetchone() is not None
             observed["called"] = True
             return original_scrub(cur, current_tenant, memory_ids, subject_refs)
 
