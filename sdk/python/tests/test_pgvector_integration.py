@@ -28,6 +28,7 @@ import synapse_memory.core.migrations as migrations_module
 from synapse_memory.core.migrations import Migration, run_migrations
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
+    RunNotFoundError,
     RunTraceError,
     RunTraceStore,
 )
@@ -2200,14 +2201,11 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.close()
 
         runtime = self._runtime_store()
-        try:
-            self.assertTrue(RunTraceStore(runtime).delete_run(tenant, run_id))
-            with self.assertRaises(RunNotFoundError):
-                RunTraceStore(runtime).get_run(tenant, run_id)
-            self.assertEqual(RunTraceStore(runtime).list_events(tenant, run_id), [])
-        finally:
-            # The test already deleted the run through the runtime path.
-            pass
+        runtime_traces = RunTraceStore(runtime)
+        self.assertTrue(runtime_traces.delete_run(tenant, run_id))
+        with self.assertRaises(RunNotFoundError):
+            runtime_traces.get_run(tenant, run_id)
+        self.assertEqual(runtime_traces.list_events(tenant, run_id), [])
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
