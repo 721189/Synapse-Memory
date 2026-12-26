@@ -3017,12 +3017,15 @@ class SecurityManager:
                 raise ValueError(
                     "Global API-key listing cannot be combined with an organization filter."
                 )
+            if not system_scope and organization_id == "*":
+                raise ValueError(
+                    "Wildcard organization filters require explicit system_scope=True."
+                )
             if (
                 not system_scope
                 and (
                     not isinstance(organization_id, str)
                     or not organization_id.strip()
-                    or organization_id == "*"
                 )
             ):
                 raise PermissionError(
