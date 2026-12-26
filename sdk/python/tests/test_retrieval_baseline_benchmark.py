@@ -16,6 +16,23 @@ PACKING_STRESS_DATASET = SDK_ROOT / "benchmark" / "packing_stress_dataset.json"
 
 
 class TestRetrievalBaselineBenchmark(unittest.TestCase):
+    def test_benchmark_token_cost_matches_production_estimator(self):
+        sys.path.insert(0, str(SDK_ROOT))
+        sys.path.insert(0, str(SDK_ROOT / "benchmark"))
+        from retrieval_baselines import _estimate_tokens
+        from synapse_memory.core.memory_manager import estimate_token_cost
+
+        samples = (
+            "A short English memory with ordinary words.",
+            "def build_context(query: str) -> list[str]: return [query]",
+            "東京で開催された会議の要約と決定事項。",
+            "User prefers concise answers — remember this: 🧠",
+            "word\tseparated\ntext with punctuation!!!",
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(_estimate_tokens(sample), estimate_token_cost(sample))
+
     def test_cli_writes_measured_results_and_checks_safety_invariants(self):
         with tempfile.TemporaryDirectory(prefix="synapse-benchmark-test-") as temp_dir:
             output_path = Path(temp_dir) / "results.json"
@@ -62,6 +79,7 @@ class TestRetrievalBaselineBenchmark(unittest.TestCase):
             data = json.loads(output_path.read_text(encoding="utf-8"))
 
             self.assertEqual(data["benchmark"], "synapse_retrieval_baselines")
+            self.assertIn("memory_manager.estimate_token_cost", data["configuration"]["token_estimator"])
             self.assertEqual(data["dataset"]["document_count"], 25)
             self.assertEqual(data["dataset"]["query_count"], 14)
             self.assertFalse(data["environment"]["embedding_is_semantic"])

@@ -33,6 +33,7 @@ from synapse_memory.core.knapsack_packer import KnapsackPacker
 from retrieval_baselines import (
     _SentenceTransformerBenchmarkEmbedder,
     _estimate_tokens,
+    _token_estimator_description,
     _latency_summary,
     _pack,
     _rank_documents,
@@ -656,6 +657,7 @@ def evaluate(
             "top_k": top_k,
             "candidate_k": candidate_k,
             "token_budget": token_budget,
+            "token_estimator": _token_estimator_description(),
             "session_text": "session date plus role/content turns; annotation-only has_answer flags are never passed to the embedder or ranker",
             "future_leakage_rule": "Exclude every session later than question_date; fail if any reviewed evidence session is missing after this filter.",
             "packing_input": "same hybrid-ranked candidate list per query; top_k_fit uses only the first top_k; other packers use the first candidate_k",

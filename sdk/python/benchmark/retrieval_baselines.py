@@ -39,6 +39,7 @@ from synapse_memory.core.embedder import SynapseEmbedder
 from synapse_memory.core.hybrid_search import HybridSearch
 from synapse_memory.core.knapsack_packer import KnapsackPacker
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+from synapse_memory.core.memory_manager import estimate_token_cost
 
 
 def _percentile(values: Sequence[float], percentile: float) -> float:
@@ -70,8 +71,25 @@ def _latency_summary(values: Sequence[float]) -> Dict[str, Any]:
 
 
 def _estimate_tokens(text: str) -> int:
-    """Use the same lightweight word-count estimator as this benchmark family."""
-    return max(15, int(len(text.split()) * 1.3) + 8)
+    """Use the production estimator so benchmark budgets match SDK packing costs."""
+    return estimate_token_cost(text)
+
+
+def _token_estimator_description() -> str:
+    """Describe the exact production estimator branch active in this process."""
+    try:
+        import tiktoken  # type: ignore
+
+        tiktoken.get_encoding("cl100k_base")
+    except Exception:
+        return (
+            "synapse_memory.core.memory_manager.estimate_token_cost: "
+            "max(15, int(len(text) / 4) + 10) character-count fallback"
+        )
+    return (
+        "synapse_memory.core.memory_manager.estimate_token_cost: "
+        "max(15, cl100k_base token count + 8)"
+    )
 
 
 def _distribution_version(name: str) -> Optional[str]:
@@ -818,7 +836,7 @@ def run_benchmark(
                         "top_k": top_k,
                         "candidate_k": candidate_k,
                         "token_budget": token_budget,
-                        "token_estimator": "max(15, int(word_count * 1.3) + 8)",
+                        "token_estimator": _token_estimator_description(),
                         "tie_breaking": "descending score, then ascending document id",
                     },
                     "methodology": {
