@@ -43,6 +43,59 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
+    def test_postgres_restore_strips_only_newer_session_timeout_setting(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="pg-restore-test-") as workdir:
+            dump = os.path.join(workdir, "backup.dump")
+            open(dump, "wb").close()
+            restored = {}
+
+            def fake_run(args, **kwargs):
+                if args[0] == "pg_restore":
+                    output = args[args.index("--file") + 1]
+                    with open(output, "w", encoding="utf-8") as handle:
+                        handle.write(
+                            "SET transaction_timeout = 0;\\n"
+                            "SET statement_timeout = 0;\\n"
+                            "CREATE TABLE public.probe (id integer);\\n"
+                        )
+                elif args[0] == "psql":
+                    sql_path = args[args.index("-f") + 1]
+                    with open(sql_path, encoding="utf-8") as handle:
+                        restored["sql"] = handle.read()
+                    restored["args"] = args
+                else:
+                    self.fail("unexpected restore executable: " + args[0])
+
+            with patch.object(drill.subprocess, "run", side_effect=fake_run):
+                drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
+
+            self.assertNotIn("transaction_timeout", restored["sql"])
+            self.assertIn("SET statement_timeout = 0;", restored["sql"])
+            self.assertIn("CREATE TABLE public.probe", restored["sql"])
+            self.assertIn("ON_ERROR_STOP=1", restored["args"])
+
+    def test_postgres_restore_rejects_repeated_timeout_preamble(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="pg-restore-test-") as workdir:
+            dump = os.path.join(workdir, "backup.dump")
+            open(dump, "wb").close()
+
+            def fake_run(args, **kwargs):
+                if args[0] == "pg_restore":
+                    output = args[args.index("--file") + 1]
+                    with open(output, "w", encoding="utf-8") as handle:
+                        handle.write(
+                            "SET transaction_timeout = 0;\\n"
+                            "SET transaction_timeout = 0;\\n"
+                        )
+
+            with patch.object(drill.subprocess, "run", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "repeated transaction_timeout"):
+                    drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
+
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
