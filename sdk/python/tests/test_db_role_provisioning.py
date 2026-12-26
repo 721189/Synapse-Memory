@@ -289,7 +289,7 @@ class TestProvisioningContract(unittest.TestCase):
             all("REVOKE EXECUTE ON FUNCTIONS" in sql for sql in function_acl)
         )
         self.assertTrue(all("GRANT" not in sql for sql in default_privileges))
-        self.assertTrue(any(f"FROM \\"{RUNTIME}\\"" in sql for sql in default_privileges))
+        self.assertTrue(any(f'FROM "{RUNTIME}"' in sql for sql in default_privileges))
         self.assertTrue(any("FROM PUBLIC" in sql for sql in default_privileges))
         self.assertTrue(any("IN SCHEMA public" not in sql for sql in default_privileges))
         self.assertTrue(any("IN SCHEMA public" in sql for sql in default_privileges))
