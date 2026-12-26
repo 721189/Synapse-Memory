@@ -80,6 +80,16 @@ class TestRunTraceStore(unittest.TestCase):
         self.assertTrue(traces.require_subject_attribution)
         self.assertTrue(traces.validate_retrieval_evidence)
 
+    def test_explicit_false_flags_cannot_disable_strict_deployment_policy(self):
+        with patch.dict(os.environ, {"SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "true"}):
+            traces = RunTraceStore(
+                self.backend,
+                require_subject_attribution=False,
+                validate_retrieval_evidence=False,
+            )
+        self.assertTrue(traces.require_subject_attribution)
+        self.assertTrue(traces.validate_retrieval_evidence)
+
     def test_trace_store_rejects_invalid_strict_attribution_environment(self):
         with patch.dict(os.environ, {"SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "treu"}):
             with self.assertRaisesRegex(RuntimeError, "must be a boolean value"):
