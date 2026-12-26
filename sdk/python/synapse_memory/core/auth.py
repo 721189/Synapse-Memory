@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("SynapseSecurity")
 
+from synapse_memory.core.postgres_security import validate_postgres_dsn
+
 
 class APIKeyOperationConflict(ValueError):
     """An idempotency key was reused for a different operation or scope."""
@@ -437,6 +439,8 @@ class SecurityManager:
     ):
         self.db_path = db_path
         self.connection_string = connection_string
+        if self.connection_string:
+            validate_postgres_dsn(self.connection_string)
         self.fail_closed = fail_closed
         self._pool: Optional[Any] = None
         self._is_postgres = False
