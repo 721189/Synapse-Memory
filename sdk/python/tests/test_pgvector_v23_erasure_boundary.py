@@ -202,6 +202,10 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
                 RunEventType.RUN_STARTED.value,
             ),
             (
+                '{}',
+                "run.unknown",
+            ),
+            (
                 '{"retrieval_id":"duplicate","memory_evidence":[],'
                 '"memory_evidence":[]}',
                 RunEventType.MEMORY_RETRIEVAL.value,
