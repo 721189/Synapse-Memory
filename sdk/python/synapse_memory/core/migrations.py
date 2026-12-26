@@ -45,12 +45,16 @@ from .migrations_v20 import (
     _m20_create_operations_postgres,
     _m20_create_operations_sqlite,
 )
+from .migrations_v21 import (
+    m21_memory_lineage_guard_postgres,
+    m21_memory_lineage_guard_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 20
+CURRENT_SCHEMA_VERSION = 21
 
 
 @dataclass
@@ -1159,6 +1163,7 @@ MIGRATIONS: List[Migration] = [
     Migration(18, "database_subject_attribution_policy", m18_subject_attribution_policy_sqlite, m18_subject_attribution_policy_postgres),
     Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
     Migration(20, "durable_api_key_lifecycle_operations", _m20_create_operations_sqlite, _m20_create_operations_postgres),
+    Migration(21, "same_subject_memory_lineage_guard", m21_memory_lineage_guard_sqlite, m21_memory_lineage_guard_postgres),
 ]
 
 
