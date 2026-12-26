@@ -46,6 +46,21 @@ class TestProvisioningContract(unittest.TestCase):
             runtime_exists=True, admin_exists=True,
             has_memories_table=True, current_owner=RUNTIME)
 
+    def test_runtime_verifier_checks_v24_trace_metadata_guard(self):
+        sql = self.mod.VERIFY_TRACE_METADATA_GUARD_SQL
+        for required in (
+            "trg_agent_run_event_metadata_guard",
+            "agent_run_events",
+            "t.tgenabled",
+            "t.tgtype",
+            "metadata_json",
+            "p.prosecdef",
+            "search_path",
+            "has_function_privilege",
+            "aclexplode",
+        ):
+            self.assertIn(required, sql)
+
     def test_script_and_module_load(self):
         self.assertTrue(os.path.isfile(SCRIPT))
         self.assertTrue(hasattr(self.mod, "main"))
