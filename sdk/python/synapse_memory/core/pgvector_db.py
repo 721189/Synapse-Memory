@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
+from synapse_memory.core.postgres_security import validate_postgres_dsn
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
 from synapse_memory.core.encryption import (
@@ -109,6 +110,7 @@ class PGVectorMemoryStore:
         self.connection_string = connection_string or os.environ.get(
             "DATABASE_URL", "postgresql://synapse_admin:CHANGEME_dev_only@127.0.0.1:5432/synapse_cognitive"
         )
+        validate_postgres_dsn(self.connection_string)
         if "CHANGEME" in self.connection_string:
             if fail_closed:
                 raise RuntimeError(
