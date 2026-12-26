@@ -542,6 +542,29 @@ class SubjectErasureService:
             "remaining_hits": remaining_hits,
         }
 
+    def _scrub_lineage_references_to_ids(
+        self, cur: Any, tenant_id: str, memory_ids: List[str]
+    ) -> int:
+        """Clear every lineage pointer to rows before their DELETE triggers run."""
+        p = self._placeholder()
+        removed = 0
+        for offset in range(0, len(memory_ids), 500):
+            batch = memory_ids[offset:offset + 500]
+            marks = ", ".join(p for _ in batch)
+            cur.execute(
+                f"UPDATE memories SET supersedes = NULL "
+                f"WHERE tenant_id = {p} AND supersedes IN ({marks})",
+                (tenant_id, *batch),
+            )
+            removed += max(0, int(cur.rowcount))
+            cur.execute(
+                f"UPDATE memories SET superseded_by = NULL "
+                f"WHERE tenant_id = {p} AND superseded_by IN ({marks})",
+                (tenant_id, *batch),
+            )
+            removed += max(0, int(cur.rowcount))
+        return removed
+
     def _scrub_memory_lineage(self, cur: Any, tenant_id: str) -> Dict[str, int]:
         """Remove dangling or cross-subject lineage references within this tenant."""
         p = self._placeholder()
@@ -639,6 +662,13 @@ class SubjectErasureService:
                 )
             memory_ids = [str(self._row_value(row, 0, "id")) for row in cur.fetchall()]
 
+            # Clear links to the deletion set before DELETE. Migration v21
+            # rejects raw deletes that would orphan lineage; the tenant inventory
+            # lock above prevents a concurrent writer from recreating a link.
+            deleted_lineage_references = self._scrub_lineage_references_to_ids(
+                cur, tenant_id, memory_ids
+            )
+
             if self.is_postgres:
                 # The database trigger rejects every subject-attributed DELETE
                 # without this backend- and transaction-bound HMAC capability.
@@ -672,6 +702,7 @@ class SubjectErasureService:
                 raise ErasureOperationError("verification_failed")
 
             memory_lineage = self._scrub_memory_lineage(cur, tenant_id)
+            memory_lineage["lineage_references_removed"] += deleted_lineage_references
             trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
