@@ -91,6 +91,20 @@ AUTH_TABLES = ("api_keys", "auth_audit_logs", "auth_key_operations")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
 TRACE_REQUIRED_PRIVILEGES = ("SELECT", "INSERT", "UPDATE")
 TRACE_FORBIDDEN_PRIVILEGES = ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+TRACE_EVENT_REQUIRED_PRIVILEGES = ("SELECT", "INSERT")
+TRACE_EVENT_FORBIDDEN_PRIVILEGES = (
+    "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
+)
+TRACE_TABLE_PRIVILEGES = {
+    "agent_runs": {
+        "required": TRACE_REQUIRED_PRIVILEGES,
+        "forbidden": TRACE_FORBIDDEN_PRIVILEGES,
+    },
+    "agent_run_events": {
+        "required": TRACE_EVENT_REQUIRED_PRIVILEGES,
+        "forbidden": TRACE_EVENT_FORBIDDEN_PRIVILEGES,
+    },
+}
 # Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
 # insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
 MUTABLE_STATE_TABLES = ()
