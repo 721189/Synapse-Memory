@@ -230,7 +230,7 @@ def m24_trace_metadata_guard_postgres(
                     END IF;
                 END LOOP;
 
-                IF v_item ? 'subject_ref' AND pg_catalog.jsonb_typeof(v_item -> 'subject_ref') NOT IN ('string', 'null') THEN
+                IF v_item ? 'subject_ref' AND pg_catalog.jsonb_typeof(v_item -> 'subject_ref') IS DISTINCT FROM 'string' THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'memory evidence subject_ref has an invalid type';
                 END IF;
@@ -241,7 +241,7 @@ def m24_trace_metadata_guard_postgres(
                 END IF;
 
                 FOREACH v_key IN ARRAY ARRAY['supersedes', 'superseded_by'] LOOP
-                    IF v_item ? v_key AND pg_catalog.jsonb_typeof(v_item -> v_key) NOT IN ('string', 'null') THEN
+                    IF v_item ? v_key AND pg_catalog.jsonb_typeof(v_item -> v_key) IS DISTINCT FROM 'string' THEN
                         RAISE EXCEPTION USING ERRCODE = '22023',
                             MESSAGE = 'memory evidence lineage has an invalid type';
                     END IF;
@@ -252,15 +252,21 @@ def m24_trace_metadata_guard_postgres(
                     END IF;
                 END LOOP;
 
-                IF v_item ? 'source_type' AND v_item ->> 'source_type' NOT IN ('unspecified', 'user', 'tool', 'document', 'system', 'import') THEN
+                IF v_item ? 'source_type' AND (
+                    pg_catalog.jsonb_typeof(v_item -> 'source_type') IS DISTINCT FROM 'string'
+                    OR v_item ->> 'source_type' NOT IN ('unspecified', 'user', 'tool', 'document', 'system', 'import')
+                ) THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'memory evidence source_type is invalid';
                 END IF;
-                IF v_item ? 'trust_level' AND v_item ->> 'trust_level' NOT IN ('unverified', 'low', 'medium', 'high', 'authoritative') THEN
+                IF v_item ? 'trust_level' AND (
+                    pg_catalog.jsonb_typeof(v_item -> 'trust_level') IS DISTINCT FROM 'string'
+                    OR v_item ->> 'trust_level' NOT IN ('unverified', 'low', 'medium', 'high', 'authoritative')
+                ) THEN
                     RAISE EXCEPTION USING ERRCODE = '22023',
                         MESSAGE = 'memory evidence trust_level is invalid';
                 END IF;
-                IF v_item ? 'source_id' AND v_item -> 'source_id' <> 'null'::jsonb AND (
+                IF v_item ? 'source_id' AND (
                     pg_catalog.jsonb_typeof(v_item -> 'source_id') IS DISTINCT FROM 'string'
                     OR (v_item ->> 'source_id') !~ '^[A-Za-z0-9._:-]{1,256}$'
                 ) THEN
@@ -269,7 +275,7 @@ def m24_trace_metadata_guard_postgres(
                 END IF;
 
                 FOREACH v_key IN ARRAY ARRAY['created_at', 'observed_at', 'valid_from', 'valid_until', 'retracted_at'] LOOP
-                    IF v_item ? v_key AND v_item -> v_key <> 'null'::jsonb AND (
+                    IF v_item ? v_key AND (
                         pg_catalog.jsonb_typeof(v_item -> v_key) IS DISTINCT FROM 'number'
                         OR (v_key <> 'created_at' AND (v_item ->> v_key)::numeric < 0)
                         OR pg_catalog.abs((v_item ->> v_key)::numeric) > 1.7976931348623157e308
