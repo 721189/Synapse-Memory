@@ -1,0 +1,250 @@
+"""PostgreSQL v23 adversarial tests for the trace-evidence erasure boundary."""
+
+import os
+import time
+import unittest
+import uuid
+
+try:
+    import psycopg2
+except ImportError:  # pragma: no cover - exercised by minimal SQLite-only installs
+    psycopg2 = None
+
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+from synapse_memory.compliance.erasure_service import SubjectErasureService
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.run_trace_store import RunTraceStore
+from synapse_memory.runtime import RunEventType, RunStatus
+
+
+LIVE = bool(
+    psycopg2
+    and os.environ.get("SYNAPSE_APP_DATABASE_URL", "").startswith("postgres")
+)
+
+
+@unittest.skipUnless(LIVE, "requires the least-privilege PostgreSQL runtime DSN")
+class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
+    def setUp(self):
+        self.store = PGVectorMemoryStore(
+            connection_string=os.environ["SYNAPSE_APP_DATABASE_URL"],
+            dimension=384,
+            encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        self.tenant_id = "v23_trace_" + uuid.uuid4().hex
+        self.other_tenant = self.tenant_id + "_other"
+        self.subject_id = "synthetic_subject_" + uuid.uuid4().hex
+        self.other_subject_id = "synthetic_other_subject_" + uuid.uuid4().hex
+        self.keyring = SubjectReferenceKeyring(
+            {"v1": b"postgres-subject-reference-key-32"},
+            "v1",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        self.signer = ErasureReceiptSigner(
+            "v23-test-key", Ed25519PrivateKey.generate()
+        )
+        self.service = SubjectErasureService(self.store, self.keyring, self.signer)
+        self.traces = RunTraceStore(self.store, validate_retrieval_evidence=True)
+
+        self.subject_ref = self.keyring.derive(self.tenant_id, self.subject_id)
+        self.tombstone_ref = self.keyring.derive_tombstone_ref(
+            self.tenant_id, self.subject_id
+        )
+        self.other_ref = self.keyring.derive(self.tenant_id, self.other_subject_id)
+        self.other_tombstone = self.keyring.derive_tombstone_ref(
+            self.tenant_id, self.other_subject_id
+        )
+        self.memory_id = "v23_target_" + uuid.uuid4().hex
+        self.other_memory_id = "v23_unrelated_" + uuid.uuid4().hex
+        self.run_id = "v23_run_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(
+                self.memory_id, self.tenant_id, self.subject_ref, self.tombstone_ref
+            )
+        )
+        self.store.insert_memory(
+            self._memory(
+                self.other_memory_id, self.tenant_id, self.other_ref, self.other_tombstone
+            )
+        )
+        self.traces.create_run(self.tenant_id, self.run_id)
+        self.traces.append_event(
+            self.tenant_id,
+            self.run_id,
+            {
+                "schema_version": 1,
+                "event_id": "v23_event_" + uuid.uuid4().hex,
+                "run_id": self.run_id,
+                "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+                "timestamp": time.time(),
+                "run_status": RunStatus.RUNNING.value,
+                "retrieval_id": "v23_retrieval_" + uuid.uuid4().hex,
+                "memory_evidence": [
+                    {"memory_id": self.memory_id, "rank": 1, "token_cost": 4}
+                ],
+            },
+        )
+
+    def tearDown(self):
+        pool = getattr(self.store, "_pool", None)
+        if pool is not None:
+            pool.closeall()
+
+    def _memory(self, memory_id, tenant_id, subject_ref, tombstone_ref):
+        now = time.time()
+        return {
+            "id": memory_id,
+            "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+            "content": "synthetic PostgreSQL v23 erasure fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": now,
+            "last_accessed_at": now,
+            "access_count": 0,
+            "token_cost": 4,
+            "embedding": [0.1] * 384,
+            "feedback_multiplier": 1.0,
+        }
+
+    def _invoke_scrubber(self, cur, tenant_id, subject_refs, memory_ids):
+        cur.execute(
+            "SELECT attempted_events, updated_events, evidence_removed, "
+            "lineage_references_removed, remaining_hits "
+            "FROM public.synapse_scrub_agent_run_evidence(%s, %s, %s)",
+            (tenant_id, list(subject_refs), list(memory_ids)),
+        )
+        return cur.fetchone()
+
+    def test_runtime_update_is_denied_but_signed_subject_erasure_succeeds(self):
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT pg_catalog.has_table_privilege(current_user, "
+                    "'public.agent_run_events', 'UPDATE')"
+                )
+                self.assertFalse(cur.fetchone()[0])
+                with self.assertRaises(psycopg2.Error) as denied:
+                    cur.execute(
+                        "UPDATE public.agent_run_events SET metadata_json = '{}' "
+                        "WHERE tenant_id = %s AND run_id = %s",
+                        (self.tenant_id, self.run_id),
+                    )
+                self.assertEqual(denied.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(
+            result["receipt"]["payload"]["trace_target"]["evidence_removed"], 1
+        )
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+        self.assertIsNotNone(
+            self.store.get_memory_by_id(self.other_memory_id, tenant_id=self.tenant_id)
+        )
+        events = self.traces.list_events(self.tenant_id, self.run_id)
+        self.assertEqual(events[0].get("memory_evidence"), [])
+
+    def test_scrubber_rejects_forgery_wrong_tenant_and_unbound_memory_ids(self):
+        conn = self.store._get_connection()
+        try:
+            # An unsigned/fabricated capability must not authorize an edit.
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT set_config('app.subject_erasure_tenant', %s, true), "
+                    "set_config('app.subject_erasure_subject_refs', %s, true), "
+                    "set_config('app.subject_erasure_signature', %s, true)",
+                    (self.tenant_id, self.subject_ref, "0" * 64),
+                )
+                with self.assertRaises(psycopg2.Error) as forged:
+                    self._invoke_scrubber(
+                        cur, self.tenant_id, [self.subject_ref], [self.memory_id]
+                    )
+                self.assertEqual(forged.exception.pgcode, "42501")
+            conn.rollback()
+
+            # A correctly signed capability cannot be replayed against another tenant.
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_erasure_delete_context(
+                    cur, self.tenant_id, (self.subject_ref,)
+                )
+                with self.assertRaises(psycopg2.Error) as wrong_tenant:
+                    self._invoke_scrubber(
+                        cur, self.other_tenant, [self.subject_ref], [self.memory_id]
+                    )
+                self.assertEqual(wrong_tenant.exception.pgcode, "42501")
+            conn.rollback()
+
+            # A valid subject capability cannot expand the memory inventory to
+            # include another subject's live memory in the same tenant.
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_erasure_delete_context(
+                    cur, self.tenant_id, (self.subject_ref,)
+                )
+                with self.assertRaises(psycopg2.Error) as unbound_id:
+                    self._invoke_scrubber(
+                        cur,
+                        self.tenant_id,
+                        [self.subject_ref],
+                        sorted([self.memory_id, self.other_memory_id]),
+                    )
+                self.assertEqual(unbound_id.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.rollback()
+            self.store._return_connection(conn)
+
+        # Failed calls must be side-effect free.
+        self.assertIsNotNone(
+            self.store.get_memory_by_id(self.memory_id, tenant_id=self.tenant_id)
+        )
+        self.assertEqual(
+            self.traces.list_events(self.tenant_id, self.run_id)[0]["memory_evidence"][0][
+                "memory_id"
+            ],
+            self.memory_id,
+        )
+
+    def test_scrubber_is_idempotent_within_one_erasure_transaction(self):
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                self.store._set_subject_erasure_delete_context(
+                    cur, self.tenant_id, (self.subject_ref,)
+                )
+                first = self._invoke_scrubber(
+                    cur, self.tenant_id, [self.subject_ref], [self.memory_id]
+                )
+                second = self._invoke_scrubber(
+                    cur, self.tenant_id, [self.subject_ref], [self.memory_id]
+                )
+                self.assertEqual(first[2], 1)
+                self.assertEqual(first[4], 0)
+                self.assertEqual(second[1], 0)
+                self.assertEqual(second[2], 0)
+                self.assertEqual(second[4], 0)
+            # The surrounding erasure transaction owns commit/rollback.
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        # Rollback of the direct probe restored the original evidence.
+        events = self.traces.list_events(self.tenant_id, self.run_id)
+        self.assertEqual(events[0]["memory_evidence"][0]["memory_id"], self.memory_id)
