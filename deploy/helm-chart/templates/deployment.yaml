@@ -30,6 +30,9 @@ spec:
               value: {{ .Values.config.nodeEnv | quote }}
             - name: SYNAPSE_STORAGE_BACKEND
               value: {{ .Values.config.storageBackend | quote }}
+            # Helm uses an external PostgreSQL service: require CA + hostname verification.
+            - name: SYNAPSE_REQUIRE_DB_TLS
+              value: "true"
             - name: SYNAPSE_DB_ADMIN_ROLE
               value: {{ .Values.config.dbAdminRole | quote }}
             - name: SYNAPSE_DB_RUNTIME_ROLE
