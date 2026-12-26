@@ -108,6 +108,76 @@ source or relinking obligations for the shipped artifacts. The package-level
 report alone does not determine whether a specific deployment image redistributes
 a given dependency.
 
+### Latest resolved inventory snapshot (2026-12-26)
+
+The latest CI inventory was generated from a clean environment using
+`python -m pip install -e "sdk/python[all]"` and `npm ci`. It therefore
+covers the core SDK plus all declared optional SDK extras, including the
+optional local-neural-model integration; it is broader than the dependencies
+of the default SDK installation. The report contains 131 Python distributions
+and 190 Node package records.
+
+Python report triage:
+
+- 14 distributions are marked `LicenseRef-NVIDIA-Proprietary`, and
+  `nvidia-cusparselt-cu13 0.8.1post1` is marked
+  `NVIDIA Proprietary Software`. `cuda-toolkit 13.2.2` is marked
+  `UNKNOWN` by the package metadata scanner. Its PyPI project describes it
+  as an NVIDIA CUDA Toolkit meta-package; the current report does not establish
+  that its own metadata provides a redistributable license grant.
+- These CUDA packages enter through the optional local-model path:
+  `sentence-transformers` is in the SDK's `local-models` extra and in the
+  aggregate `all` extra; the resolved `torch 2.16.0` Linux dependency set
+  includes `cuda-toolkit==13.2.2` and NVIDIA CUDA libraries. They are not in
+  the base `[project].dependencies`. The standard engine Docker build installs
+  `sdk/python[pgvector]`; it only installs `sdk/python[local-models]` when
+  `INSTALL_LOCAL_MODELS=true`. Thus this finding does not describe the default
+  SDK runtime or default engine image, but it does affect all-extra installs
+  and opt-in local-model/GPU images.
+- The NVIDIA CUDA EULA says its distribution grant applies only to identified
+  redistributable portions in object-code form, subject to stated conditions;
+  it also restricts stand-alone redistribution and reserves some developer
+  tools for internal use. Before publishing a GPU-enabled image or otherwise
+  redistributing CUDA components, perform a component-level EULA/redistributable
+  file review and obtain qualified legal approval. Do not infer blanket
+  redistribution rights from a `LicenseRef` label. References:
+  [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html),
+  [cuda-toolkit 13.2.2 package metadata](https://pypi.org/project/cuda-toolkit/13.2.2/),
+  and [PyTorch 2.16.0 dependency report](https://pydeps.com/project/torch/).
+- `nvidia-nvjitlink 13.5.79` is also reported with an unknown project URL.
+  Its license label is NVIDIA proprietary, but its source/project URL still
+  needs to be recorded in the vendor notice inventory.
+- Other review items include `psycopg2-binary 2.9.13` (LGPL with an OpenSSL
+  linking exception), `certifi 2026.11.20` (MPL-2.0), `dirtyjson 1.0.8`
+  (AFL/MIT dual license), `meteorjson 3.13.0` (MPL-2.0 with Apache-2.0 or
+  MIT alternative), and `tqdm 4.70.2` (MPL-2.0/MIT). The `scipy 1.18.1`
+  wheel reports BSD metadata but also lists bundled OpenBLAS/LAPACK and
+  GCC-runtime components, including GPL-3.0-or-later with the GCC Runtime
+  Library Exception and LGPL-2.1-or-later notices. Inspect and preserve the
+  actual notices for artifacts that are redistributed.
+
+Node report triage:
+
+- The 190 records consist of 189 third-party packages plus the local
+  `synapse-memory-gateway@1.3.1` workspace record. That first-party record is
+  marked `UNLICENSED` by `license-checker` because the workspace is private;
+  it is not a third-party dependency. The root `package.json` itself declares
+  `Apache-2.0` and points to the repository LICENSE.
+- The 189 third-party records group as: MIT 152, BSD-3-Clause 13,
+  Apache-2.0 11, ISC 6, MPL-2.0 4, CC-BY-4.0 1, BSD-2-Clause 1, and 0BSD 1.
+  The four MPL records are the platform-specific `lightningcss` entries;
+  `caniuse-lite` is the single CC-BY-4.0 data package and is marked
+  development-only in the lockfile.
+
+The inventory workflow generates metadata reports; it does not validate
+license compatibility, and it does not bundle all listed dependencies into
+the SDK wheel. The current run's reports are attached to
+[the CI workflow run](https://github.com/721189/Synapse-Memory/actions/runs/52006557791).
+The GPU-specific findings remain an explicit review item for opt-in GPU
+distributions, not evidence that the default PyPI SDK wheel contains CUDA
+binaries. Keep this scope distinction in all release notices and do not
+describe the full dependency graph as legally cleared.
+
 ### Reproducible inventory commands
 
 Run these in clean environments from the repository root and retain the
