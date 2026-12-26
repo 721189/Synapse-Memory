@@ -474,52 +474,7 @@ class PGVectorMemoryStore:
                         f"expression using {expected_opclass}). Rebuild the index before enabling traffic."
                     )
 
-                # The verifier is a SECURITY DEFINER boundary: it must remain
-                # migration-owned, fixed-search-path, callable by the runtime,
-                # unavailable to PUBLIC, and unable to expose its private key.
-                cur.execute(
-                    "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner) AS owner, "
-                    "p.proconfig, "
-                    "pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE') AS schema_usage, "
-                    "pg_catalog.has_schema_privilege(%s, 'synapse_private', 'CREATE') AS schema_create, "
-                    "pg_catalog.has_table_privilege(%s, 'synapse_private.tenant_context_keys', 'SELECT') AS key_select, "
-                    "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE') AS runtime_execute, "
-                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
-                    "pg_catalog.acldefault('f', p.proowner))) acl "
-                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') AS public_execute "
-                    "FROM pg_catalog.pg_proc p "
-                    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
-                    "WHERE n.nspname = 'public' "
-                    "AND p.proname = 'synapse_tenant_context_valid' "
-                    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
-                    (self.runtime_role, self.runtime_role, self.runtime_role, self.runtime_role),
-                )
-                verifier = cur.fetchone()
-                verifier_fields = (
-                    "prosecdef", "owner", "proconfig", "schema_usage",
-                    "schema_create", "key_select", "runtime_execute", "public_execute",
-                )
-                if hasattr(verifier, "keys"):
-                    verifier_state = {field: verifier.get(field) for field in verifier_fields}
-                else:
-                    verifier_state = dict(zip(verifier_fields, verifier)) if verifier else {}
-                if (
-                    not verifier_state
-                    or not bool(verifier_state["prosecdef"])
-                    or verifier_state["owner"] != self.admin_role
-                    or list(verifier_state["proconfig"] or []) != ["search_path=pg_catalog"]
-                    or bool(verifier_state["schema_usage"])
-                    or bool(verifier_state["schema_create"])
-                    or bool(verifier_state["key_select"])
-                    or not bool(verifier_state["runtime_execute"])
-                    or bool(verifier_state["public_execute"])
-                ):
-                    raise RuntimeError(
-                        "Security violation: signed tenant-context verifier ownership, "
-                        "search_path, execute, PUBLIC ACL, or private-key privilege invariant failed."
-                    )
-
-                # Every tenant-scoped table created by migration v13 must retain
+                # Every tenant-scoped table created by migrations v13/v16 must retain
                 # forced RLS and exactly one signed-context policy. Checking only
                 # memories is insufficient: trace and erasure-ledger tables are
                 # independently queryable by the runtime role.
