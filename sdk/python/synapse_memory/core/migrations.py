@@ -1172,6 +1172,12 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
     )
     if not cur.fetchone()[0]:
         raise RuntimeError("public.agent_runs must exist before migration v22")
+    # Remove inherited destructive access as well as the runtime role's direct
+    # grant. The provisioning step subsequently restores only the explicit
+    # SELECT/INSERT/UPDATE allowlist for the two trace tables.
+    cur.execute(
+        "REVOKE DELETE ON TABLE public.agent_runs, public.agent_run_events FROM PUBLIC"
+    )
     cur.execute(
         """
         CREATE OR REPLACE FUNCTION public.synapse_delete_agent_run(
