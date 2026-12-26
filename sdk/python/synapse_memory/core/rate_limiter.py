@@ -154,7 +154,8 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
 
     Prefers a Redis-backed limiter when ``REDIS_URL`` (or the explicit argument)
     is set and Redis is reachable; otherwise returns an
-    :class:`InProcessRateLimiter`. Never raises.
+    :class:`InProcessRateLimiter` on dependency or availability failures.
+    Invalid or insecure configured URLs raise before the availability fallback.
     """
     url = redis_url if redis_url is not None else os.environ.get("REDIS_URL", "")
     if not url:
