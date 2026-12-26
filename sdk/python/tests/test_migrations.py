@@ -34,12 +34,16 @@ class _RecordingMigrationCursor:
 
 
 class _V14AuthFunctionVerificationCursor(_RecordingMigrationCursor):
+    def __init__(self, function_state=None):
+        super().__init__()
+        self.function_state = function_state or (
+            True, "synapse_admin", ["search_path=pg_catalog"], True, False
+        )
+
     def fetchone(self):
         if self.rows:
             return self.rows.pop(0)
-        # SECURITY DEFINER, migration-owned, fixed search_path, runtime
-        # executable, and no PUBLIC EXECUTE grant.
-        return (True, "synapse_admin", ["search_path=pg_catalog"], True, False)
+        return self.function_state
 
 
 class _ReceiptTriggerMigrationCursor:
@@ -165,6 +169,21 @@ class TestMigrations(unittest.TestCase):
             return {row[1] for row in cur.fetchall()}
         finally:
             conn.close()
+
+    def test_v14_auth_function_verification_fails_closed_on_unsafe_acl(self):
+        cursor = _V14AuthFunctionVerificationCursor(
+            function_state=(
+                True, "synapse_admin", ["search_path=pg_catalog"], True, True
+            )
+        )
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
+        }):
+            with self.assertRaisesRegex(
+                RuntimeError, "owner/path/execute/PUBLIC ACL verification"
+            ):
+                m14_auth_table_isolation_postgres(cursor)
 
     def test_v14_audit_prune_function_rejects_non_finite_cutoffs(self):
         cursor = _V14AuthFunctionVerificationCursor()
