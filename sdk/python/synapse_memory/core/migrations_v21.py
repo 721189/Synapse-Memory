@@ -11,6 +11,7 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
     """Reject dangling, cross-tenant, and cross-subject lineage at the DB boundary."""
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_insert")
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_update")
+    cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_delete")
     guard = """
         (
             NEW.supersedes IS NOT NULL
