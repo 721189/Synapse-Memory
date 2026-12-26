@@ -171,6 +171,15 @@ def test_sqlite_ordinary_delete_clears_lineage_and_raw_delete_fails_closed():
         )
 
         conn = store._get_connection()
+        with pytest.raises(
+            sqlite3.IntegrityError, match="memory_lineage_subject_violation"
+        ):
+            conn.execute(
+                "UPDATE memories SET tenant_id = ? WHERE id = ?",
+                ("tenant-b", "ordinary-lineage-b"),
+            )
+        conn.rollback()
+
         with pytest.raises(sqlite3.IntegrityError, match="memory_lineage_references_exist"):
             conn.execute(
                 "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
