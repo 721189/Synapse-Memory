@@ -2147,6 +2147,58 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             # connections are returned by RunTraceStore before this point.
             admin_traces.delete_run(tenant, run_id)
 
+    def test_runtime_role_cannot_directly_delete_trace_rows_but_guarded_api_can(self):
+        """Parent DELETE/cascade is available only through the signed-tenant function."""
+        tenant = self.TENANT_A
+        run_id = "trace_delete_boundary_" + uuid.uuid4().hex
+        traces = RunTraceStore(self.admin)
+        timestamp = datetime.now(timezone.utc).isoformat()
+        traces.create_run(tenant, run_id)
+        traces.append_event(
+            tenant,
+            run_id,
+            {
+                "schema_version": 1,
+                "event_id": "event_" + uuid.uuid4().hex,
+                "run_id": run_id,
+                "event_type": "run.started",
+                "timestamp": timestamp,
+                "run_status": "running",
+            },
+        )
+
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                for table in ("agent_runs", "agent_run_events"):
+                    cur.execute(
+                        "SELECT has_table_privilege(%s, %s, 'DELETE')",
+                        (self.runtime_role, "public." + table),
+                    )
+                    self.assertFalse(
+                        cur.fetchone()[0],
+                        "runtime role must not hold direct DELETE on public." + table,
+                    )
+                _set_signed_tenant_context(cur, tenant)
+                with self.assertRaises(psycopg2.Error) as parent_delete:
+                    cur.execute(
+                        "DELETE FROM agent_runs WHERE tenant_id = %s AND run_id = %s",
+                        (tenant, run_id),
+                    )
+                self.assertEqual(parent_delete.exception.pgcode, "42501")
+            conn.rollback()
+        finally:
+            conn.close()
+
+        runtime = self._runtime_store()
+        try:
+            self.assertTrue(RunTraceStore(runtime).delete_run(tenant, run_id))
+            self.assertIsNone(RunTraceStore(runtime).get_run(tenant, run_id))
+            self.assertEqual(RunTraceStore(runtime).list_events(tenant, run_id), [])
+        finally:
+            # The test already deleted the run through the runtime path.
+            pass
+
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
         traces = RunTraceStore(self.admin)
