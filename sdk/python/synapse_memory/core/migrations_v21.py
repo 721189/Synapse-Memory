@@ -12,6 +12,37 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_insert")
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_update")
     cur.execute("DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard_delete")
+
+    # Remove pre-v21 dangling, cross-tenant, and cross-subject pointers. Compare
+    # the stable tombstone reference so valid links survive subject-key rotation.
+    cur.execute(
+        """
+        UPDATE memories
+        SET supersedes = NULL
+        WHERE supersedes IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM memories AS target
+              WHERE target.id = memories.supersedes
+                AND target.id <> memories.id
+                AND target.tenant_id = memories.tenant_id
+                AND target.tombstone_ref IS memories.tombstone_ref
+          )
+        """
+    )
+    cur.execute(
+        """
+        UPDATE memories
+        SET superseded_by = NULL
+        WHERE superseded_by IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM memories AS target
+              WHERE target.id = memories.superseded_by
+                AND target.id <> memories.id
+                AND target.tenant_id = memories.tenant_id
+                AND target.tombstone_ref IS memories.tombstone_ref
+          )
+        """
+    )
     guard = """
         (
             NEW.supersedes IS NOT NULL
@@ -114,6 +145,65 @@ def m21_memory_lineage_guard_postgres(
             "NOCREATEROLE, NOCREATEDB, NOINHERIT, NOREPLICATION and have "
             "no additional role memberships"
         )
+
+    # Temporarily suspend FORCE RLS only inside this migration transaction
+    # so the table owner can backfill all tenants. The table lock and transaction
+    # prevent other sessions from observing the disabled state.
+    cur.execute(
+        "SELECT owner.rolname, relation.relrowsecurity, relation.relforcerowsecurity "
+        "FROM pg_catalog.pg_class relation "
+        "JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace "
+        "JOIN pg_catalog.pg_roles owner ON owner.oid = relation.relowner "
+        "WHERE namespace.nspname = 'public' AND relation.relname = 'memories'"
+    )
+    rls_state = cur.fetchone()
+    if (
+        rls_state is None
+        or rls_state[0] != expected_admin
+        or not bool(rls_state[1])
+        or not bool(rls_state[2])
+    ):
+        raise RuntimeError("v21 requires migration-owned FORCE RLS on public.memories")
+    cur.execute("ALTER TABLE public.memories DISABLE ROW LEVEL SECURITY")
+    cur.execute(
+        """
+        UPDATE public.memories AS source
+        SET supersedes = NULL
+        WHERE source.supersedes IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM public.memories AS target
+              WHERE target.id = source.supersedes
+                AND target.id <> source.id
+                AND target.tenant_id = source.tenant_id
+                AND target.tombstone_ref IS NOT DISTINCT FROM source.tombstone_ref
+          )
+        """
+    )
+    cur.execute(
+        """
+        UPDATE public.memories AS source
+        SET superseded_by = NULL
+        WHERE source.superseded_by IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM public.memories AS target
+              WHERE target.id = source.superseded_by
+                AND target.id <> source.id
+                AND target.tenant_id = source.tenant_id
+                AND target.tombstone_ref IS NOT DISTINCT FROM source.tombstone_ref
+          )
+        """
+    )
+    cur.execute("ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE public.memories FORCE ROW LEVEL SECURITY")
+    cur.execute(
+        "SELECT relation.relrowsecurity, relation.relforcerowsecurity "
+        "FROM pg_catalog.pg_class relation "
+        "JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace "
+        "WHERE namespace.nspname = 'public' AND relation.relname = 'memories'"
+    )
+    restored_rls = cur.fetchone()
+    if not restored_rls or not bool(restored_rls[0]) or not bool(restored_rls[1]):
+        raise RuntimeError("v21 failed to restore FORCE ROW LEVEL SECURITY")
 
     cur.execute(
         "SELECT a.attname FROM pg_catalog.pg_attribute a "
