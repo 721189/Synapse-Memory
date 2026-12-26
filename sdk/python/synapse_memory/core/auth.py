@@ -18,9 +18,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-logger = logging.getLogger("SynapseSecurity")
-
 from synapse_memory.core.postgres_security import validate_postgres_dsn
+
+logger = logging.getLogger("SynapseSecurity")
 
 
 class APIKeyOperationConflict(ValueError):
