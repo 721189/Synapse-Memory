@@ -50,6 +50,36 @@ must be internally consistent, and the tests for the exact release commit must p
    the release page lists the tag and the assets.
 8. **Only then** update README, website and docs to call the version released.
 
+## Third-party dependency license gate
+
+Before publishing an SDK or container artifact, inspect the resolved dependency
+inventory produced by the exact release commit's **License and SDK Distribution
+Check** workflow. The workflow generating an inventory is not itself a legal
+compatibility decision.
+
+- Review unknown, custom, dual, copyleft, proprietary, and attribution-bearing
+  license entries against the exact artifact being released. Verify required
+  license texts and notices are present in any redistributed source or image.
+- The current all-extras inventory includes the optional `local-models` stack.
+  It resolves PyTorch and NVIDIA CUDA components, including a
+  `cuda-toolkit` package whose metadata scanner result is `UNKNOWN`. These
+  components are not base SDK dependencies and are not present in the default
+  engine image (`sdk/python[pgvector]`); they enter when the optional
+  `local-models` extra is installed.
+- Do not publish a GPU-enabled engine image (`INSTALL_LOCAL_MODELS=true`) or
+  redistribute CUDA components until the NVIDIA CUDA EULA and its component
+  redistribution list have been reviewed for the exact files and delivery
+  model, and required legal approval/notices are recorded. The NVIDIA EULA
+  limits redistribution to identified portions and conditions; do not infer
+  unrestricted rights from PyPI package metadata.
+- For an SDK-only PyPI release, verify that the wheel does not bundle the
+  optional CUDA dependencies and accurately describes optional extras. Keep
+  the optional GPU distribution gate separate from the default image and
+  standard wheel release decision.
+
+The detailed inventory snapshot and current findings are maintained in
+[docs/licensing.md](licensing.md).
+
 ## Documentation honesty rules
 
 - Do not claim "CI green", "P0–P2 complete" or "production hardened" for a
