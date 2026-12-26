@@ -1248,6 +1248,11 @@ def run_migrations(
             if fn is None:
                 continue
             try:
+                # SQLite's Python driver does not implicitly begin a transaction
+                # for DDL. Explicitly begin each migration so schema changes and
+                # the schema_migrations ledger row commit or roll back together.
+                if not is_postgres:
+                    conn.execute("BEGIN")
                 if is_postgres and migration.version == 15:
                     fn(
                         cur,
