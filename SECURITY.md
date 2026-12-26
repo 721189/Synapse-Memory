@@ -100,6 +100,14 @@ To help us triage and resolve the issue quickly, please include:
      to a remote or shared database deployment. `SYNAPSE_REQUIRE_DB_TLS` defaults
      to true when `NODE_ENV=production`; set it false only for an isolated trusted
      network with an accepted compensating control.
+   - Production Redis connections require `rediss://`. The Redis client is
+     configured with certificate and hostname verification, and URL query
+     parameters that disable either check are rejected. `SYNAPSE_REQUIRE_REDIS_TLS`
+     defaults to true when `NODE_ENV=production`; set it false only for an
+     isolated trusted network with an accepted compensating control. Helm uses
+     `rediss://` and enforces this policy. The single-host Compose stack opts out
+     only for its private bridge-network Redis service; do not copy that exception
+     to remote or shared Redis deployments.
      Explicitly enabling in-process schema bootstrap in production PostgreSQL
      fails startup. Production SQLite keeps its normal schema initialization.
      The runtime process refuses to start with a missing/incompatible schema
