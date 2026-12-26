@@ -113,8 +113,8 @@ class TestMigrations(unittest.TestCase):
     def test_v19_through_v23_migrations_remain_registered_in_order(self):
         self.assertEqual(MIGRATIONS[-5].version, 19)
         self.assertEqual(MIGRATIONS[-5].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-6].postgres)
+        self.assertIsNotNone(MIGRATIONS[-5].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-5].postgres)
         self.assertEqual(MIGRATIONS[-4].version, 20)
         self.assertEqual(MIGRATIONS[-4].name, "durable_api_key_lifecycle_operations")
         self.assertEqual(MIGRATIONS[-3].version, 21)
@@ -134,8 +134,8 @@ class TestMigrations(unittest.TestCase):
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-6].version, 18)
         self.assertEqual(MIGRATIONS[-6].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-5].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-5].postgres)
+        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-6].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")

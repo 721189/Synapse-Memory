@@ -830,7 +830,12 @@ class RunTraceStore:
             # must satisfy exactly the same allowlists and value constraints.
             canonical_json = self._safe_metadata(metadata, event_type)
             normalized = json.loads(canonical_json)
-            if canonical_json != (raw_metadata or "{}"):
+            # SQLite persists the exact compact Python serialization. PostgreSQL's
+            # guarded erasure function edits JSONB and stores PostgreSQL's textual
+            # JSONB rendering, whose whitespace and object-key order differ from
+            # Python's canonical encoder. Both backends still undergo duplicate-key,
+            # schema, type, allowlist, and semantic normalization checks above.
+            if not self.is_postgres and canonical_json != (raw_metadata or "{}"):
                 raise ValueError("stored trace metadata is not canonically serialized")
             if normalized != metadata:
                 raise ValueError("stored trace metadata is not canonical")
