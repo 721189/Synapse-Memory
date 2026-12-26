@@ -2311,22 +2311,52 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             self.store.get_memory_by_id(memory_a, tenant_id=tenant_id).get("superseded_by")
         )
 
-        # Simulate a cross-subject pointer written by a pre-hardening release.
+        # Raw SQL through the runtime role must not bypass the database trigger.
         conn = self.store._get_connection()
         try:
             with conn.cursor() as cur:
                 self.store._set_tenant_context(cur, tenant_id)
+                with self.assertRaises(psycopg2.Error) as raised:
+                    cur.execute(
+                        "UPDATE memories SET supersedes = %s WHERE id = %s AND tenant_id = %s",
+                        (memory_a, memory_b, tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        # Simulate a cross-subject pointer left by a pre-v21 release, then
+        # reinstall the migration guard before exercising erasure cleanup.
+        admin_url = os.environ.get("DATABASE_URL")
+        if not admin_url:
+            self.fail("DATABASE_URL migration-role DSN is required for legacy-lineage fixture")
+        from synapse_memory.core.migrations_v21 import m21_memory_lineage_guard_postgres
+
+        admin_conn = psycopg2.connect(admin_url, connect_timeout=5)
+        try:
+            with admin_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
                 cur.execute(
-                    "UPDATE memories SET supersedes = %s, superseded_by = %s "
+                    "DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard ON public.memories"
+                )
+                cur.execute(
+                    "UPDATE public.memories SET supersedes = %s, superseded_by = %s "
                     "WHERE id = %s AND tenant_id = %s",
                     (memory_a, memory_a, memory_b, tenant_id),
                 )
-            conn.commit()
+                m21_memory_lineage_guard_postgres(
+                    cur,
+                    expected_admin_role=os.environ.get(
+                        "SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"
+                    ),
+                )
+            admin_conn.commit()
         except Exception:
-            conn.rollback()
+            admin_conn.rollback()
             raise
         finally:
-            self.store._return_connection(conn)
+            admin_conn.close()
 
         result = self.service.erase_subject(tenant_id, subject_a)
         self.assertEqual(result["status"], "COMPLETED")
