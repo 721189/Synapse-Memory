@@ -1591,10 +1591,7 @@ class PGVectorMemoryStore:
                     lineage_target = cur.fetchone()
                     if lineage_target is None:
                         raise RuntimeError("memory_lineage_tenant_violation")
-                    if (
-                        lineage_target[0] != subject_ref
-                        or lineage_target[1] != tombstone_ref
-                    ):
+                    if lineage_target[1] != tombstone_ref:
                         raise RuntimeError("memory_lineage_subject_violation")
                 if subject_ref is not None:
                     if tombstone_ref is None:
@@ -1725,7 +1722,6 @@ class PGVectorMemoryStore:
             # treating None as "not foreign" would reintroduce cross-tenant links.
             and successor is not None
             and successor.get("tenant_id") == cached.get("tenant_id")
-            and successor.get("subject_ref") == cached.get("subject_ref")
             and successor.get("tombstone_ref") == cached.get("tombstone_ref")
             and superseded_by != memory_id
         ):
@@ -1758,7 +1754,6 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
-                                AND successor.subject_ref IS NOT DISTINCT FROM original.subject_ref
                                 AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
