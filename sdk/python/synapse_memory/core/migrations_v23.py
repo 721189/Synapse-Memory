@@ -253,6 +253,15 @@ def m23_trace_evidence_scrub_postgres(
                     MESSAGE = 'subject-erasure capability is invalid';
             END IF;
 
+            -- Serialize even direct function calls with subject-attributed
+            -- ingestion before checking the live inventory. Normal erasure
+            -- already holds this lock; transaction advisory locks are reentrant.
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(
+                    'synapse-memory:subject-inventory:' || p_tenant_id, 0
+                )
+            );
+
             -- Bind the caller's candidate inventory to the actual live memory
             -- rows. No caller-supplied ID can authorize an unrelated evidence edit.
             SELECT COALESCE(
@@ -267,15 +276,6 @@ def m23_trace_evidence_scrub_postgres(
                 RAISE EXCEPTION USING ERRCODE = '42501',
                     MESSAGE = 'memory inventory does not match the signed subject scope';
             END IF;
-
-            -- Serialize even direct function calls with subject-attributed
-            -- ingestion before checking the live inventory. Normal erasure
-            -- already holds this lock; transaction advisory locks are reentrant.
-            PERFORM pg_catalog.pg_advisory_xact_lock(
-                pg_catalog.hashtextextended(
-                    'synapse-memory:subject-inventory:' || p_tenant_id, 0
-                )
-            );
 
             -- Serialize direct calls with the normal trace writers as well.
             PERFORM pg_catalog.pg_advisory_xact_lock(
