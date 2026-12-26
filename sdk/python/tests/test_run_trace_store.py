@@ -254,7 +254,7 @@ class TestRunTraceStore(unittest.TestCase):
         )
         self.backend.insert_memory(memory("lineage-b-1", subject_b, tombstone_b))
 
-        with self.assertRaisesRegex(RuntimeError, "memory_lineage_subject_violation"):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "memory_lineage_subject_violation"):
             self.backend.insert_memory(
                 memory("lineage-b-2", subject_b, tombstone_b, supersedes="lineage-a-1")
             )
