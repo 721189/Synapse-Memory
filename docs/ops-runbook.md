@@ -257,3 +257,40 @@ log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
 ### 4f. Strict subject-attribution rollout (PostgreSQL v18)
 
 Set `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` identically in the migration and runtime environments. Before enabling it, inspect legacy rows for missing or malformed `subject_ref` / `tombstone_ref` values; migration v18 takes an ACCESS EXCLUSIVE lock and aborts if any are found. Do not invent references for historical records. Reconcile or erase them through an approved workflow, then rerun the migration. This preflight proves only that references are present and well-formed; it does not prove historical subject-to-key provenance. Retain every subject-reference key version still represented in stored rows, because erasure fails closed when a required version is unavailable. Afterward run `python scripts/provision_db_roles.py --verify-only` and start the engine with schema DDL disabled so runtime startup verifies the persisted policy, private-table boundary, trigger metadata, and exact trigger source. A mismatch is a startup blocker. Do not change the environment variable alone to enable or disable strict mode; policy changes require a reviewed migration and a new validation run.
+
+### 4g. Erasure receipt signing-key rotation
+
+The active Ed25519 private key signs new receipts. The
+`SYNAPSE_ERASURE_VERIFY_KEYS` JSON map contains only historical public keys,
+indexed by the exact `signing_key_id` stored in each receipt. The active
+public key is always derived from the active private key and does not need to
+be repeated in the map.
+
+Use a staged rollout:
+
+1. Generate a new Ed25519 pair and a new, never-reused key ID. Keep the new
+   private seed in the secret manager; never put it in source control,
+   ConfigMaps, logs, or the verification map.
+2. Add the new public key to `SYNAPSE_ERASURE_VERIFY_KEYS` on every replica,
+   while leaving the old active private key and ID unchanged. Validate the
+   JSON and restart/roll out all replicas so each can verify both key IDs.
+3. Switch `SYNAPSE_ERASURE_SIGNING_KEY_ID` and
+   `SYNAPSE_ERASURE_SIGNING_KEY` to the new pair. During a rolling update,
+   old and new replicas can now verify receipts signed by either version.
+4. Keep the old public key in the map while any receipt, tombstone retry,
+   backup/restore, or external verifier may require it. The current receipt
+   ledger is append-only and has no automated retention workflow; absent an
+   approved retention/retirement process, retain historical public keys.
+5. Exercise a retry for an already-erased synthetic subject and verify that
+   the original receipt hash and signing-key ID are returned. Also verify a
+   new synthetic erasure and confirm it uses the new key ID.
+
+The verification map rejects duplicate IDs, unsafe IDs, invalid base64,
+non-32-byte public keys, more than 128 entries, and a conflicting value for
+the active key ID. A missing historical public key does not allow the service
+to claim the old receipt is verified: the retry returns a signed `PARTIAL`
+receipt with `verification_failed`. Treat that result as an operational
+configuration failure; restore the missing public key and retry.
+
+The offline verifier CLI accepts one public key per invocation. Select the
+public key matching the saved receipt envelope's `signing_key_id`.
