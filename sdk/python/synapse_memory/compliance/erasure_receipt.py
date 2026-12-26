@@ -102,7 +102,9 @@ class ErasureReceiptSigner:
         if not isinstance(private_key, Ed25519PrivateKey):
             raise TypeError("private_key must be an Ed25519PrivateKey")
         if verification_keys is not None and not isinstance(verification_keys, Mapping):
-            raise TypeError("verification_keys must be a mapping of key IDs to Ed25519 public keys")
+            raise TypeError(
+                "verification_keys must map key IDs to Ed25519 public keys"
+            )
 
         self.key_id = key_id
         self._private_key = private_key
@@ -114,9 +116,13 @@ class ErasureReceiptSigner:
                 not isinstance(historical_key_id, str)
                 or not _SIGNING_KEY_ID_RE.fullmatch(historical_key_id)
             ):
-                raise ValueError("verification key IDs must be safe 1-128 character identifiers")
+                raise ValueError(
+                    "verification key IDs must be safe 1-128 character identifiers"
+                )
             if not isinstance(public_key, Ed25519PublicKey):
-                raise TypeError("verification key values must be Ed25519PublicKey instances")
+                raise TypeError(
+                    "verification key values must be Ed25519PublicKey instances"
+                )
             self._verification_keys[historical_key_id] = public_key
 
         configured_active = self._verification_keys.get(key_id)
@@ -124,7 +130,9 @@ class ErasureReceiptSigner:
             _raw_ed25519_public_bytes(configured_active)
             != _raw_ed25519_public_bytes(active_public_key)
         ):
-            raise ValueError("active signing key ID conflicts with its configured verification key")
+            raise ValueError(
+                "active signing key ID conflicts with its configured verification key"
+            )
         self._verification_keys[key_id] = active_public_key
 
     def public_key_for(self, key_id: str) -> Ed25519PublicKey:
@@ -133,7 +141,9 @@ class ErasureReceiptSigner:
             raise ReceiptVerificationError("invalid receipt signing key ID")
         public_key = self._verification_keys.get(key_id)
         if public_key is None:
-            raise ReceiptVerificationError("receipt signing key is not configured for verification")
+            raise ReceiptVerificationError(
+                "receipt signing key is not configured for verification"
+            )
         return public_key
 
     @classmethod
@@ -158,12 +168,16 @@ class ErasureReceiptSigner:
         encoded_verification_keys = env.get("SYNAPSE_ERASURE_VERIFY_KEYS", "").strip()
         if encoded_verification_keys:
             try:
+                if len(encoded_verification_keys) > 32768:
+                    raise ValueError("verification key set exceeds 32 KiB")
                 parsed = json.loads(
                     encoded_verification_keys,
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
                 if not isinstance(parsed, dict) or len(parsed) > 128:
-                    raise ValueError("verification key set must be an object of at most 128 entries")
+                    raise ValueError(
+                        "verification key set must be an object of at most 128 entries"
+                    )
                 for verify_key_id, public_key_b64 in parsed.items():
                     if (
                         not isinstance(verify_key_id, str)
