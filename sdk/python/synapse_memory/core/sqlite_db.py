@@ -288,16 +288,22 @@ class SQLiteMemoryStore:
             # its subject lookup, delete, and post-check.
             conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
-            # Lineage pointers are integrity-bearing references. Validate them
-            # inside the write transaction so a caller cannot store another
-            # tenant's opaque memory ID or point at a nonexistent row.
+            # Lineage pointers are integrity-bearing references. They must
+            # resolve inside this tenant AND to the same subject binding.
             for lineage_id in lineage_refs:
                 cursor.execute(
-                    "SELECT 1 FROM memories WHERE id = ? AND tenant_id = ?",
+                    "SELECT subject_ref, tombstone_ref FROM memories "
+                    "WHERE id = ? AND tenant_id = ?",
                     (lineage_id, tenant_id),
                 )
-                if cursor.fetchone() is None:
+                lineage_target = cursor.fetchone()
+                if lineage_target is None:
                     raise RuntimeError("memory_lineage_tenant_violation")
+                if (
+                    lineage_target[0] != subject_ref
+                    or lineage_target[1] != tombstone_ref
+                ):
+                    raise RuntimeError("memory_lineage_subject_violation")
             if tombstone_ref is not None:
                 cursor.execute(
                     "SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
