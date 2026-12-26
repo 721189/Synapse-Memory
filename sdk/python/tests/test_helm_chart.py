@@ -228,9 +228,6 @@ class TestNotesGuideOperators(unittest.TestCase):
         self.assertIn("/readiness", notes)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class TestSubjectErasureKeyRingWiring(unittest.TestCase):
     """Subject erasure keys must reach the engine without breaking generic installs."""
 
@@ -288,3 +285,7 @@ class TestSubjectErasureKeyRingWiring(unittest.TestCase):
             'SYNAPSE_SUBJECT_REF_CURRENT_VERSION: {{ .Values.config.subjectRefCurrentVersion | default "" | quote }}',
             configmap,
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
