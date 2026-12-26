@@ -137,7 +137,7 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         metadata = json.dumps({
             "retrieval_id": "v24-valid-" + uuid.uuid4().hex,
             "memory_evidence": [
-                {"memory_id": self.memory_id, "rank": 1, "token_cost": 4}
+                {"memory_id": self.memory_id, "rank": 1, "score_components": {}, "token_cost": 4, "packed": False}
             ],
         }, separators=(",", ":"))
         event_id = self._raw_insert_event(metadata)
