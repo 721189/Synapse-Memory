@@ -30,6 +30,7 @@ data:
   SYNAPSE_ALLOW_DB_FALLBACK: "false"
   # Must match SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION in the migration environment.
   SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION: {{ .Values.config.requireSubjectAttribution | default "false" | quote }}
+  SYNAPSE_SUBJECT_REF_CURRENT_VERSION: {{ .Values.config.subjectRefCurrentVersion | default "v1" | quote }}
   # NOTE: DATABASE_URL intentionally NOT in the ConfigMap — it contains a
   # secret reference. The engine Deployment builds it from container-level
   # env (where kubelet expands $(DB_PASSWORD) from the Secret). Values
