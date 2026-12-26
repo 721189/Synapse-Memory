@@ -2494,7 +2494,11 @@ class PGVectorMemoryStore:
             return
 
         conn = self._get_connection()
-        target_tenant = None
+        target_tenant = (
+            cached.get("tenant_id")
+            if cached is not None and self._fallback_tenant_matches(cached, tenant_id)
+            else None
+        )
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
