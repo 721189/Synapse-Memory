@@ -1725,6 +1725,8 @@ class PGVectorMemoryStore:
             # treating None as "not foreign" would reintroduce cross-tenant links.
             and successor is not None
             and successor.get("tenant_id") == cached.get("tenant_id")
+            and successor.get("subject_ref") == cached.get("subject_ref")
+            and successor.get("tombstone_ref") == cached.get("tombstone_ref")
             and superseded_by != memory_id
         ):
             cached["superseded_by"] = superseded_by
@@ -1736,6 +1738,16 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # Serialize lineage changes with subject erasure's tenant-wide
+                # inventory lock before touching either memory row.
+                cur.execute("SELECT tenant_id FROM memories WHERE id = %s", (memory_id,))
+                original_row = cur.fetchone()
+                if original_row is not None:
+                    lock_tenant = original_row[0]
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{lock_tenant}",),
+                    )
                 if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         """
@@ -1746,6 +1758,8 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
+                                AND successor.subject_ref IS NOT DISTINCT FROM original.subject_ref
+                                AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
                         (superseded_by, memory_id, tenant_id, superseded_by),
@@ -1760,6 +1774,8 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
+                                AND successor.subject_ref IS NOT DISTINCT FROM original.subject_ref
+                                AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
                         (superseded_by, memory_id, superseded_by),
