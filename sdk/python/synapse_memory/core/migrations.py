@@ -1271,6 +1271,7 @@ MIGRATIONS: List[Migration] = [
     Migration(19, "receipt_trigger_fixed_search_path", _m19_receipt_trigger_search_path_sqlite, _m19_receipt_trigger_search_path_postgres),
     Migration(20, "durable_api_key_lifecycle_operations", _m20_create_operations_sqlite, _m20_create_operations_postgres),
     Migration(21, "same_subject_memory_lineage_guard", m21_memory_lineage_guard_sqlite, m21_memory_lineage_guard_postgres),
+    Migration(22, "tenant_bound_agent_run_deletion", _m22_tenant_bound_agent_run_deletion_sqlite, _m22_tenant_bound_agent_run_deletion_postgres),
 ]
 
 
@@ -1377,7 +1378,7 @@ def run_migrations(
                     )
                 elif is_postgres and migration.version == 16:
                     fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (17, 21):
+                elif is_postgres and migration.version in (17, 21, 22):
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version in (18, 20):
                     fn(
