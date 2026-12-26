@@ -175,6 +175,16 @@ def m24_trace_metadata_guard_postgres(
                         MESSAGE = 'memory evidence contains an unsupported shape or field';
                 END IF;
 
+                -- These three fields are always emitted by _safe_metadata().
+                -- Requiring the canonical shape prevents raw SQL from creating
+                -- rows that pass the DB guard but fail the SDK's read validator.
+                IF NOT (v_item ? 'score_components')
+                   OR NOT (v_item ? 'token_cost')
+                   OR NOT (v_item ? 'packed') THEN
+                    RAISE EXCEPTION USING ERRCODE = '22023',
+                        MESSAGE = 'memory evidence is missing canonical fields';
+                END IF;
+
                 IF pg_catalog.jsonb_typeof(v_item -> 'memory_id') IS DISTINCT FROM 'string'
                    OR (v_item ->> 'memory_id') !~ '^[A-Za-z0-9._:-]{1,128}$'
                    OR pg_catalog.jsonb_typeof(v_item -> 'rank') IS DISTINCT FROM 'number'
