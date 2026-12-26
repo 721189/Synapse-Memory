@@ -876,6 +876,74 @@ class PGVectorMemoryStore:
                         "unavailable to PUBLIC and the runtime role."
                     )
 
+                # Schema v24 is a database trust boundary, not only a
+                # Python validator. Refuse startup if the raw-SQL metadata
+                # trigger has been disabled, replaced, weakened, or made
+                # executable by the runtime/PUBLIC roles after migration.
+                cur.execute(
+                    "SELECT t.tgenabled, t.tgtype, "
+                    "ARRAY(SELECT a.attname "
+                    "FROM pg_catalog.unnest(t.tgattr::smallint[]) AS attrs(attnum) "
+                    "JOIN pg_catalog.pg_attribute a "
+                    "ON a.attrelid = t.tgrelid AND a.attnum = attrs.attnum "
+                    "ORDER BY a.attname), "
+                    "pg_catalog.pg_get_userbyid(c.relowner), "
+                    "p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+                    "pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE'), "
+                    "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                    "pg_catalog.acldefault('f', p.proowner))) acl "
+                    "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
+                    "p.proname, p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype, "
+                    "pg_catalog.pg_get_function_identity_arguments(p.oid), p.prosrc, "
+                    "t.tgqual IS NULL "
+                    "FROM pg_catalog.pg_trigger t "
+                    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+                    "WHERE n.nspname = 'public' AND c.relname = 'agent_run_events' "
+                    "AND t.tgname = 'trg_agent_run_event_metadata_guard' "
+                    "AND NOT t.tgisinternal"
+                )
+                trace_metadata_guard = cur.fetchone()
+                metadata_guard_source = (
+                    trace_metadata_guard[12] if trace_metadata_guard else ""
+                )
+                if (
+                    not trace_metadata_guard
+                    or trace_metadata_guard[0] not in {"O", "A"}
+                    or int(trace_metadata_guard[1]) != 23
+                    or list(trace_metadata_guard[2] or []) != ["metadata_json"]
+                    or trace_metadata_guard[3] != self.admin_role
+                    or not bool(trace_metadata_guard[4])
+                    or trace_metadata_guard[5] != self.admin_role
+                    or list(trace_metadata_guard[6] or []) != ["search_path=pg_catalog"]
+                    or bool(trace_metadata_guard[7])
+                    or bool(trace_metadata_guard[8])
+                    or trace_metadata_guard[9] != "synapse_validate_agent_run_event_metadata"
+                    or not bool(trace_metadata_guard[10])
+                    or trace_metadata_guard[11] != ""
+                    or not bool(trace_metadata_guard[13])
+                    or not all(
+                        fragment in str(metadata_guard_source)
+                        for fragment in (
+                            "session_user::text <>",
+                            f"session_user::text <> '{self.runtime_role}'",
+                            "public.synapse_tenant_context_valid(NEW.tenant_id::text)",
+                            "public.synapse_json_has_duplicate_object_keys(v_document)",
+                            "pg_catalog.octet_length",
+                            "memory_evidence",
+                            "FROM public.memories AS m",
+                            "m.tenant_id::text = NEW.tenant_id::text",
+                            "RETURN NEW",
+                        )
+                    )
+                ):
+                    raise RuntimeError(
+                        "Security violation: schema v24 trace metadata guard must be "
+                        "enabled on agent_run_events, migration-owned, fixed-search-path, "
+                        "runtime/PUBLIC-inaccessible, and enforce signed tenant/evidence checks."
+                    )
+
                 for receipt_table, required_privileges, forbidden_privileges in (
                     ("erasure_receipt_heads", ("SELECT", "INSERT"),
                      ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
