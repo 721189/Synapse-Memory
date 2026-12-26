@@ -23,6 +23,16 @@ class SubjectReferenceConfigurationError(RuntimeError):
     """Raised when subject-reference key material is absent or invalid."""
 
 
+def _reject_duplicate_json_keys(pairs):
+    """Reject ambiguous duplicate subject-reference key-version labels."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate subject-reference key version")
+        result[key] = value
+    return result
+
+
 class SubjectReferenceKeyring:
     """Derive deterministic, tenant-bound subject references with HMAC-SHA256.
 
@@ -56,12 +66,6 @@ class SubjectReferenceKeyring:
             not isinstance(tombstone_key, bytes) or len(tombstone_key) < 32
         ):
             raise ValueError("tombstone_key must contain at least 32 bytes")
-        if tombstone_key is not None and any(
-            hmac.compare_digest(tombstone_key, key) for key in normalized.values()
-        ):
-            raise ValueError(
-                "tombstone_key must be independent of every subject-reference key"
-            )
         if tombstone_key is not None and any(
             hmac.compare_digest(tombstone_key, key) for key in normalized.values()
         ):
@@ -102,10 +106,17 @@ class SubjectReferenceKeyring:
                 "SYNAPSE_SUBJECT_TOMBSTONE_KEY is required for durable erasure protection"
             )
         try:
+            if len(raw_keys) > 32768:
+                raise ValueError("subject-reference key map exceeds 32 KiB")
             tombstone_key = base64.b64decode(raw_tombstone_key, validate=True)
-            encoded = json.loads(raw_keys)
-            if not isinstance(encoded, dict) or not encoded:
-                raise ValueError("key map must be a non-empty JSON object")
+            encoded = json.loads(
+                raw_keys,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
+            if not isinstance(encoded, dict) or not encoded or len(encoded) > 128:
+                raise ValueError(
+                    "key map must be a non-empty JSON object of at most 128 versions"
+                )
             decoded = {
                 version: base64.b64decode(value, validate=True)
                 for version, value in encoded.items()
