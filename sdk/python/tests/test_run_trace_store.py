@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 from synapse_memory.core.run_trace_store import (
@@ -72,6 +73,17 @@ class TestRunTraceStore(unittest.TestCase):
             for event in run.events
         ]
         return results
+
+    def test_trace_store_inherits_strict_attribution_environment(self):
+        with patch.dict(os.environ, {"SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "true"}):
+            traces = RunTraceStore(self.backend)
+        self.assertTrue(traces.require_subject_attribution)
+        self.assertTrue(traces.validate_retrieval_evidence)
+
+    def test_trace_store_rejects_invalid_strict_attribution_environment(self):
+        with patch.dict(os.environ, {"SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION": "treu"}):
+            with self.assertRaisesRegex(RuntimeError, "must be a boolean value"):
+                RunTraceStore(self.backend)
 
     def test_persists_ordered_events_and_metadata_only_retrieval_evidence(self):
         run = self._completed_run()
