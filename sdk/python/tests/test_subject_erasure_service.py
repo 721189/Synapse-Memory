@@ -831,3 +831,57 @@ def test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost(
         assert tombstone[0] == result["receipt_hash"]
     finally:
         store.close()
+
+def test_completed_erasure_retry_survives_receipt_signing_key_rotation():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"subject-ref-key-material-32bytes"},
+        "v1",
+        tombstone_key=b"stable-tombstone-key-material-32bytes",
+    )
+    original_signer = ErasureReceiptSigner(
+        "signing-v1", Ed25519PrivateKey.generate()
+    )
+    original_service = SubjectErasureService(store, keyring, original_signer)
+    tenant_id = "tenant-signing-key-rotation"
+    subject_id = "subject-signing-key-rotation"
+    subject_ref = keyring.derive(tenant_id, subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+    store.insert_memory(
+        _memory("mem_signing_key_rotation", tenant_id, subject_ref, tombstone_ref)
+    )
+
+    try:
+        original = original_service.erase_subject(tenant_id, subject_id)
+        assert original["status"] == "COMPLETED"
+        old_public_key = original_signer.public_key_bytes()
+
+        rotated_signer = ErasureReceiptSigner(
+            "signing-v2",
+            Ed25519PrivateKey.generate(),
+            verification_keys={
+                "signing-v1": Ed25519PublicKey.from_public_bytes(old_public_key)
+            },
+        )
+        restarted_service = SubjectErasureService(store, keyring, rotated_signer)
+        replay = restarted_service.erase_subject(tenant_id, subject_id)
+
+        assert replay["status"] == "COMPLETED"
+        assert replay["receipt_hash"] == original["receipt_hash"]
+        assert replay["receipt"]["signing_key_id"] == "signing-v1"
+        assert verify_signed_receipt(
+            replay["receipt"],
+            Ed25519PublicKey.from_public_bytes(old_public_key),
+            expected_tenant_ref=keyring.derive_tenant_ref(tenant_id),
+        ) == original["receipt_hash"]
+        with store._get_connection() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()[0]
+        assert count == 1
+    finally:
+        store.close()
