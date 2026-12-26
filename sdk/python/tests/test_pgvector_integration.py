@@ -2193,7 +2193,8 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         runtime = self._runtime_store()
         try:
             self.assertTrue(RunTraceStore(runtime).delete_run(tenant, run_id))
-            self.assertIsNone(RunTraceStore(runtime).get_run(tenant, run_id))
+            with self.assertRaises(RunNotFoundError):
+                RunTraceStore(runtime).get_run(tenant, run_id)
             self.assertEqual(RunTraceStore(runtime).list_events(tenant, run_id), [])
         finally:
             # The test already deleted the run through the runtime path.
