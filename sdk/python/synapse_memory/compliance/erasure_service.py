@@ -200,7 +200,7 @@ class SubjectErasureService:
         conn = cur = None
         try:
             conn, cur = self._open(tenant_id)
-            p = self._placeholder()
+            p = "%s" if self.is_postgres else "?"
             expected = self.keyring.derive_tenant_ref(tenant_id)
             if self.is_postgres:
                 cur.execute(
