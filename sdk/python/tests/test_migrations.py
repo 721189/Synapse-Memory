@@ -126,8 +126,8 @@ class TestMigrations(unittest.TestCase):
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-4].version, 18)
         self.assertEqual(MIGRATIONS[-4].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-3].postgres)
+        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-4].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
@@ -675,7 +675,7 @@ class TestMigrations(unittest.TestCase):
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v21"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v22"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
