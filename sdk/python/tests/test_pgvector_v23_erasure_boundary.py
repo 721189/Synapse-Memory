@@ -303,6 +303,54 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         finally:
             self.store._return_connection(verify_conn)
 
+    def test_scrubber_bounds_raw_trace_metadata_size(self):
+        oversized_event_id = "v23_oversized_" + uuid.uuid4().hex
+        raw_metadata = (
+            '{"retrieval_id":"oversized-probe","padding":"'
+            + ("x" * 262145)
+            + '"}'
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "INSERT INTO public.agent_run_events ("
+                    "tenant_id, run_id, sequence_number, event_id, schema_version, "
+                    "event_type, timestamp, run_status, metadata_json, recorded_at"
+                    ") VALUES (%s, %s, %s, %s, 1, %s, %s, %s, %s, %s)",
+                    (
+                        self.tenant_id, self.run_id, 3, oversized_event_id,
+                        RunEventType.MEMORY_RETRIEVAL.value, time.time(),
+                        RunStatus.RUNNING.value, raw_metadata, time.time(),
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.store._return_connection(conn)
+
+        result = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 2)
+
+        verify_conn = self.store._get_connection()
+        try:
+            with verify_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT metadata_json FROM public.agent_run_events "
+                    "WHERE tenant_id = %s AND event_id = %s",
+                    (self.tenant_id, oversized_event_id),
+                )
+                persisted = cur.fetchone()
+                self.assertIsNotNone(persisted)
+                self.assertEqual(persisted[0], raw_metadata)
+        finally:
+            self.store._return_connection(verify_conn)
+
     def test_scrubber_is_idempotent_within_one_erasure_transaction(self):
         conn = self.store._get_connection()
         try:
