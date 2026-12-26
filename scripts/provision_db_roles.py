@@ -926,7 +926,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         "synapse-memory-subject-erasure-delete-v1",
                         "pg_advisory_xact_lock_shared",
                         "pg_advisory_xact_lock",
-                            "synapse-memory:subject-inventory:",
+                        "synapse-memory:subject-inventory:",
                         "subject_erasure_tombstones",
                         "OLD.tenant_id::text",
                         "RETURN OLD",
@@ -1359,8 +1359,12 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), "
                     "pg_catalog.has_table_privilege(%s, 'public.agent_run_events', 'UPDATE'), "
                     "pg_catalog.has_schema_privilege(%s, 'synapse_private', 'USAGE'), "
-                    "pg_catalog.has_table_privilege(%s, "
-                    "'synapse_private.tenant_context_keys', 'SELECT'), p.prosrc "
+                    "COALESCE((SELECT pg_catalog.has_table_privilege(%s, key_table.oid, 'SELECT') "
+                    "FROM pg_catalog.pg_class key_table "
+                    "JOIN pg_catalog.pg_namespace private_ns ON private_ns.oid = key_table.relnamespace "
+                    "WHERE private_ns.nspname = 'synapse_private' "
+                    "AND key_table.relname = 'tenant_context_keys' AND key_table.relkind = 'r'), TRUE), "
+                    "p.prosrc "
                     "FROM pg_catalog.pg_proc p "
                     "WHERE p.oid = pg_catalog.to_regprocedure("
                     "'public.synapse_scrub_agent_run_evidence(text,text[],text[])')",

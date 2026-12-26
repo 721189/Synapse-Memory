@@ -111,16 +111,16 @@ class TestMigrations(unittest.TestCase):
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
     def test_v19_through_v23_migrations_remain_registered_in_order(self):
-        self.assertEqual(MIGRATIONS[-4].version, 19)
-        self.assertEqual(MIGRATIONS[-4].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-4].postgres)
-        self.assertEqual(MIGRATIONS[-3].version, 20)
-        self.assertEqual(MIGRATIONS[-3].name, "durable_api_key_lifecycle_operations")
-        self.assertEqual(MIGRATIONS[-2].version, 21)
-        self.assertEqual(MIGRATIONS[-2].name, "same_subject_memory_lineage_guard")
-        self.assertIsNotNone(MIGRATIONS[-2].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-2].postgres)
+        self.assertEqual(MIGRATIONS[-5].version, 19)
+        self.assertEqual(MIGRATIONS[-5].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-6].postgres)
+        self.assertEqual(MIGRATIONS[-4].version, 20)
+        self.assertEqual(MIGRATIONS[-4].name, "durable_api_key_lifecycle_operations")
+        self.assertEqual(MIGRATIONS[-3].version, 21)
+        self.assertEqual(MIGRATIONS[-3].name, "same_subject_memory_lineage_guard")
+        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-3].postgres)
         self.assertEqual(MIGRATIONS[-2].version, 22)
         self.assertEqual(MIGRATIONS[-2].name, "tenant_bound_agent_run_deletion")
         self.assertIsNotNone(MIGRATIONS[-2].sqlite)
@@ -132,8 +132,8 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(CURRENT_SCHEMA_VERSION, 23)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
-        self.assertEqual(MIGRATIONS[-5].version, 18)
-        self.assertEqual(MIGRATIONS[-5].name, "database_subject_attribution_policy")
+        self.assertEqual(MIGRATIONS[-6].version, 18)
+        self.assertEqual(MIGRATIONS[-6].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-5].sqlite)
         self.assertIsNotNone(MIGRATIONS[-5].postgres)
 
@@ -609,7 +609,7 @@ class TestMigrations(unittest.TestCase):
 
         with patch.object(migration_module, "MIGRATIONS", original_registry):
             applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
-            self.assertEqual(applied, 3)
+            self.assertEqual(applied, 4)
             self.assertEqual(
                 run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
                 0,
