@@ -245,6 +245,43 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertFalse(valid_b_after)
         self.assertIn("revoked", reason_after.lower())
 
+    def test_fail_closed_audit_methods_require_explicit_scope(self):
+        db_path = "test_auth_audit_scope_fail_closed.db"
+        manager = SecurityManager(db_path=db_path, fail_closed=True)
+        try:
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs(tenant_id="*")
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.export_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.prune_audit_logs(
+                    older_than_seconds=0, actor_key_id="test-actor"
+                )
+
+            # Explicit global scope is accepted; concrete tenant scope remains
+            # available for tenant-bound reads, exports, and audited pruning.
+            self.assertEqual(manager.get_audit_logs(system_scope=True), [])
+            self.assertEqual(manager.export_audit_logs(system_scope=True), [])
+            manager.get_audit_logs(tenant_id="tenant_alpha")
+            manager.export_audit_logs(tenant_id="tenant_alpha")
+            manager.prune_audit_logs(
+                older_than_seconds=0,
+                tenant_id="tenant_alpha",
+                actor_key_id="test-actor",
+                route="/tests/audit/prune",
+            )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.get_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                path = db_path + suffix
+                if os.path.exists(path):
+                    os.remove(path)
+
     def test_security_manager_fail_closed_on_postgres_unavailable(self):
         with self.assertRaises(RuntimeError):
             SecurityManager(
