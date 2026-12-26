@@ -61,6 +61,15 @@ def m23_trace_evidence_scrub_postgres(
     objects = cur.fetchone()
     if not objects or not all(bool(value) for value in objects):
         raise RuntimeError("v23 requires trace, memory, and private tenant-key tables")
+    cur.execute(
+        "SELECT tableowner FROM pg_catalog.pg_tables "
+        "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
+    )
+    trace_owner = cur.fetchone()
+    if not trace_owner or trace_owner[0] != expected_admin:
+        raise RuntimeError(
+            "v23 requires public.agent_run_events to be owned by the migration role"
+        )
 
     role_ident = '"' + expected_admin.replace('"', '""') + '"'
     runtime_ident = '"' + expected_runtime.replace('"', '""') + '"'
