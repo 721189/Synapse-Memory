@@ -1266,7 +1266,7 @@ def run_migrations(
                     )
                 elif is_postgres and migration.version == 16:
                     fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version == 17:
+                elif is_postgres and migration.version in (17, 21):
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version in (18, 20):
                     fn(
