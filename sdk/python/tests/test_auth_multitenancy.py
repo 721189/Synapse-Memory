@@ -251,6 +251,10 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         try:
             with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
                 manager.get_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete organization"):
+                manager.list_api_keys()
+            self.assertEqual(manager.list_api_keys(system_scope=True), [])
+            manager.list_api_keys(organization_id="org_alpha")
             with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
                 manager.get_audit_logs(tenant_id="*")
             with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
