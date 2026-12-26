@@ -2470,7 +2470,7 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
-        """Hard-delete an ordinary memory, refusing subject-attributed records."""
+        """Hard-delete an ordinary memory after clearing inbound lineage links."""
         cached = self._fallback_cache.get(memory_id)
         if (
             cached is not None
@@ -2481,40 +2481,80 @@ class PGVectorMemoryStore:
                 "Subject-attributed memories require the verified subject-erasure workflow."
             )
         if not self._connected or not HAS_PSYCOPG2:
+            target_tenant = cached.get("tenant_id") if cached is not None else None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+                for value in self._fallback_cache.values():
+                    if value.get("tenant_id") != target_tenant:
+                        continue
+                    if value.get("supersedes") == memory_id:
+                        value["supersedes"] = None
+                    if value.get("superseded_by") == memory_id:
+                        value["superseded_by"] = None
                 self._fallback_cache.pop(memory_id, None)
             return
 
         conn = self._get_connection()
+        target_tenant = None
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # Discover tenant before taking row locks, preserving the global
+                # lock order: tenant inventory -> memory rows.
                 if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "SELECT tenant_id FROM memories WHERE id = %s AND tenant_id = %s",
+                        (memory_id, tenant_id),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT tenant_id FROM memories WHERE id = %s",
+                        (memory_id,),
+                    )
+                tenant_row = cur.fetchone()
+                if tenant_row is not None:
+                    target_tenant = (
+                        tenant_row.get("tenant_id")
+                        if hasattr(tenant_row, "keys") else tenant_row[0]
+                    )
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{target_tenant}",),
+                    )
                     cur.execute(
                         "SELECT subject_ref FROM memories "
                         "WHERE id = %s AND tenant_id = %s FOR UPDATE",
-                        (memory_id, tenant_id),
+                        (memory_id, target_tenant),
                     )
-                else:
-                    cur.execute(
-                        "SELECT subject_ref FROM memories WHERE id = %s FOR UPDATE",
-                        (memory_id,),
-                    )
-                row = cur.fetchone()
-                if row is not None:
-                    subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
-                    if subject_ref is not None:
-                        raise SubjectErasureRequiredError(
-                            "Subject-attributed memories require the verified subject-erasure workflow."
+                    row = cur.fetchone()
+                    if row is not None:
+                        subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
+                        if subject_ref is not None:
+                            raise SubjectErasureRequiredError(
+                                "Subject-attributed memories require the verified subject-erasure workflow."
+                            )
+                        cur.execute(
+                            "UPDATE memories SET supersedes = NULL "
+                            "WHERE tenant_id = %s AND supersedes = %s",
+                            (target_tenant, memory_id),
                         )
-                if tenant_id is not None and tenant_id != "*":
-                    cur.execute(
-                        "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
-                        (memory_id, tenant_id),
-                    )
-                else:
-                    cur.execute("DELETE FROM memories WHERE id = %s", (memory_id,))
+                        cur.execute(
+                            "UPDATE memories SET superseded_by = NULL "
+                            "WHERE tenant_id = %s AND superseded_by = %s",
+                            (target_tenant, memory_id),
+                        )
+                        cur.execute(
+                            "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
+                            (memory_id, target_tenant),
+                        )
                 conn.commit()
+            if target_tenant is not None:
+                for value in self._fallback_cache.values():
+                    if value.get("tenant_id") != target_tenant:
+                        continue
+                    if value.get("supersedes") == memory_id:
+                        value["supersedes"] = None
+                    if value.get("superseded_by") == memory_id:
+                        value["superseded_by"] = None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
                 self._fallback_cache.pop(memory_id, None)
         except SubjectErasureRequiredError:
