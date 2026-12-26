@@ -102,6 +102,8 @@ def test_verifier_rejects_expected_tenant_for_legacy_v1_receipt():
     payload = _payload()
     payload["schema_version"] = 1
     payload.pop("tenant_ref")
+    payload["targets"][0].pop("lineage_references_removed")
+    payload["targets"][0].pop("remaining_lineage_references")
     receipt = signer.sign(payload)
     with pytest.raises(ReceiptVerificationError, match="schema-v1"):
         verify_signed_receipt(
