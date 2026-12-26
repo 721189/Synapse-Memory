@@ -169,8 +169,15 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
             "token_cost": 30,
             "embedding": [0.2] * 128,
         }
+        mem_a_2 = {
+            **mem_a,
+            "id": "mem_a_2",
+            "content": "Alpha replacement fact",
+            "created_at": 1010.0,
+        }
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory(mem_a_2)
 
         # Alpha tries to supersede Beta's memory id.
         self.store.mark_superseded("mem_tenant_b_1", "mem_hijack", tenant_id="tenant_alpha")
