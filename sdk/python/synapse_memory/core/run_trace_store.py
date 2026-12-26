@@ -591,8 +591,8 @@ class RunTraceStore:
                     )
                     for index, item in enumerate(evidence):
                         memory_id = item["memory_id"]
-                        memory_record = live_memories.get(memory_id)
-                        if memory_record is None or any(
+                        stored_memory_record = live_memories.get(memory_id)
+                        if stored_memory_record is None or any(
                             reference is not None and reference not in live_memories
                             for reference in (item.get("supersedes"), item.get("superseded_by"))
                         ):
@@ -606,13 +606,13 @@ class RunTraceStore:
                             else {}
                         )
                         if any(
-                            field in original and original[field] != memory_record.get(field)
+                            field in original and original[field] != stored_memory_record.get(field)
                             for field in persistent_fields
                         ):
                             raise RunConflictError(
                                 "retrieval evidence provenance does not match its stored memory."
                             )
-                        stored_subject_ref = memory_record.get("subject_ref")
+                        stored_subject_ref = stored_memory_record.get("subject_ref")
                         if (
                             item.get("subject_ref") is not None
                             and item.get("subject_ref") != stored_subject_ref
