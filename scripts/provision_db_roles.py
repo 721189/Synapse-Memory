@@ -515,7 +515,9 @@ def safe_database_error(error):
 
 def _connect(dsn):
     import psycopg2  # type: ignore
-    conn = psycopg2.connect(dsn)
+    # Bound bootstrap connection establishment just like migration and runtime
+    # connections; unreachable database endpoints must not hang provisioning.
+    conn = psycopg2.connect(dsn, connect_timeout=5)
     conn.autocommit = True
     return conn
 
