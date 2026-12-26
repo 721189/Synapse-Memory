@@ -33,6 +33,17 @@ class FakePool:
 
 
 class TestPostgresConnectionCleanup(unittest.TestCase):
+    def test_fail_closed_mode_rejects_development_placeholder_dsn(self):
+        with self.assertRaisesRegex(RuntimeError, "refuses the development placeholder DSN"):
+            PGVectorMemoryStore(
+                connection_string=(
+                    "postgresql://synapse_admin:CHANGEME_dev_only@127.0.0.1:5432/synapse_cognitive"
+                ),
+                auto_init=False,
+                fail_closed=True,
+                encryption_provider=object(),
+            )
+
     def make_store(self, pool):
         store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
         store._pool = pool
