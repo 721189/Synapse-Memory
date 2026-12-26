@@ -221,6 +221,51 @@ class TestRunTraceStore(unittest.TestCase):
         self.assertEqual(evidence["subject_ref"], subject_ref)
         self.assertNotIn("unrelated-subject-identifier", repr(events))
 
+    def test_memory_lineage_cannot_cross_subject_boundaries(self):
+        tenant_id = "tenant-lineage-boundary"
+        subject_a = "v1:" + ("a" * 64)
+        tombstone_a = "t1:" + ("b" * 64)
+        subject_b = "v1:" + ("c" * 64)
+        tombstone_b = "t1:" + ("d" * 64)
+
+        def memory(memory_id, subject_ref, tombstone_ref, **extra):
+            value = {
+                "id": memory_id,
+                "content": "synthetic lineage fixture",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": 1760000000.0,
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
+            }
+            value.update(extra)
+            return value
+
+        self.backend.insert_memory(memory("lineage-a-1", subject_a, tombstone_a))
+        self.backend.insert_memory(memory("lineage-a-2", subject_a, tombstone_a, supersedes="lineage-a-1"))
+        self.backend.insert_memory(memory("lineage-b-1", subject_b, tombstone_b))
+
+        with self.assertRaisesRegex(RuntimeError, "memory_lineage_subject_violation"):
+            self.backend.insert_memory(
+                memory("lineage-b-2", subject_b, tombstone_b, supersedes="lineage-a-1")
+            )
+
+        # The update path must enforce the same subject boundary as insertion.
+        self.backend.mark_superseded(
+            "lineage-a-1", "lineage-b-1", tenant_id=tenant_id
+        )
+        original = self.backend.get_memory_by_id("lineage-a-1", tenant_id=tenant_id)
+        self.assertIsNotNone(original)
+        self.assertIsNone(original.get("superseded_by"))
+
+        self.backend.mark_superseded(
+            "lineage-a-1", "lineage-a-2", tenant_id=tenant_id
+        )
+        original = self.backend.get_memory_by_id("lineage-a-1", tenant_id=tenant_id)
+        self.assertEqual(original.get("superseded_by"), "lineage-a-2")
+
     def test_create_run_and_event_replay_are_idempotent(self):
         run = self._completed_run("trace-idempotent")
         first_create = self.traces.create_run("tenant-alpha", run.run_id)
