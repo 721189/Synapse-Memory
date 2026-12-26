@@ -1,5 +1,6 @@
 """Tenant-isolation and lifecycle tests for persistent agent run traces."""
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -256,6 +257,15 @@ class TestRunTraceStore(unittest.TestCase):
             self.backend.insert_memory(
                 memory("lineage-b-2", subject_b, tombstone_b, supersedes="lineage-a-1")
             )
+
+        with self.assertRaisesRegex(
+            sqlite3.IntegrityError, "memory_lineage_subject_violation"
+        ):
+            with self.backend._get_connection() as conn:
+                conn.execute(
+                    "UPDATE memories SET supersedes = ? WHERE id = ?",
+                    ("lineage-a-1", "lineage-b-1"),
+                )
 
         # The update path must enforce the same subject boundary as insertion.
         self.backend.mark_superseded(
