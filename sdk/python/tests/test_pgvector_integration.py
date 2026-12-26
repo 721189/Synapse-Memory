@@ -150,15 +150,12 @@ class TestPGVectorIntegration(unittest.TestCase):
         version = max(m.version for m in migrations_module.MIGRATIONS) + 1
         name = "test_transactional_recovery_" + uuid.uuid4().hex
         table = "migration_recovery_" + uuid.uuid4().hex
-        migration = Migration(
-            version=version,
-            name=name,
-            postgres=lambda cur: (
-                cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
-                cur.execute(f"INSERT INTO {table} (id) VALUES (1)"),
-                (_ for _ in ()).throw(RuntimeError("simulated migration interruption")),
-            ),
-        )
+        def interrupted(cur):
+            cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+            cur.execute(f"INSERT INTO {table} (id) VALUES (1)")
+            raise RuntimeError("simulated migration interruption")
+
+        migration = Migration(version=version, name=name, postgres=interrupted)
         migrations_module.MIGRATIONS.append(migration)
         try:
             with self.assertRaisesRegex(RuntimeError, f"Migration v{version} failed"):
