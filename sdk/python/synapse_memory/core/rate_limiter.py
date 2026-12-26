@@ -173,7 +173,7 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
         )
         return InProcessRateLimiter()
     try:
-        connection_options = {
+        connection_options: Dict[str, Any] = {
             "socket_connect_timeout": 2.0,
             "socket_timeout": 2.0,
             "decode_responses": False,
