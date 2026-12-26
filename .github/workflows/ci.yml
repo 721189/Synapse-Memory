@@ -296,7 +296,7 @@ jobs:
           DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test
           SYNAPSE_APP_DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="
-        run: pytest sdk/python/tests/test_pgvector_integration.py -v
+        run: pytest sdk/python/tests/test_pgvector_integration.py sdk/python/tests/test_pgvector_v23_erasure_boundary.py -v
 
       - name: Create isolated strict-attribution PostgreSQL database
         env:
