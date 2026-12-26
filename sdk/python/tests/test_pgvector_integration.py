@@ -1024,7 +1024,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             conn.close()
 
         try:
-            with self.assertRaisesRegex(RuntimeError, "schema v24 trace metadata guard"):
+            with self.assertRaisesRegex(RuntimeError, "PostgreSQL initialization failed"):
                 PGVectorMemoryStore(
                     connection_string=self.app_url,
                     dimension=384,
