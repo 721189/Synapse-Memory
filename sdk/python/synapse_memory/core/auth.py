@@ -3012,6 +3012,23 @@ class SecurityManager:
     def list_api_keys(
         self, organization_id: Optional[str] = None, *, system_scope: bool = False
     ) -> List[Dict[str, Any]]:
+        if self.fail_closed:
+            if system_scope and organization_id is not None:
+                raise ValueError(
+                    "Global API-key listing cannot be combined with an organization filter."
+                )
+            if (
+                not system_scope
+                and (
+                    not isinstance(organization_id, str)
+                    or not organization_id.strip()
+                    or organization_id == "*"
+                )
+            ):
+                raise PermissionError(
+                    "Fail-closed API-key listing requires a concrete organization "
+                    "or explicit system_scope=True."
+                )
         conn = self._get_connection()
         try:
             if self._is_postgres and RealDictCursor is not None:
