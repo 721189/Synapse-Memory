@@ -41,6 +41,13 @@ import os
 import re
 import sys
 
+# Support direct execution from a source checkout without requiring an editable
+# install; operational runbooks invoke this script from the repository root.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SDK = os.path.join(_ROOT, "sdk", "python")
+if _SDK not in sys.path:
+    sys.path.insert(0, _SDK)
+
 from synapse_memory.core.postgres_security import validate_postgres_dsn
 
 # SECURITY: neither role may be SUPERUSER or BYPASSRLS, and NOCREATEROLE /
