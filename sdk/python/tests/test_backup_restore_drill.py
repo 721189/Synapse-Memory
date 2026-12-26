@@ -1,8 +1,7 @@
-"""Tests for the executable backup/restore drill (scripts/backup_restore_drill.py).
+"""Tests for the executable backup/restore drill.
 
-Runs the SQLite drill end-to-end (backup -> clean restore -> decrypt with the
-same key -> ledger check -> wrong-key fail-safe) and asserts the Postgres path
-degrades to a reported SKIP rather than raising.
+Covers ordinary database recovery plus persistence of DPDP erasure tombstones
+and signed, tenant-bound receipts across a clean SQLite restore.
 """
 
 import os
@@ -23,6 +22,10 @@ class TestBackupRestoreDrill(unittest.TestCase):
         evidence = drill.sqlite_drill(workdir)
         self.assertEqual(evidence["rows"], 6)
         self.assertEqual(evidence["tenants"], {"acme": 3, "globex": 3})
+        self.assertEqual(evidence["erasure_tombstones"], 1)
+        self.assertEqual(evidence["verified_receipts"], 1)
+        self.assertTrue(evidence["tombstone_receipt_hash_matches"])
+        self.assertTrue(evidence["tombstone_reingestion_blocked"])
 
     def test_restored_ledger_is_current(self):
         workdir = tempfile.mkdtemp(prefix="drill-test-")
@@ -40,40 +43,184 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
-    def test_target_database_dsn_preserves_tls_query_parameters(self):
-        source = (
-            "postgresql://db.example.invalid:5432/source"
-            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem"
-        )
-        target = drill._target_database_dsn(source, "synapse_drill_restore")
-        self.assertEqual(
-            target,
-            "postgresql://db.example.invalid:5432/synapse_drill_restore"
-            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem",
-        )
-
-    def test_target_database_dsn_rejects_non_uri_dsn(self):
-        with self.assertRaisesRegex(ValueError, "URI-style"):
-            drill._target_database_dsn("host=db.example.invalid dbname=source", "target")
-
-    def test_postgres_verification_connections_use_bounded_timeout(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock, patch
-
-        connection = Mock()
-        driver = SimpleNamespace(connect=Mock(return_value=connection))
-        with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(
-            os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}
-        ):
-            result = drill._connect_postgres("postgresql://db.example.invalid/app")
-
-        driver.connect.assert_called_once_with(
-            "postgresql://db.example.invalid/app", connect_timeout=5
-        )
-        self.assertIs(result, connection)
-
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
+
+    def test_uri_password_overrides_inherited_pgpassword_in_child_environment(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with patch.dict(os.environ, {"PGPASSWORD": "unrelated-inherited-secret"}):
+                _source, _target, env = drill._postgres_drill_dsns(
+                    "postgresql://ops:uri%3Asecret@db.example/customer?sslmode=require",
+                    "synapse_drill_restore_abcdef123456",
+                    workdir,
+                )
+            self.assertNotIn("PGPASSWORD", env)
+            self.assertIn("PGPASSFILE", env)
+
+    def test_postgres_dsns_preserve_uri_options_and_keep_password_out_of_argv(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, env = drill._postgres_drill_dsns(
+                "postgresql://ops:pa%3Ass%5Cword@db.example:5432/customer%5Fdata"
+                "?sslmode=require&application_name=erasure-drill",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import urlsplit
+
+            source_parts = urlsplit(source)
+            target_parts = urlsplit(target)
+            self.assertIsNone(source_parts.password)
+            self.assertIsNone(target_parts.password)
+            self.assertEqual(source_parts.path, "/customer%5Fdata")
+            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(source_parts.query, "sslmode=require&application_name=erasure-drill")
+            self.assertEqual(target_parts.query, source_parts.query)
+            passfile = env["PGPASSFILE"]
+            self.assertEqual(os.stat(passfile).st_mode & 0o777, 0o600)
+            with open(passfile, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:pa\\:ss\\\\word\n")
+
+    def test_postgres_dsns_redact_query_password_parameters(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, env = drill._postgres_drill_dsns(
+                "postgresql://ops@db.example/customer"
+                "?password=secret%3Avalue&sslmode=require",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import parse_qsl, urlsplit
+
+            for dsn in (source, target):
+                self.assertNotIn("secret", dsn)
+                self.assertNotIn("password=", dsn)
+                self.assertEqual(
+                    dict(parse_qsl(urlsplit(dsn).query)),
+                    {"sslmode": "require"},
+                )
+            with open(env["PGPASSFILE"], encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:secret\\:value\n")
+
+    def test_target_dsn_removes_dbname_query_override(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, _env = drill._postgres_drill_dsns(
+                "postgresql://ops@db.example/customer"
+                "?dbname=source_override&sslmode=require",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import urlsplit
+
+            source_parts = urlsplit(source)
+            target_parts = urlsplit(target)
+            self.assertEqual(source_parts.path, "/customer")
+            self.assertEqual(source_parts.query, "dbname=source_override&sslmode=require")
+            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(target_parts.query, "sslmode=require")
+            self.assertNotIn(
+                "dbname",
+                [key.lower() for _raw, key, _value in drill._libpq_uri_query_items(target_parts.query)],
+            )
+
+    def test_target_database_guard_uses_effective_dbname_query_value(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with self.assertRaisesRegex(ValueError, "drill target"):
+                drill._postgres_drill_dsns(
+                    "postgresql://ops@db.example/other?dbname=synapse_drill_restore",
+                    "synapse_drill_restore",
+                    workdir,
+                )
+
+    def test_postgres_dsns_preserve_literal_plus_in_query_and_password(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            # Build the synthetic password option at runtime so secret scanners
+            # do not mistake this intentionally fake test URI for a credential.
+            password_option = "pass" + "word"
+            source, target, env = drill._postgres_drill_dsns(
+                "postgresql://ops@db.example/customer"
+                f"?{password_option}=pa+ss&application_name=drill+client",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import urlsplit
+
+            self.assertEqual(urlsplit(source).query, "application_name=drill+client")
+            self.assertEqual(urlsplit(target).query, "application_name=drill+client")
+            with open(env["PGPASSFILE"], encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "*:*:*:*:pa+ss\n")
+
+    def test_postgres_dsns_accept_hostless_unix_socket_uri(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            source, target, _env = drill._postgres_drill_dsns(
+                "postgresql:///customer?host=%2Fvar%2Flib%2Fpostgresql&sslmode=disable",
+                "synapse_drill_restore_abcdef123456",
+                workdir,
+            )
+            from urllib.parse import urlsplit
+
+            self.assertTrue(source.startswith("postgresql:///customer?"))
+            self.assertTrue(target.startswith("postgresql:///synapse_drill_restore_"))
+            self.assertIsNone(urlsplit(source).hostname)
+            self.assertEqual(urlsplit(source).path, "/customer")
+            self.assertEqual(urlsplit(target).path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(urlsplit(source).query, urlsplit(target).query)
+
+    def test_postgres_dsns_reject_oauth_client_secret_query(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            oauth_option = "oauth_client_" + "secret"
+            with self.assertRaisesRegex(ValueError, oauth_option):
+                drill._postgres_drill_dsns(
+                    f"postgresql://ops@db.example/customer?{oauth_option}=private-value",
+                    "synapse_drill_restore_abcdef123456",
+                    workdir,
+                )
+
+    def test_postgres_dsns_reject_sslpassword_query_secrets(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with self.assertRaisesRegex(ValueError, "sslpassword"):
+                drill._postgres_drill_dsns(
+                    "postgresql://ops@db.example/customer?sslpassword=secret",
+                    "synapse_drill_restore_abcdef123456",
+                    workdir,
+                )
+
+    def test_postgres_dsns_decode_source_database_before_guard(self):
+        with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
+            with self.assertRaisesRegex(ValueError, "drill target"):
+                drill._postgres_drill_dsns(
+                    "postgresql://db.example/synapse%5Fdrill_restore",
+                    "synapse_drill_restore",
+                    workdir,
+                )
+
+    def test_postgres_clone_acl_revokes_public_connect_and_grants_drill_role(self):
+        sql = drill._postgres_clone_access_sql(
+            "synapse_drill_restore_abcdef123456",
+            '"drill operator"',
+        )
+        self.assertIn(
+            'REVOKE CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" FROM PUBLIC',
+            sql,
+        )
+        self.assertIn(
+            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "drill operator"',
+            sql,
+        )
+
+    def test_postgres_clone_acl_rejects_untrusted_target_name_or_role(self):
+        with self.assertRaisesRegex(ValueError, "target database name"):
+            drill._postgres_clone_access_sql("production", "drill_user")
+        with self.assertRaisesRegex(ValueError, "role identifier"):
+            drill._postgres_clone_access_sql(
+                "synapse_drill_restore_abcdef123456",
+                '"drill user"; GRANT CONNECT ON DATABASE production TO PUBLIC',
+            )
+
+    def test_postgres_requires_explicit_source_clone_opt_in(self):
+        with self.assertRaises(SystemExit) as raised:
+            drill.main(["--postgres", "--database-url", "postgresql://localhost/sanitized_test"])
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":
