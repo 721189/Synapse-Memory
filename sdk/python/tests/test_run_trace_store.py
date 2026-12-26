@@ -155,6 +155,72 @@ class TestRunTraceStore(unittest.TestCase):
         with self.assertRaises(RunTraceError):
             self.traces.list_events("tenant-alpha", run.run_id)
 
+    def test_strict_trace_provenance_is_bound_to_live_memory_and_subject(self):
+        subject_ref = "v1:" + ("a" * 64)
+        tombstone_ref = "t1:" + ("b" * 64)
+        memory_id = "trace-provenance-memory"
+        self.backend.insert_memory({
+            "id": memory_id,
+            "content": "synthetic provenance fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000000.0,
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant-alpha",
+            "token_cost": 17,
+            "source_type": "document",
+            "source_id": "stored-source-01",
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+        })
+        strict_traces = RunTraceStore(self.backend, validate_retrieval_evidence=True)
+        run_id = "trace-provenance-bound"
+        strict_traces.create_run("tenant-alpha", run_id)
+        strict_traces.append_event("tenant-alpha", run_id, {
+            "schema_version": 1,
+            "event_id": "evt-provenance-start",
+            "run_id": run_id,
+            "event_type": RunEventType.RUN_STARTED.value,
+            "timestamp": datetime.now(timezone.utc),
+            "run_status": RunStatus.RUNNING.value,
+        })
+
+        forged = {
+            "schema_version": 1,
+            "event_id": "evt-provenance-forged",
+            "run_id": run_id,
+            "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+            "timestamp": datetime.now(timezone.utc),
+            "run_status": RunStatus.RUNNING.value,
+            "retrieval_id": "retrieval-provenance-forged",
+            "memory_evidence": [{
+                "memory_id": memory_id,
+                "rank": 1,
+                "source_id": "unrelated-subject-identifier",
+            }],
+        }
+        with self.assertRaises(RunConflictError):
+            strict_traces.append_event("tenant-alpha", run_id, forged)
+
+        valid = dict(forged)
+        valid["event_id"] = "evt-provenance-valid"
+        valid["retrieval_id"] = "retrieval-provenance-valid"
+        valid["memory_evidence"] = [{
+            "memory_id": memory_id,
+            "rank": 1,
+            "source_id": "stored-source-01",
+        }]
+        strict_traces.append_event("tenant-alpha", run_id, valid)
+        events = strict_traces.list_events("tenant-alpha", run_id)
+        retrieval = next(
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        )
+        evidence = retrieval["memory_evidence"][0]
+        self.assertEqual(evidence["source_id"], "stored-source-01")
+        self.assertEqual(evidence["subject_ref"], subject_ref)
+        self.assertNotIn("unrelated-subject-identifier", repr(events))
+
     def test_create_run_and_event_replay_are_idempotent(self):
         run = self._completed_run("trace-idempotent")
         first_create = self.traces.create_run("tenant-alpha", run.run_id)
