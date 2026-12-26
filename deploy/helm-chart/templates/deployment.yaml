@@ -36,8 +36,6 @@ spec:
             # External Redis must use rediss:// with certificate + hostname checks.
             - name: SYNAPSE_REQUIRE_REDIS_TLS
               value: "true"
-            - name: SYNAPSE_REQUIRE_REDIS_TLS
-              value: "true"
             - name: SYNAPSE_DB_ADMIN_ROLE
               value: {{ .Values.config.dbAdminRole | quote }}
             - name: SYNAPSE_DB_RUNTIME_ROLE
