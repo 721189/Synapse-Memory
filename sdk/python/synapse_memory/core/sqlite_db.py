@@ -569,6 +569,22 @@ class SQLiteMemoryStore:
                 (tenant_id, *refs),
             )
             memory_ids = [str(row[0]) for row in cursor.fetchall()]
+            lineage_references_removed = 0
+            for offset in range(0, len(memory_ids), 500):
+                batch = memory_ids[offset:offset + 500]
+                marks = ", ".join("?" for _ in batch)
+                cursor.execute(
+                    f"UPDATE memories SET supersedes = NULL "
+                    f"WHERE tenant_id = ? AND supersedes IN ({marks})",
+                    (tenant_id, *batch),
+                )
+                lineage_references_removed += max(0, int(cursor.rowcount))
+                cursor.execute(
+                    f"UPDATE memories SET superseded_by = NULL "
+                    f"WHERE tenant_id = ? AND superseded_by IN ({marks})",
+                    (tenant_id, *batch),
+                )
+                lineage_references_removed += max(0, int(cursor.rowcount))
             cursor.execute(
                 f"DELETE FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
                 (tenant_id, *refs),
@@ -585,6 +601,7 @@ class SQLiteMemoryStore:
                 "deleted_count": deleted_count,
                 "post_check_hits": post_check_hits,
                 "memory_ids": memory_ids,
+                "lineage_references_removed": lineage_references_removed,
             }
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
@@ -597,26 +614,35 @@ class SQLiteMemoryStore:
             cursor = conn.cursor()
             if tenant_id is not None:
                 cursor.execute(
-                    "SELECT subject_ref FROM memories WHERE id = ? AND tenant_id = ?",
+                    "SELECT tenant_id, subject_ref FROM memories WHERE id = ? AND tenant_id = ?",
                     (memory_id, tenant_id),
                 )
             else:
                 cursor.execute(
-                    "SELECT subject_ref FROM memories WHERE id = ?",
+                    "SELECT tenant_id, subject_ref FROM memories WHERE id = ?",
                     (memory_id,),
                 )
             row = cursor.fetchone()
-            if row is not None and row[0] is not None:
+            if row is not None and row[1] is not None:
                 raise SubjectErasureRequiredError(
                     "Subject-attributed memories require the verified subject-erasure workflow."
                 )
-            if tenant_id is not None:
+            if row is not None:
+                row_tenant = str(row[0])
+                cursor.execute(
+                    "UPDATE memories SET supersedes = NULL "
+                    "WHERE tenant_id = ? AND supersedes = ?",
+                    (row_tenant, memory_id),
+                )
+                cursor.execute(
+                    "UPDATE memories SET superseded_by = NULL "
+                    "WHERE tenant_id = ? AND superseded_by = ?",
+                    (row_tenant, memory_id),
+                )
                 cursor.execute(
                     "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
-                    (memory_id, tenant_id),
+                    (memory_id, row_tenant),
                 )
-            else:
-                cursor.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             conn.commit()
 
     def clear_memories(self, tenant_id: Optional[str] = None) -> int:
@@ -638,8 +664,16 @@ class SQLiteMemoryStore:
                     "Subject-attributed memories require the verified subject-erasure workflow."
                 )
             if tenant_id is not None:
+                cursor.execute(
+                    "UPDATE memories SET supersedes = NULL, superseded_by = NULL "
+                    "WHERE tenant_id = ?",
+                    (tenant_id,),
+                )
                 cursor.execute("DELETE FROM memories WHERE tenant_id = ?", (tenant_id,))
             else:
+                cursor.execute(
+                    "UPDATE memories SET supersedes = NULL, superseded_by = NULL"
+                )
                 cursor.execute("DELETE FROM memories")
             deleted_count = cursor.rowcount
             conn.commit()
