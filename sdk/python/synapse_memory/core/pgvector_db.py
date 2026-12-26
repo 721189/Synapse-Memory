@@ -2580,6 +2580,14 @@ class PGVectorMemoryStore:
             )
 
         if not self._connected or not HAS_PSYCOPG2:
+            deleted_ids = {
+                key for key, value in self._fallback_cache.items() if in_scope(value)
+            }
+            for value in self._fallback_cache.values():
+                if value.get("supersedes") in deleted_ids:
+                    value["supersedes"] = None
+                if value.get("superseded_by") in deleted_ids:
+                    value["superseded_by"] = None
             before_len = len(self._fallback_cache)
             self._fallback_cache = {
                 key: value for key, value in self._fallback_cache.items()
@@ -2591,9 +2599,6 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                # A bulk clear must not race an attributed insert after its
-                # preflight check. This lock serializes table writers until commit.
-                cur.execute("LOCK TABLE public.memories IN SHARE ROW EXCLUSIVE MODE")
                 if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT 1 FROM memories WHERE tenant_id = %s "
@@ -2608,12 +2613,32 @@ class PGVectorMemoryStore:
                     raise SubjectErasureRequiredError(
                         "Subject-attributed memories require the verified subject-erasure workflow."
                     )
+                # Clear inbound lineage before deleting. The database DELETE
+                # trigger takes the exclusive tenant inventory lock and rejects
+                # any concurrent writer that recreated a reference after this
+                # cleanup, causing the transaction to roll back safely.
                 if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "UPDATE memories SET supersedes = NULL, superseded_by = NULL "
+                        "WHERE tenant_id = %s",
+                        (tenant_id,),
+                    )
                     cur.execute("DELETE FROM memories WHERE tenant_id = %s", (tenant_id,))
                 else:
+                    cur.execute(
+                        "UPDATE memories SET supersedes = NULL, superseded_by = NULL"
+                    )
                     cur.execute("DELETE FROM memories")
                 deleted_count = max(0, int(cur.rowcount))
                 conn.commit()
+            deleted_ids = {
+                key for key, value in self._fallback_cache.items() if in_scope(value)
+            }
+            for value in self._fallback_cache.values():
+                if value.get("supersedes") in deleted_ids:
+                    value["supersedes"] = None
+                if value.get("superseded_by") in deleted_ids:
+                    value["superseded_by"] = None
             self._fallback_cache = {
                 key: value for key, value in self._fallback_cache.items()
                 if not in_scope(value)
