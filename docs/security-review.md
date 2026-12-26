@@ -1,8 +1,16 @@
-# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v23)
+# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v24)
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v23.
+compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v24. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes.
+
+## Schema v24 trace-metadata database guard
+
+- **Why a database guard is required:** Python-side `RunTraceStore` validation is not a trust boundary when the PostgreSQL runtime role can issue direct INSERT/UPDATE statements.
+- **Control:** a PostgreSQL `BEFORE INSERT OR UPDATE OF metadata_json` trigger validates `public.agent_run_events` metadata in the database. Its migration-owned `SECURITY DEFINER` function fixes `search_path = pg_catalog`, validates the transaction-bound signed tenant context before tenant-scoped memory reads, and is not executable by `PUBLIC` or the runtime role.
+- **Validation:** the trigger rejects duplicate JSON keys, malformed/non-object or oversized metadata, unsupported event fields, invalid retrieval evidence, non-finite values, and subject/lineage references that do not match persisted tenant-scoped memory rows. Event-specific allowlists and size/count limits are enforced at the database boundary.
+- **Compatibility:** the v24 guard permits the v23 erasure scrubber's metadata-only cleanup while preserving the evidence allowlist and row binding contract.
+- **Evidence:** live PostgreSQL adversarial tests exercise raw SQL writes that bypass `RunTraceStore`, including forged and cross-tenant evidence. These tests are engineering evidence, not independent security assurance.
 
 ## API1 Broken Object-Level Authorization (BOLA)
 
