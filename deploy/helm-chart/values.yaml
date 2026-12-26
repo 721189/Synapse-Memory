@@ -48,9 +48,11 @@ autoscaling:
 secrets:
   # Name of an existing Secret containing sensitive credentials
   # Expected keys: SYNAPSE_API_KEY, SYNAPSE_ENCRYPTION_KEY,
-  # SYNAPSE_TENANT_CONTEXT_HMAC_KEY (64 hex characters from 32 random bytes),
-  # SYNAPSE_APP_DB_PASSWORD (password for config.dbUser), REDIS_PASSWORD,
-  # GEMINI_API_KEY and/or OPENAI_API_KEY. Bootstrap/migration credentials
+  # SYNAPSE_TENANT_CONTEXT_HMAC_KEY, SYNAPSE_APP_DB_PASSWORD,
+  # REDIS_PASSWORD, GEMINI_API_KEY and/or OPENAI_API_KEY. Optional DPDP keys:
+  # SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_TOMBSTONE_KEY,
+  # SYNAPSE_ERASURE_SIGNING_KEY_ID, SYNAPSE_ERASURE_SIGNING_KEY,
+  # SYNAPSE_ERASURE_VERIFY_KEYS. Bootstrap/migration credentials
   # are used only by the operator's provisioning job, not stored in this Secret.
   existingSecret: "synapse-credentials"
   createSecret: false
