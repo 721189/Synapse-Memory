@@ -50,6 +50,34 @@ must be internally consistent, and the tests for the exact release commit must p
    the release page lists the tag and the assets.
 8. **Only then** update README, website and docs to call the version released.
 
+## Subject-erasure key-management gate
+
+Before enabling strict subject attribution or the receipt API in production:
+
+- Configure the same `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` value in the
+  migration/provisioning and runtime environments. For Compose, confirm the
+  `db-provision` and engine containers both receive this setting. Do not
+  activate strict mode until every in-scope writer supplies subject IDs and
+  the v18 legacy-row preflight passes.
+- Supply all retained `SYNAPSE_SUBJECT_REF_KEYS` versions, the current version,
+  and an independently managed stable tombstone key. Keep old subject-reference
+  key versions while rows still depend on them. Never use a generated or
+  ephemeral key for durable subject erasure.
+- Keep the active Ed25519 private seed in the secret manager. The optional
+  `SYNAPSE_ERASURE_VERIFY_KEYS` map must contain only retired public keys.
+  Stage the next public key to all updated replicas before switching the active
+  signing key ID/private seed. Keep old public keys while stored receipts,
+  tombstone retries, restores, or external verification may need them.
+- Perform an integration test using synthetic data: erase a subject, rotate the
+  signer, restart the service, retry the same erasure, and verify that the
+  original receipt hash and key ID are returned. Also test that a missing
+  retired key produces `PARTIAL/verification_failed` and never a new COMPLETED
+  receipt.
+
+The receipt ledger currently has no automated retention/retirement workflow.
+Do not remove historical public keys until an approved data-retention process
+establishes that their receipts are no longer required.
+
 ## Third-party dependency license gate
 
 Before publishing an SDK or container artifact, inspect the resolved dependency

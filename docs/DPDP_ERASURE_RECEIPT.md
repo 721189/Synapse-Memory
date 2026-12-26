@@ -62,9 +62,9 @@ SYNAPSE_ERASURE_VERIFY_KEYS={"signing-v0":"<base64-encoded-32-byte-public-key>"}
 The active public key is derived from the configured private seed automatically.
 `SYNAPSE_ERASURE_VERIFY_KEYS` supplies verification-only public keys for receipts
 signed by retired key IDs. It must be a JSON object with unique, safe key IDs
-and base64-encoded 32-byte Ed25519 public keys (maximum 128 entries). Duplicate
-IDs, invalid base64, wrong key lengths, or a conflicting public key for the
-active ID fail configuration. The public keys are not confidential, but their
+and base64-encoded 32-byte Ed25519 public keys (maximum 128 entries and 32 KiB).
+Duplicate IDs, invalid base64, wrong key lengths, or a conflicting public key
+for the active ID fail configuration. The public keys are not confidential, but their
 integrity is security-sensitive: protect this setting from unauthorized edits.
 Do not reuse the subject-reference HMAC key as the receipt-signing key.
 
