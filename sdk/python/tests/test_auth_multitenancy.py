@@ -88,6 +88,38 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertFalse(self.auth.can_manage_global_api_keys(tenant_admin))
         self.assertFalse(self.auth.is_system_principal(tenant_admin))
 
+        non_root_system_binding = APIKeyRecord(
+            key_id="key_system_non_root_project",
+            key_hash="2" * 64,
+            name="Non-root system project",
+            organization_id="org_system",
+            project_id="proj_customer",
+            tenant_id="*",
+            scopes=["security:audit:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertFalse(self.auth.is_system_principal(non_root_system_binding))
+
+        canonical_system_binding = APIKeyRecord(
+            key_id="key_system_root_project",
+            key_hash="3" * 64,
+            name="Canonical system project",
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["security:audit:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        self.assertTrue(self.auth.is_system_principal(canonical_system_binding))
+
     def test_sqlite_tenant_isolation(self):
         mem_a = {
             "id": "mem_tenant_a_1",

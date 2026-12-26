@@ -480,6 +480,62 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertTrue(wildcard_allowed, wildcard_reason)
 
+    def test_platform_admin_cannot_mint_system_principal_to_bypass_global_audit(self):
+        root_token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="tenant_root_admin",
+            role="platform_admin",
+            scopes=["auth:keys:create"],
+        )
+        name = "forbidden-system-audit-" + uuid.uuid4().hex[:10]
+        before = {
+            item["key_id"]
+            for item in security_manager.list_api_keys(organization_id="org_system")
+        }
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": name,
+                "organization_id": "org_system",
+                "project_id": "proj_root",
+                "tenant_id": "*",
+                "role": "platform_admin",
+                "scopes": ["security:audit:read", "security:audit:export"],
+            },
+            headers=self.headers(root_token, "tenant_root_admin"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+        after = {
+            item["key_id"]
+            for item in security_manager.list_api_keys(organization_id="org_system")
+        }
+        self.assertEqual(after, before)
+
+    def test_system_principal_may_delegate_within_reserved_system_org(self):
+        system_principal = APIKeyRecord(
+            key_id="system-bootstrap-test",
+            key_hash="",
+            name="system bootstrap",
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["auth:keys:create"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        allowed, reason = can_create_api_key(
+            system_principal,
+            target_org="org_system",
+            target_workspace="*",
+            requested_role="platform_admin",
+            requested_scopes=["security:audit:read"],
+        )
+        self.assertTrue(allowed, reason)
+
     def test_organization_admin_cannot_mint_wildcard_tenant_key(self):
         caller_token, _ = self.mint(
             tenant="*",

@@ -242,8 +242,12 @@ compliance. Each item maps to the actual control in this repo. This review descr
 - The environment master key is opt-in, revocation/expiry checked and audited.
   A canonical root platform administrator can manage global API keys but is
   not automatically a system principal and does not receive global audit
-  access. System-wide audit read/export/prune requires both a system principal
-  and the corresponding operation-specific audit scope.
+  access. The reserved system identity is either the environment master or
+  the exact `org_system/proj_root` binding; other projects in `org_system`
+  do not receive system-principal treatment. Customer/root platform
+  administrators cannot mint into `org_system`, preventing indirect elevation
+  into global audit access. System-wide audit read/export/prune requires both a
+  system principal and the corresponding operation-specific audit scope.
 - Maintenance role provisioning rejects superuser/BYPASSRLS/role memberships,
   transfers security-table ownership to the migration role, verifies exact
   privileges, and leaves the runtime role unable to change auth, receipt,

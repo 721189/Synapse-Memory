@@ -387,6 +387,21 @@ def can_create_api_key(
         if leaked and caller_role != "platform_admin":
             return False, f"Scope(s) {leaked} require platform_admin; caller is '{caller_role}'."
 
+    # The system organization is a separate trust domain. A root platform
+    # administrator can manage customer organizations but must not mint a
+    # system principal as a route around the global-audit separation. Only an
+    # existing system principal (or the explicitly enabled env master key)
+    # may delegate inside this reserved organization.
+    caller_is_system = (
+        principal.key_id == "key_env_master"
+        or (
+            principal.organization_id == "org_system"
+            and principal.project_id == "proj_root"
+        )
+    )
+    if target_org == "org_system" and not caller_is_system:
+        return False, "Only an existing system principal may create keys in the system organization."
+
     # A wildcard tenant binding is deployment-wide, not merely
     # organization-wide: tenant IDs are not joined back to organizations by
     # the memory store. Only platform administrators may issue that binding.
@@ -2993,15 +3008,17 @@ class SecurityManager:
         return True, "Hierarchy check passed"
 
     def is_system_principal(self, record: APIKeyRecord) -> bool:
-        """Platform-internal principals (env master key / org_system) are operators.
+        """Identify the dedicated environment master or reserved system binding.
 
-        They predate per-org key bindings and exist to administer the whole
-        deployment; every hierarchy-gated admin endpoint bypasses the org →
-        project → tenant legs for them.
+        Customer-facing root platform administrators are deliberately not system
+        principals: global audit access requires the separate system trust domain.
         """
         return (
             record.key_id == "key_env_master"
-            or record.organization_id == "org_system"
+            or (
+                record.organization_id == "org_system"
+                and record.project_id == "proj_root"
+            )
         )
 
     def can_manage_global_api_keys(self, record: APIKeyRecord) -> bool:
