@@ -1249,6 +1249,7 @@ def _m22_tenant_bound_agent_run_deletion_postgres(
             "fixed-search-path, runtime-executable, and not executable by PUBLIC"
         )
 
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
