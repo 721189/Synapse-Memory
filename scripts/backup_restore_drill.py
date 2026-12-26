@@ -402,17 +402,6 @@ def _postgres_clone_access_sql(
     """Restrict a full-source-data clone to the database role running this drill."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
         raise ValueError("refusing an invalid PostgreSQL drill target database name")
-    valid_unquoted_role = isinstance(owner_role_identifier, str) and bool(
-        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", owner_role_identifier)
-    )
-    valid_quoted_role = isinstance(owner_role_identifier, str) and bool(
-        re.fullmatch(r'"(?:[^"]|"")*"', owner_role_identifier)
-    )
-    if (
-        not (valid_unquoted_role or valid_quoted_role)
-        or any(ord(character) < 32 for character in owner_role_identifier)
-    ):
-        raise ValueError("PostgreSQL drill owner role identifier is invalid")
     def valid_role_identifier(value):
         if not isinstance(value, str):
             return False
@@ -465,6 +454,7 @@ def postgres_drill(database_url):
     target_db = "synapse_drill_restore_" + uuid.uuid4().hex[:12]
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     source_dsn = target_dsn = None
+    pg_store = restored_store = None
     pg_env = os.environ.copy()
     target_created = False
     original_pgpass = os.environ.get("PGPASSFILE")
@@ -749,6 +739,15 @@ def postgres_drill(database_url):
         )
         return True
     finally:
+        # Close application pools before terminating sessions and dropping the
+        # disposable clone. This also releases runtime-role connections early.
+        for store in (restored_store, pg_store):
+            pool = getattr(store, "_pool", None) if store is not None else None
+            if pool is not None:
+                try:
+                    pool.closeall()
+                except Exception as close_error:
+                    print("[postgres] WARNING: runtime pool close failed: " + str(close_error))
         # Remove only the random database created by this invocation. A crashed
         # host can still leave it behind; its unique name is printed for cleanup.
         if target_created and source_dsn:
