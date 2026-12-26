@@ -45,6 +45,38 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
+            # Subject erasure and receipt signing are optional. Missing Secret
+            # keys remain unset unless strict subject attribution is enabled.
+            - name: SYNAPSE_SUBJECT_REF_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_SUBJECT_REF_KEYS
+                  optional: true
+            - name: SYNAPSE_SUBJECT_TOMBSTONE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_SUBJECT_TOMBSTONE_KEY
+                  optional: true
+            - name: SYNAPSE_ERASURE_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_SIGNING_KEY_ID
+                  optional: true
+            - name: SYNAPSE_ERASURE_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_SIGNING_KEY
+                  optional: true
+            - name: SYNAPSE_ERASURE_VERIFY_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_VERIFY_KEYS
+                  optional: true
             # Kubelet expands only previously declared variables in env values.
             # The application credential is for config.dbUser (normally synapse_app),
             # never the database bootstrap/superuser credential.
