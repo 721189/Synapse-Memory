@@ -12,6 +12,20 @@ compliance. Each item maps to the actual control in this repo. This review descr
 - **Compatibility:** the v24 guard permits the v23 erasure scrubber's metadata-only cleanup while preserving the evidence allowlist and row binding contract.
 - **Evidence:** live PostgreSQL adversarial tests exercise raw SQL writes that bypass `RunTraceStore`, including forged and cross-tenant evidence. These tests are engineering evidence, not independent security assurance.
 
+## Erasure transaction recovery and idempotency
+
+- **Stable attempt identifier:** one generated receipt ID is reused by the destructive transaction and its recovery path. If the database commits but the client loses the COMMIT acknowledgement, the follow-up transaction takes the tenant receipt-chain lock and looks up that exact receipt ID.
+- **Verified recovery:** an existing receipt is returned only after canonical payload, digest, Ed25519 signature, and tenant binding verification. If the durable record cannot be verified, the operation fails closed rather than manufacturing a new success result.
+- **Restart-safe retry:** the subject tombstone stores the completed receipt hash. A later retry takes the tenant inventory/tombstone locks, resolves the hash to its signed receipt, verifies the tenant and subject-reference binding, and returns the original completion rather than appending a duplicate receipt.
+- **Evidence:** `test_subject_erasure_service.py::test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost` exercises a committed-but-unacknowledged SQLite transaction and a fresh service instance retry. PostgreSQL still requires the same lost-acknowledgement and post-restart scenario to be exercised in the live integration tier before release.
+- **Operational constraint:** the current service verifies stored receipts with its configured active signing public key. Signing-key rotation therefore requires preserving the matching verification key for retry/recovery or a reviewed verifier-key-ring extension; do not remove an old verification key while its receipts/tombstones remain operationally relevant.
+
+## Strict subject-attribution configuration
+
+- `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION` is parsed by one shared fail-closed boolean parser. Missing values default to false; documented true/false values are accepted; typos abort startup or store construction rather than silently disabling subject attribution.
+- Constructor flags can enable strict attribution but cannot override a deployment-wide `true` setting to false. The trace store also keeps retrieval-evidence liveness validation enabled when strict attribution is active.
+- **Evidence:** tests cover valid true/false spellings, invalid values, and explicit-false constructor attempts under an environment-level strict setting. CI on the final candidate commit remains the required verification.
+
 ## API1 Broken Object-Level Authorization (BOLA)
 
 - **Control:** every resource-specific operation resolves ownership through
