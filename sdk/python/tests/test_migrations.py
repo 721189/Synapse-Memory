@@ -113,8 +113,8 @@ class TestMigrations(unittest.TestCase):
     def test_v19_v20_and_v21_migrations_remain_registered_in_order(self):
         self.assertEqual(MIGRATIONS[-3].version, 19)
         self.assertEqual(MIGRATIONS[-3].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-4].postgres)
+        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-3].postgres)
         self.assertEqual(MIGRATIONS[-2].version, 20)
         self.assertEqual(MIGRATIONS[-2].name, "durable_api_key_lifecycle_operations")
         self.assertEqual(MIGRATIONS[-1].version, 21)
