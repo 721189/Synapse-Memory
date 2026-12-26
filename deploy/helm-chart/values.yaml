@@ -141,6 +141,8 @@ config:
   # Must match the policy applied by migration v18 in the migration environment.
   # true requires every existing memory row to have well-formed subject/tombstone refs.
   requireSubjectAttribution: "false"
+  # Leave empty unless subject-reference keys are configured in the runtime Secret.
+  subjectRefCurrentVersion: ""
 
 # --- PostgreSQL: EXTERNAL dependency (deliberately NOT a chart subchart) ---
 # This chart does NOT deploy a database and has no `Chart.yaml` dependencies
