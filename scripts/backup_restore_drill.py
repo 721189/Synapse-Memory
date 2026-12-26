@@ -139,7 +139,8 @@ def _pg_tools_available():
 
 
 def _connect_postgres(dsn):
-    """Open a bounded PostgreSQL connection for post-restore verification."""
+    """Open a bounded, policy-validated PostgreSQL connection for verification."""
+    validate_postgres_dsn(dsn)
     import psycopg2  # type: ignore
 
     return psycopg2.connect(dsn, connect_timeout=5)
