@@ -600,6 +600,7 @@ class PGVectorMemoryStore:
                             "synapse-memory-subject-erasure-delete-v1",
                             "pg_advisory_xact_lock_shared",
                             "pg_advisory_xact_lock",
+                            "synapse-memory:subject-inventory:",
                             "subject_erasure_tombstones",
                             "OLD.tenant_id::text",
                             "RETURN OLD",
