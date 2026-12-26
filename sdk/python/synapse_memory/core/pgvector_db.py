@@ -24,6 +24,17 @@ from synapse_memory.core.encryption import (
 
 logger = logging.getLogger("PGVectorMemoryStore")
 
+# Tenant-scoped tables protected by migration v13's signed tenant-context RLS.
+# Keep this list in sync with _m13_signed_tenant_context_postgres.
+TENANT_RLS_POLICY_CONTRACTS = (
+    ("memories", "tenant_isolation_policy"),
+    ("agent_runs", "agent_runs_tenant_policy"),
+    ("agent_run_events", "agent_run_events_tenant_policy"),
+    ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+    ("erasure_receipts", "erasure_receipts_tenant_policy"),
+    ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+)
+
 
 def _safe_database_error_label(error: BaseException) -> str:
     """Describe a database failure without exposing driver messages or DSNs."""
@@ -466,15 +477,7 @@ class PGVectorMemoryStore:
                 # forced RLS and exactly one signed-context policy. Checking only
                 # memories is insufficient: trace and erasure-ledger tables are
                 # independently queryable by the runtime role.
-                tenant_rls_contracts = (
-                    ("memories", "tenant_isolation_policy"),
-                    ("agent_runs", "agent_runs_tenant_policy"),
-                    ("agent_run_events", "agent_run_events_tenant_policy"),
-                    ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
-                    ("erasure_receipts", "erasure_receipts_tenant_policy"),
-                    ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
-                )
-                for table_name, policy_name in tenant_rls_contracts:
+                for table_name, policy_name in TENANT_RLS_POLICY_CONTRACTS:
                     cur.execute(
                         "SELECT c.relrowsecurity, c.relforcerowsecurity "
                         "FROM pg_catalog.pg_class c "
