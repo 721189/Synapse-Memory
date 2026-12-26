@@ -256,6 +256,91 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         )
         return cur.fetchone()
 
+    def test_erasure_recovers_postgres_completed_receipt_after_lost_commit_ack_and_restart(self):
+        original_open = self.service._open
+        original_return = self.store._return_connection
+        open_calls = {"count": 0}
+
+        class CommitAcknowledgementLost:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def commit(self):
+                self._connection.commit()
+                raise RuntimeError("synthetic lost PostgreSQL COMMIT acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        def open_with_ambiguous_commit(tenant_id):
+            open_calls["count"] += 1
+            connection, cursor = original_open(tenant_id)
+            # Call 1 verifies stable tombstone-key continuity. Call 2 is the
+            # destructive transaction whose server-side COMMIT will succeed,
+            # while the client deliberately loses its acknowledgement.
+            if open_calls["count"] == 2:
+                return CommitAcknowledgementLost(connection), cursor
+            return connection, cursor
+
+        def return_unwrapped_connection(connection):
+            if isinstance(connection, CommitAcknowledgementLost):
+                return original_return(connection._connection)
+            return original_return(connection)
+
+        self.service._open = open_with_ambiguous_commit
+        self.store._return_connection = return_unwrapped_connection
+        try:
+            first = self.service.erase_subject(self.tenant_id, self.subject_id)
+            self.assertEqual(first["status"], "COMPLETED")
+            self.assertEqual(
+                verify_signed_receipt(
+                    first["receipt"],
+                    self.signer._private_key.public_key(),
+                    expected_tenant_ref=self.keyring.derive_tenant_ref(self.tenant_id),
+                ),
+                first["receipt_hash"],
+            )
+            self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 1)
+
+            # Simulate a worker restart and duplicate client request. The durable
+            # tombstone must resolve to exactly the original signed receipt.
+            restarted = SubjectErasureService(self.store, self.keyring, self.signer)
+            replay = restarted.erase_subject(self.tenant_id, self.subject_id)
+            self.assertEqual(replay["status"], "COMPLETED")
+            self.assertEqual(replay["receipt_hash"], first["receipt_hash"])
+            self.assertEqual(
+                replay["receipt"]["payload"]["receipt_id"],
+                first["receipt"]["payload"]["receipt_id"],
+            )
+
+            conn = self.store._get_connection()
+            try:
+                with conn.cursor() as cur:
+                    self.store._set_tenant_context(cur, self.tenant_id)
+                    cur.execute(
+                        "SELECT receipt_id, payload_sha256 FROM public.erasure_receipts "
+                        "WHERE tenant_id = %s AND receipt_id = %s",
+                        (self.tenant_id, first["receipt"]["payload"]["receipt_id"]),
+                    )
+                    receipt_rows = cur.fetchall()
+                    cur.execute(
+                        "SELECT receipt_hash FROM public.subject_erasure_tombstones "
+                        "WHERE tenant_id = %s AND tombstone_ref = %s",
+                        (self.tenant_id, self.tombstone_ref),
+                    )
+                    tombstone = cur.fetchone()
+                conn.rollback()
+            finally:
+                self.store._return_connection(conn)
+
+            self.assertEqual(len(receipt_rows), 1)
+            self.assertEqual(receipt_rows[0][1], first["receipt_hash"])
+            self.assertIsNotNone(tombstone)
+            self.assertEqual(tombstone[0], first["receipt_hash"])
+        finally:
+            self.store._return_connection = original_return
+            self.service._open = original_open
+
     def test_runtime_update_is_denied_but_signed_subject_erasure_succeeds(self):
         conn = self.store._get_connection()
         try:
