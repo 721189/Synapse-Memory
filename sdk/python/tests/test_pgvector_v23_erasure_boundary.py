@@ -11,7 +11,10 @@ except ImportError:  # pragma: no cover - exercised by minimal SQLite-only insta
     psycopg2 = None
 
 from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from synapse_memory.compliance.erasure_receipt import (
     ErasureReceiptSigner,
@@ -343,6 +346,47 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         finally:
             self.store._return_connection = original_return
             self.service._open = original_open
+
+    def test_postgres_completed_erasure_retry_survives_signing_key_rotation(self):
+        first = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(first["status"], "COMPLETED")
+        old_public_key = self.signer.public_key_bytes()
+
+        rotated_signer = ErasureReceiptSigner(
+            "v24-rotated-key",
+            Ed25519PrivateKey.generate(),
+            verification_keys={
+                "v23-test-key": Ed25519PublicKey.from_public_bytes(old_public_key)
+            },
+        )
+        restarted = SubjectErasureService(self.store, self.keyring, rotated_signer)
+        replay = restarted.erase_subject(self.tenant_id, self.subject_id)
+
+        self.assertEqual(replay["status"], "COMPLETED")
+        self.assertEqual(replay["receipt_hash"], first["receipt_hash"])
+        self.assertEqual(replay["receipt"]["signing_key_id"], "v23-test-key")
+        self.assertEqual(
+            verify_signed_receipt(
+                replay["receipt"],
+                Ed25519PublicKey.from_public_bytes(old_public_key),
+                expected_tenant_ref=self.keyring.derive_tenant_ref(self.tenant_id),
+            ),
+            first["receipt_hash"],
+        )
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT COUNT(*) FROM public.erasure_receipts "
+                    "WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                self.assertEqual(cur.fetchone()[0], 1)
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
 
     def test_runtime_update_is_denied_but_signed_subject_erasure_succeeds(self):
         conn = self.store._get_connection()
