@@ -1541,6 +1541,8 @@ class PGVectorMemoryStore:
                 target = self._fallback_cache.get(lineage_id)
                 if target is None or target.get("tenant_id") != tenant_id:
                     raise RuntimeError("memory_lineage_tenant_violation")
+                if target.get("tombstone_ref") != tombstone_ref:
+                    raise RuntimeError("memory_lineage_subject_violation")
             if subject_ref is not None:
                 # A disconnected cache cannot authoritatively check the durable
                 # tombstone ledger. Never accept subject-attributed writes offline.
@@ -1584,14 +1586,14 @@ class PGVectorMemoryStore:
                 # provenance links and makes subject erasure complete.
                 for lineage_id in lineage_refs:
                     cur.execute(
-                        "SELECT subject_ref, tombstone_ref FROM memories "
+                        "SELECT tombstone_ref FROM memories "
                         "WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
                         (lineage_id, tenant_id),
                     )
                     lineage_target = cur.fetchone()
                     if lineage_target is None:
                         raise RuntimeError("memory_lineage_tenant_violation")
-                    if lineage_target[1] != tombstone_ref:
+                    if lineage_target[0] != tombstone_ref:
                         raise RuntimeError("memory_lineage_subject_violation")
                 if subject_ref is not None:
                     if tombstone_ref is None:
