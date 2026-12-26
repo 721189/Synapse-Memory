@@ -239,6 +239,38 @@ def _psql_executable():
     return os.path.realpath(executable)
 
 
+def _restore_postgres_dump(dump_path, target_dsn, pg_env):
+    """Restore a custom-format dump while tolerating newer-client session GUCs.
+
+    PostgreSQL 17+ pg_dump output may include SET transaction_timeout, which
+    PostgreSQL 16 does not recognize. The setting is session-local and is not
+    part of the restored schema/data, so remove only that exact generated line
+    before applying the dump with psql and ON_ERROR_STOP.
+    """
+    restore_sql = dump_path + ".sql"
+    subprocess.run(
+        ["pg_restore", "-w", "--file", restore_sql, dump_path],
+        check=True,
+        env=pg_env,
+    )  # nosec B603, B607
+    with open(restore_sql, "r", encoding="utf-8") as handle:
+        sql = handle.read()
+    sql, removed = re.subn(
+        r"(?m)^SET transaction_timeout = 0;\\r?\\n",
+        "",
+        sql,
+    )
+    if removed > 1:
+        raise RuntimeError("backup contains unexpected repeated transaction_timeout settings")
+    with open(restore_sql, "w", encoding="utf-8", newline="\\n") as handle:
+        handle.write(sql)
+    subprocess.run(
+        ["psql", "-w", "-d", target_dsn, "-v", "ON_ERROR_STOP=1", "-f", restore_sql],
+        check=True,
+        env=pg_env,
+    )  # nosec B603, B607
+
+
 def _postgres_drill_dsns(database_url, target_db, workdir):
     """Parse a PostgreSQL URI, preserve libpq options, and keep credentials out of argv."""
     parsed = urlsplit(database_url)
@@ -447,7 +479,7 @@ def postgres_drill(database_url):
         )  # nosec B603, B607
 
         print("[postgres] restoring source snapshot into isolated target")
-        subprocess.run(["pg_restore", "-w", "-d", target_dsn, dump], check=True, env=pg_env)  # nosec B603, B607
+        _restore_postgres_dump(dump, target_dsn, pg_env)
         restored_count_result = subprocess.run(
             [
                 "psql", "-w", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
@@ -546,10 +578,7 @@ def postgres_drill(database_url):
             check=True, env=pg_env,
         )  # nosec B603, B607
         target_created = True
-        subprocess.run(
-            ["pg_restore", "-w", "-d", target_dsn, recovery_dump],
-            check=True, env=pg_env,
-        )  # nosec B603, B607
+        _restore_postgres_dump(recovery_dump, target_dsn, pg_env)
 
         restored_store = PGVectorMemoryStore(
             connection_string=target_dsn,
