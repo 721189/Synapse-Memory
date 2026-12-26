@@ -126,9 +126,12 @@ Envelope: successes `{success: true, data, request_id}`; failures
    When DPDP subject erasure is enabled, also configure
    `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true`,
    `SYNAPSE_SUBJECT_REF_KEYS`, `SYNAPSE_SUBJECT_REF_CURRENT_VERSION`,
-   `SYNAPSE_SUBJECT_TOMBSTONE_KEY`, `SYNAPSE_ERASURE_SIGNING_KEY`, and
-   `SYNAPSE_ERASURE_SIGNING_KEY_ID`. Preserve retired reference-key versions
-   and receipt-verification public keys during rotation.
+   `SYNAPSE_SUBJECT_TOMBSTONE_KEY`, `SYNAPSE_ERASURE_SIGNING_KEY`,
+   `SYNAPSE_ERASURE_SIGNING_KEY_ID`, and (after the first signing-key
+   rotation) `SYNAPSE_ERASURE_VERIFY_KEYS`. The latter is a JSON object of
+   retired key IDs to base64 Ed25519 public keys; it contains no private keys.
+   Preserve retired subject-reference versions and receipt-verification public
+   keys while corresponding records/receipts remain in scope.
 
 ## 4. Day-2 operations
 
