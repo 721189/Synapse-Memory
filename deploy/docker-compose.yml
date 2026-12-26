@@ -18,6 +18,8 @@ services:
       # Local single-host Compose PostgreSQL is on a private bridge network.
       # Set true only when both DB endpoints are configured for verified TLS.
       - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
+      # Bundled Redis is isolated on the private Compose bridge network.
+      - SYNAPSE_REQUIRE_REDIS_TLS=${SYNAPSE_REQUIRE_REDIS_TLS:-false}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
       - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
       - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
