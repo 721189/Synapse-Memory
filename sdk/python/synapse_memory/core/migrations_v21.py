@@ -59,6 +59,26 @@ def m21_memory_lineage_guard_sqlite(cur: Any) -> None:
         """
     )
 
+    # A delete must not leave a surviving row pointing at a missing memory.
+    cur.execute(
+        """
+        CREATE TRIGGER trg_synapse_memory_lineage_guard_delete
+        BEFORE DELETE ON memories
+        WHEN EXISTS (
+            SELECT 1 FROM memories AS source
+            WHERE source.tenant_id = OLD.tenant_id
+              AND source.id <> OLD.id
+              AND (
+                  source.supersedes = OLD.id
+                  OR source.superseded_by = OLD.id
+              )
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'memory_lineage_references_exist');
+        END
+        """
+    )
+
 
 def m21_memory_lineage_guard_postgres(
     cur: Any, expected_admin_role: str | None = None
@@ -98,6 +118,30 @@ def m21_memory_lineage_guard_postgres(
         SET search_path = pg_catalog
         AS $synapse_memory_lineage_guard$
         BEGIN
+            IF TG_OP = 'DELETE' THEN
+                -- Serialize deletes against concurrent lineage writers. The
+                -- application clears references first; raw deletes fail closed.
+                PERFORM pg_catalog.pg_advisory_xact_lock(
+                    pg_catalog.hashtextextended(
+                        'synapse-memory:subject-inventory:' || OLD.tenant_id::text, 0
+                    )
+                );
+                IF EXISTS (
+                    SELECT 1 FROM public.memories AS source
+                    WHERE source.tenant_id = OLD.tenant_id
+                      AND source.id <> OLD.id
+                      AND (
+                          source.supersedes = OLD.id
+                          OR source.superseded_by = OLD.id
+                      )
+                ) THEN
+                    RAISE EXCEPTION USING
+                        ERRCODE = '23503',
+                        MESSAGE = 'memory_lineage_references_exist';
+                END IF;
+                RETURN OLD;
+            END IF;
+
             PERFORM pg_catalog.pg_advisory_xact_lock_shared(
                 pg_catalog.hashtextextended(
                     'synapse-memory:subject-inventory:' || NEW.tenant_id::text, 0
@@ -150,7 +194,7 @@ def m21_memory_lineage_guard_postgres(
     cur.execute(
         """
         CREATE TRIGGER trg_synapse_memory_lineage_guard
-        BEFORE INSERT OR UPDATE OF supersedes, superseded_by
+        BEFORE INSERT OR UPDATE OF supersedes, superseded_by OR DELETE
         ON public.memories
         FOR EACH ROW
         EXECUTE FUNCTION public.synapse_guard_memory_lineage()
@@ -183,8 +227,9 @@ def m21_memory_lineage_guard_postgres(
     enabled, trigger_type, definition, security_definer, config, owner, public_execute = row
     if (
         enabled != "A"
-        or int(trigger_type) != 23
+        or int(trigger_type) != 31
         or "UPDATE OF supersedes, superseded_by" not in definition
+        or "DELETE" not in definition
         or not bool(security_definer)
         or not config
         or "search_path=pg_catalog" not in config
