@@ -299,10 +299,7 @@ class SQLiteMemoryStore:
                 lineage_target = cursor.fetchone()
                 if lineage_target is None:
                     raise RuntimeError("memory_lineage_tenant_violation")
-                if (
-                    lineage_target[0] != subject_ref
-                    or lineage_target[1] != tombstone_ref
-                ):
+                if lineage_target[1] != tombstone_ref:
                     raise RuntimeError("memory_lineage_subject_violation")
             if tombstone_ref is not None:
                 cursor.execute(
@@ -403,7 +400,6 @@ class SQLiteMemoryStore:
                           SELECT 1 FROM memories AS successor
                           WHERE successor.id = ?
                             AND successor.tenant_id = memories.tenant_id
-                            AND successor.subject_ref IS memories.subject_ref
                             AND successor.tombstone_ref IS memories.tombstone_ref
                       )
                     """,
