@@ -546,15 +546,9 @@ class SubjectErasureService:
         """Remove dangling or cross-subject lineage references within this tenant."""
         p = self._placeholder()
         if self.is_postgres:
-            subject_match = (
-                "target.subject_ref IS NOT DISTINCT FROM memories.subject_ref "
-                "AND target.tombstone_ref IS NOT DISTINCT FROM memories.tombstone_ref"
-            )
+            subject_match = "target.tombstone_ref IS NOT DISTINCT FROM memories.tombstone_ref"
         else:
-            subject_match = (
-                "target.subject_ref IS memories.subject_ref "
-                "AND target.tombstone_ref IS memories.tombstone_ref"
-            )
+            subject_match = "target.tombstone_ref IS memories.tombstone_ref"
 
         cur.execute(
             f"UPDATE memories SET supersedes = NULL "
@@ -576,15 +570,9 @@ class SubjectErasureService:
         superseded_by_removed = max(0, int(cur.rowcount))
 
         if self.is_postgres:
-            subject_match_check = (
-                "target.subject_ref IS NOT DISTINCT FROM memory.subject_ref "
-                "AND target.tombstone_ref IS NOT DISTINCT FROM memory.tombstone_ref"
-            )
+            subject_match_check = "target.tombstone_ref IS NOT DISTINCT FROM memory.tombstone_ref"
         else:
-            subject_match_check = (
-                "target.subject_ref IS memory.subject_ref "
-                "AND target.tombstone_ref IS memory.tombstone_ref"
-            )
+            subject_match_check = "target.tombstone_ref IS memory.tombstone_ref"
         cur.execute(
             f"SELECT COUNT(*) FROM memories AS memory "
             f"WHERE memory.tenant_id = {p} AND ("
