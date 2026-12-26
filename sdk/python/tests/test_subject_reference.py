@@ -95,3 +95,17 @@ def test_environment_keyring_requires_stable_tombstone_key():
 def test_environment_keyring_has_no_implicit_fallback():
     with pytest.raises(SubjectReferenceConfigurationError):
         SubjectReferenceKeyring.from_env({})
+
+def test_environment_keyring_rejects_duplicate_version_labels():
+    secret = base64.b64encode(b"k" * 32).decode("ascii")
+    duplicate_map = (
+        '{"v1":"' + secret + '","v1":"' + secret + '"}'
+    )
+    with pytest.raises(SubjectReferenceConfigurationError):
+        SubjectReferenceKeyring.from_env({
+            "SYNAPSE_SUBJECT_REF_KEYS": duplicate_map,
+            "SYNAPSE_SUBJECT_REF_CURRENT_VERSION": "v1",
+            "SYNAPSE_SUBJECT_TOMBSTONE_KEY": base64.b64encode(
+                b"t" * 32
+            ).decode("ascii"),
+        })
