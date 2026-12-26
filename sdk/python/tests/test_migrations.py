@@ -128,8 +128,8 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(CURRENT_SCHEMA_VERSION, 22)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
-        self.assertEqual(MIGRATIONS[-4].version, 18)
-        self.assertEqual(MIGRATIONS[-4].name, "database_subject_attribution_policy")
+        self.assertEqual(MIGRATIONS[-5].version, 18)
+        self.assertEqual(MIGRATIONS[-5].name, "database_subject_attribution_policy")
         self.assertIsNotNone(MIGRATIONS[-4].sqlite)
         self.assertIsNotNone(MIGRATIONS[-4].postgres)
 
