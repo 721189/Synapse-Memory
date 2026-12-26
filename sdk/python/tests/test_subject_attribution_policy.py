@@ -71,6 +71,18 @@ def test_manager_inherits_strict_policy_from_environment(monkeypatch):
     assert manager.require_subject_attribution is True
 
 
+def test_explicit_false_manager_flag_cannot_disable_strict_deployment_policy(monkeypatch):
+    from synapse_memory.core.memory_manager import MemoryManager
+
+    monkeypatch.setenv("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "true")
+    manager = MemoryManager(
+        store=None,
+        embedder=None,
+        require_subject_attribution=False,
+    )
+    assert manager.require_subject_attribution is True
+
+
 @pytest.mark.parametrize("value", ["", "0", "false", "no", "off"])
 def test_strict_attribution_boolean_parser_accepts_false_values(monkeypatch, value):
     from synapse_memory.core.runtime_config import parse_bool_env
