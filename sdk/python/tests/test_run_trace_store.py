@@ -239,6 +239,7 @@ class TestRunTraceStore(unittest.TestCase):
                 "token_cost": 0,
                 "embedding": [0.1] * 384,
                 "tenant_id": tenant_id,
+                "token_cost": 0,
                 "subject_ref": subject_ref,
                 "tombstone_ref": tombstone_ref,
             }
@@ -293,6 +294,7 @@ class TestRunTraceStore(unittest.TestCase):
             "token_cost": 0,
             "embedding": [0.1] * 384,
             "tenant_id": tenant_id,
+            "token_cost": 0,
         })
         self.backend.insert_memory({
             "id": "delete-lineage-b",
