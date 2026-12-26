@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
+from synapse_memory.core.postgres_security import validate_postgres_dsn
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
 from synapse_memory.core.encryption import (
@@ -22,6 +23,23 @@ from synapse_memory.core.encryption import (
 )
 
 logger = logging.getLogger("PGVectorMemoryStore")
+
+
+def _safe_database_error_label(error: BaseException) -> str:
+    """Describe a database failure without exposing driver messages or DSNs."""
+    current: Optional[BaseException] = error
+    seen = set()
+    while current is not None and current.__cause__ is not None and id(current) not in seen:
+        seen.add(id(current))
+        current = current.__cause__
+    diagnostic = current or error
+    error_type = type(diagnostic).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+        error_type = "DatabaseError"
+    sqlstate = getattr(diagnostic, "pgcode", None) or getattr(diagnostic, "sqlstate", None)
+    if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+        return error_type + " (SQLSTATE " + sqlstate + ")"
+    return error_type
 
 
 try:
@@ -92,7 +110,13 @@ class PGVectorMemoryStore:
         self.connection_string = connection_string or os.environ.get(
             "DATABASE_URL", "postgresql://synapse_admin:CHANGEME_dev_only@127.0.0.1:5432/synapse_cognitive"
         )
+        validate_postgres_dsn(self.connection_string)
         if "CHANGEME" in self.connection_string:
+            if fail_closed:
+                raise RuntimeError(
+                    "Fail-closed PostgreSQL mode refuses the development placeholder DSN; "
+                    "configure an explicit DATABASE_URL."
+                )
             logger.warning(
                 "Using insecure dev-only Postgres credentials. Set DATABASE_URL with a strong password for any shared deployment."
             )
@@ -1075,7 +1099,7 @@ class PGVectorMemoryStore:
                         ON memories USING GIN(search_vector);
                     """)
                 except Exception as fts_err:
-                    logger.warning(f"Full-Text Search column initialization deferred: {fts_err}")
+                    logger.warning("Full-Text Search column initialization deferred error=%s", _safe_database_error_label(fts_err))
 
                 # 6. Private tenant-context HMAC key store. The forward
                 # migration v13 installs the SECURITY DEFINER verifier and
@@ -1086,10 +1110,11 @@ class PGVectorMemoryStore:
             conn.rollback()
             if self.fail_closed:
                 raise RuntimeError(
-                    f"PostgreSQL/pgvector initialization failed: {e}"
-                ) from e
+                    "PostgreSQL/pgvector initialization failed; inspect sanitized server logs."
+                ) from None
             logger.warning(
-                f"PostgreSQL initialization failed; using fallback mode: {e}"
+                "PostgreSQL initialization failed; using fallback mode error=%s",
+                _safe_database_error_label(e),
             )
         finally:
             self._return_connection(conn)
@@ -1107,7 +1132,8 @@ class PGVectorMemoryStore:
                 runtime_role=self.runtime_role,
             )
         except Exception as mig_err:
-            error_type = type(mig_err).__name__
+            error_label = _safe_database_error_label(mig_err)
+            logger.error("Schema migration failed error=%s", error_label)
             if self.fail_closed:
                 # Never surface migration-driver details: they may contain DSNs,
                 # SQL, schema data, or credentials.
@@ -1115,7 +1141,7 @@ class PGVectorMemoryStore:
                     "Schema migrations failed; inspect sanitized server logs."
                 ) from None
             logger.warning(
-                "Schema migrations deferred error_type=%s", error_type
+                "Schema migrations deferred error=%s", error_label
             )
 
     def _handle_db_error(self, operation: str, error: Exception) -> None:
@@ -1169,7 +1195,7 @@ class PGVectorMemoryStore:
         if self._pool is not None:
             return self._pool.getconn()
         if psycopg2 is not None:
-            return psycopg2.connect(self.connection_string)
+            return psycopg2.connect(self.connection_string, connect_timeout=5)
         raise RuntimeError("psycopg2 driver not installed.")
 
     def _return_connection(self, conn: Any) -> None:
@@ -1515,6 +1541,8 @@ class PGVectorMemoryStore:
                 target = self._fallback_cache.get(lineage_id)
                 if target is None or target.get("tenant_id") != tenant_id:
                     raise RuntimeError("memory_lineage_tenant_violation")
+                if target.get("tombstone_ref") != tombstone_ref:
+                    raise RuntimeError("memory_lineage_subject_violation")
             if subject_ref is not None:
                 # A disconnected cache cannot authoritatively check the durable
                 # tombstone ledger. Never accept subject-attributed writes offline.
@@ -1532,25 +1560,14 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                # RLS makes foreign-tenant targets invisible. A positive
-                # same-tenant existence check therefore fails closed for both
-                # missing and cross-tenant lineage identifiers.
-                for lineage_id in lineage_refs:
-                    cur.execute(
-                        "SELECT 1 FROM memories WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
-                        (lineage_id, tenant_id),
-                    )
-                    if cur.fetchone() is None:
-                        raise RuntimeError("memory_lineage_tenant_violation")
                 if tombstone_ref is not None:
-                    # Share the tenant-wide subject inventory barrier with
-                    # erasure. Subject erasure takes the exclusive transaction
-                    # lock before scanning all tenant subject-reference versions.
+                    # Acquire the same inventory barrier as erasure BEFORE
+                    # locking lineage targets. This preserves one lock order:
+                    # inventory -> tombstone -> memory rows.
                     cur.execute(
                         "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
                         (f"synapse-memory:subject-inventory:{tenant_id}",),
                     )
-                    # Stable lock shared with erasure, independent of subject-ref rotation.
                     lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
                     cur.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1563,6 +1580,21 @@ class PGVectorMemoryStore:
                     )
                     if cur.fetchone() is not None:
                         raise RuntimeError("subject_erased")
+
+                # Lineage may only connect memories owned by the same subject,
+                # not merely the same tenant. This prevents cross-subject
+                # provenance links and makes subject erasure complete.
+                for lineage_id in lineage_refs:
+                    cur.execute(
+                        "SELECT tombstone_ref FROM memories "
+                        "WHERE id = %s AND tenant_id = %s FOR KEY SHARE",
+                        (lineage_id, tenant_id),
+                    )
+                    lineage_target = cur.fetchone()
+                    if lineage_target is None:
+                        raise RuntimeError("memory_lineage_tenant_violation")
+                    if lineage_target[0] != tombstone_ref:
+                        raise RuntimeError("memory_lineage_subject_violation")
                 if subject_ref is not None:
                     if tombstone_ref is None:
                         raise ValueError("subject_ref and tombstone_ref must be supplied together")
@@ -1692,6 +1724,7 @@ class PGVectorMemoryStore:
             # treating None as "not foreign" would reintroduce cross-tenant links.
             and successor is not None
             and successor.get("tenant_id") == cached.get("tenant_id")
+            and successor.get("tombstone_ref") == cached.get("tombstone_ref")
             and superseded_by != memory_id
         ):
             cached["superseded_by"] = superseded_by
@@ -1703,6 +1736,16 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # Serialize lineage changes with subject erasure's tenant-wide
+                # inventory lock before touching either memory row.
+                cur.execute("SELECT tenant_id FROM memories WHERE id = %s", (memory_id,))
+                original_row = cur.fetchone()
+                if original_row is not None:
+                    lock_tenant = original_row[0]
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{lock_tenant}",),
+                    )
                 if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         """
@@ -1713,6 +1756,7 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
+                                AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
                         (superseded_by, memory_id, tenant_id, superseded_by),
@@ -1727,6 +1771,7 @@ class PGVectorMemoryStore:
                               SELECT 1 FROM memories AS successor
                               WHERE successor.id = %s
                                 AND successor.tenant_id = original.tenant_id
+                                AND successor.tombstone_ref IS NOT DISTINCT FROM original.tombstone_ref
                           );
                         """,
                         (superseded_by, memory_id, superseded_by),
@@ -2425,7 +2470,7 @@ class PGVectorMemoryStore:
             self._return_connection(conn)
 
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
-        """Hard-delete an ordinary memory, refusing subject-attributed records."""
+        """Hard-delete an ordinary memory after clearing inbound lineage links."""
         cached = self._fallback_cache.get(memory_id)
         if (
             cached is not None
@@ -2436,40 +2481,84 @@ class PGVectorMemoryStore:
                 "Subject-attributed memories require the verified subject-erasure workflow."
             )
         if not self._connected or not HAS_PSYCOPG2:
+            target_tenant = cached.get("tenant_id") if cached is not None else None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+                for value in self._fallback_cache.values():
+                    if value.get("tenant_id") != target_tenant:
+                        continue
+                    if value.get("supersedes") == memory_id:
+                        value["supersedes"] = None
+                    if value.get("superseded_by") == memory_id:
+                        value["superseded_by"] = None
                 self._fallback_cache.pop(memory_id, None)
             return
 
         conn = self._get_connection()
+        target_tenant = (
+            cached.get("tenant_id")
+            if cached is not None and self._fallback_tenant_matches(cached, tenant_id)
+            else None
+        )
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                # Discover tenant before taking row locks, preserving the global
+                # lock order: tenant inventory -> memory rows.
                 if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "SELECT tenant_id FROM memories WHERE id = %s AND tenant_id = %s",
+                        (memory_id, tenant_id),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT tenant_id FROM memories WHERE id = %s",
+                        (memory_id,),
+                    )
+                tenant_row = cur.fetchone()
+                if tenant_row is not None:
+                    target_tenant = (
+                        tenant_row.get("tenant_id")
+                        if hasattr(tenant_row, "keys") else tenant_row[0]
+                    )
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{target_tenant}",),
+                    )
                     cur.execute(
                         "SELECT subject_ref FROM memories "
                         "WHERE id = %s AND tenant_id = %s FOR UPDATE",
-                        (memory_id, tenant_id),
+                        (memory_id, target_tenant),
                     )
-                else:
-                    cur.execute(
-                        "SELECT subject_ref FROM memories WHERE id = %s FOR UPDATE",
-                        (memory_id,),
-                    )
-                row = cur.fetchone()
-                if row is not None:
-                    subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
-                    if subject_ref is not None:
-                        raise SubjectErasureRequiredError(
-                            "Subject-attributed memories require the verified subject-erasure workflow."
+                    row = cur.fetchone()
+                    if row is not None:
+                        subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
+                        if subject_ref is not None:
+                            raise SubjectErasureRequiredError(
+                                "Subject-attributed memories require the verified subject-erasure workflow."
+                            )
+                        cur.execute(
+                            "UPDATE memories SET supersedes = NULL "
+                            "WHERE tenant_id = %s AND supersedes = %s",
+                            (target_tenant, memory_id),
                         )
-                if tenant_id is not None and tenant_id != "*":
-                    cur.execute(
-                        "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
-                        (memory_id, tenant_id),
-                    )
-                else:
-                    cur.execute("DELETE FROM memories WHERE id = %s", (memory_id,))
+                        cur.execute(
+                            "UPDATE memories SET superseded_by = NULL "
+                            "WHERE tenant_id = %s AND superseded_by = %s",
+                            (target_tenant, memory_id),
+                        )
+                        cur.execute(
+                            "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
+                            (memory_id, target_tenant),
+                        )
                 conn.commit()
+            if target_tenant is not None:
+                for value in self._fallback_cache.values():
+                    if value.get("tenant_id") != target_tenant:
+                        continue
+                    if value.get("supersedes") == memory_id:
+                        value["supersedes"] = None
+                    if value.get("superseded_by") == memory_id:
+                        value["superseded_by"] = None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
                 self._fallback_cache.pop(memory_id, None)
         except SubjectErasureRequiredError:
@@ -2495,6 +2584,14 @@ class PGVectorMemoryStore:
             )
 
         if not self._connected or not HAS_PSYCOPG2:
+            deleted_ids = {
+                key for key, value in self._fallback_cache.items() if in_scope(value)
+            }
+            for value in self._fallback_cache.values():
+                if value.get("supersedes") in deleted_ids:
+                    value["supersedes"] = None
+                if value.get("superseded_by") in deleted_ids:
+                    value["superseded_by"] = None
             before_len = len(self._fallback_cache)
             self._fallback_cache = {
                 key: value for key, value in self._fallback_cache.items()
@@ -2506,9 +2603,19 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
-                # A bulk clear must not race an attributed insert after its
-                # preflight check. This lock serializes table writers until commit.
-                cur.execute("LOCK TABLE public.memories IN SHARE ROW EXCLUSIVE MODE")
+                if tenant_id is not None and tenant_id != "*":
+                    tenants_to_lock = [tenant_id]
+                else:
+                    cur.execute("SELECT DISTINCT tenant_id FROM memories ORDER BY tenant_id")
+                    tenants_to_lock = [
+                        row[0] if isinstance(row, (tuple, list)) else row["tenant_id"]
+                        for row in cur.fetchall()
+                    ]
+                for lock_tenant in tenants_to_lock:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{lock_tenant}",),
+                    )
                 if tenant_id is not None and tenant_id != "*":
                     cur.execute(
                         "SELECT 1 FROM memories WHERE tenant_id = %s "
@@ -2523,12 +2630,32 @@ class PGVectorMemoryStore:
                     raise SubjectErasureRequiredError(
                         "Subject-attributed memories require the verified subject-erasure workflow."
                     )
+                # Clear inbound lineage before deleting. The database DELETE
+                # trigger takes the exclusive tenant inventory lock and rejects
+                # any concurrent writer that recreated a reference after this
+                # cleanup, causing the transaction to roll back safely.
                 if tenant_id is not None and tenant_id != "*":
+                    cur.execute(
+                        "UPDATE memories SET supersedes = NULL, superseded_by = NULL "
+                        "WHERE tenant_id = %s",
+                        (tenant_id,),
+                    )
                     cur.execute("DELETE FROM memories WHERE tenant_id = %s", (tenant_id,))
                 else:
+                    cur.execute(
+                        "UPDATE memories SET supersedes = NULL, superseded_by = NULL"
+                    )
                     cur.execute("DELETE FROM memories")
                 deleted_count = max(0, int(cur.rowcount))
                 conn.commit()
+            deleted_ids = {
+                key for key, value in self._fallback_cache.items() if in_scope(value)
+            }
+            for value in self._fallback_cache.values():
+                if value.get("supersedes") in deleted_ids:
+                    value["supersedes"] = None
+                if value.get("superseded_by") in deleted_ids:
+                    value["superseded_by"] = None
             self._fallback_cache = {
                 key: value for key, value in self._fallback_cache.items()
                 if not in_scope(value)

@@ -1,0 +1,714 @@
+"""SQLite regression tests for durable, idempotent API-key lifecycle operations."""
+
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from synapse_memory.core.auth import (
+    APIKeyOperationConflict,
+    APIKeyOperationRecoveryExpired,
+    SecurityManager,
+)
+
+
+class TestDurableAPIKeyLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.temp_dir.name, "auth.db")
+        self.recovery_env = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "11" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+                "SYNAPSE_API_KEY": "",
+            },
+        )
+        self.recovery_env.start()
+        self.manager = SecurityManager(self.db_path, fail_closed=True)
+
+    def tearDown(self):
+        self.manager.close()
+        self.recovery_env.stop()
+        self.temp_dir.cleanup()
+
+    def _create(self, idem="create-operation-key-0001", name="test-key"):
+        return self.manager.create_api_key_operation(
+            name=name,
+            organization_id="org_alpha",
+            project_id="project_alpha",
+            tenant_id="tenant_alpha",
+            scopes=["memories:read", "memories:write"],
+            role="developer",
+            ttl_days=30,
+            owner_id="key_actor",
+            actor_key_id="key_actor",
+            idempotency_key=idem,
+            route="/api/auth/keys/create",
+            client_ip="127.0.0.1",
+        )
+
+    def _rows(self, query, args=()):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(query, args).fetchall()
+        finally:
+            conn.close()
+
+    def _count(self, table):
+        return self._rows(f"SELECT count(*) FROM {table}")[0][0]
+
+    def test_fail_closed_mode_rejects_legacy_untracked_key_mutations(self):
+        created = self._create(idem="create-before-legacy-guard-0001")
+        key_id = created["result"]["key_id"]
+        with self.assertRaisesRegex(RuntimeError, "create_api_key_operation"):
+            self.manager.generate_api_key(name="legacy-untracked")
+        with self.assertRaisesRegex(RuntimeError, "revoke_api_key_operation"):
+            self.manager.revoke_api_key(key_id, organization_id="org_alpha")
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?", (key_id,)
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_root_bootstrap_audit_failure_rolls_back_and_fails_closed(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DELETE FROM api_keys")
+            conn.execute(
+                """
+                CREATE TRIGGER reject_bootstrap_audit
+                BEFORE INSERT ON auth_audit_logs
+                WHEN NEW.action = 'API_KEY_BOOTSTRAP'
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected bootstrap audit failure');
+                END
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY": "bootstrap-test-secret"}):
+            with self.assertRaisesRegex(RuntimeError, "durably bootstrap"):
+                self.manager._bootstrap_root_key()
+
+        self.assertEqual(self._count("api_keys"), 0)
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE action = 'API_KEY_BOOTSTRAP'"
+            )[0][0],
+            0,
+        )
+
+    def test_create_retry_returns_same_token_and_single_audit_event(self):
+        first = self._create()
+        retry = self._create()
+
+        self.assertEqual(first["operation_id"], retry["operation_id"])
+        self.assertEqual(first["api_key"], retry["api_key"])
+        self.assertFalse(first["replayed"])
+        self.assertTrue(retry["replayed"])
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+        audit = self._rows(
+            "SELECT operation_id, metadata_json FROM auth_audit_logs"
+        )[0]
+        self.assertEqual(audit[0], first["operation_id"])
+        self.assertNotIn(first["api_key"], audit[1])
+        operation = self._rows(
+            "SELECT result_json, secret_ciphertext FROM auth_key_operations"
+        )[0]
+        self.assertNotIn(first["api_key"], operation[0])
+        self.assertNotIn(first["api_key"], operation[1])
+
+    def test_idempotency_key_payload_mismatch_does_not_mutate(self):
+        self._create()
+        with self.assertRaises(APIKeyOperationConflict):
+            self._create(name="different-payload")
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_create_retry_after_manager_restart_recovers_same_token(self):
+        first = self._create()
+        self.manager.close()
+        self.manager = SecurityManager(self.db_path, fail_closed=True)
+
+        retry = self._create()
+        self.assertEqual(first["api_key"], retry["api_key"])
+        self.assertEqual(first["operation_id"], retry["operation_id"])
+        self.assertTrue(retry["replayed"])
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_create_failure_before_operation_audit_insert_rolls_back_key(self):
+        original = self.manager._record_key_operation
+
+        def fail_record(_cur, _operation):
+            raise RuntimeError("injected audit persistence failure")
+
+        with patch.object(self.manager, "_record_key_operation", side_effect=fail_record):
+            with self.assertRaises(RuntimeError):
+                self._create(idem="create-rollback-operation-0001")
+        self.assertEqual(self._count("api_keys"), 0)
+        self.assertEqual(self._count("auth_key_operations"), 0)
+        self.assertEqual(self._count("auth_audit_logs"), 0)
+        self.assertIsNotNone(original)
+
+    def test_revoke_mutation_and_audit_are_atomic(self):
+        created = self._create(idem="create-before-revoke-0001")
+        key_id = created["result"]["key_id"]
+        original = self.manager._record_key_operation
+
+        with patch.object(
+            self.manager, "_record_key_operation",
+            side_effect=RuntimeError("injected audit insert failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.manager.revoke_api_key_operation(
+                    key_id=key_id,
+                    organization_id="org_alpha",
+                    tenant_id="tenant_alpha",
+                    actor_key_id="key_actor",
+                    idempotency_key="revoke-atomic-operation-0001",
+                    route="/api/auth/keys/revoke",
+                )
+
+        row = self._rows("SELECT is_active FROM api_keys WHERE key_id = ?", (key_id,))
+        self.assertEqual(row[0][0], 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+        self.assertIsNotNone(original)
+
+    def test_revoke_retry_returns_original_committed_result(self):
+        created = self._create(idem="create-before-revoke-0002")
+        key_id = created["result"]["key_id"]
+        kwargs = dict(
+            key_id=key_id,
+            organization_id="org_alpha",
+            tenant_id="tenant_alpha",
+            actor_key_id="key_actor",
+            idempotency_key="revoke-idempotent-operation-0001",
+            route="/api/auth/keys/revoke",
+        )
+        first = self.manager.revoke_api_key_operation(**kwargs)
+        retry = self.manager.revoke_api_key_operation(**kwargs)
+
+        self.assertEqual(first["operation_id"], retry["operation_id"])
+        self.assertEqual(first["status"], "REVOKED")
+        self.assertEqual(retry["status"], "REVOKED")
+        self.assertTrue(retry["replayed"])
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+
+    def test_rotation_prepare_retry_and_confirm_are_two_phase_and_idempotent(self):
+        created = self._create(idem="create-before-rotate-0001")
+        original = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read", "memories:write"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        kwargs = dict(
+            old=original,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-idempotent-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        first = self.manager.rotate_api_key_operation(**kwargs)
+        retry = self.manager.rotate_api_key_operation(**kwargs)
+
+        self.assertEqual(first["operation_id"], retry["operation_id"])
+        self.assertEqual(first["api_key"], retry["api_key"])
+        self.assertEqual(first["status"], "PENDING_CONFIRMATION")
+        self.assertTrue(retry["replayed"])
+        replacement_id = first["result"]["key_id"]
+        pending = self._rows(
+            "SELECT key_id, is_active, expires_at FROM api_keys WHERE key_id IN (?, ?)",
+            (original["key_id"], replacement_id),
+        )
+        pending_state = {row[0]: (row[1], row[2]) for row in pending}
+        self.assertEqual(pending_state[original["key_id"]][0], 1)
+        self.assertEqual(pending_state[replacement_id][0], 1)
+        self.assertLessEqual(pending_state[replacement_id][1], time.time() + 86400.0)
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+
+        confirm_kwargs = dict(
+            operation_id=first["operation_id"],
+            replacement_key_id=replacement_id,
+            replacement_key_hash=SecurityManager.hash_secret(first["api_key"]),
+            organization_id="org_alpha",
+            tenant_id="tenant_alpha",
+            route="/api/auth/keys/operations/confirm",
+        )
+        confirmed = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        confirmed_retry = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        self.assertEqual(confirmed["status"], "ROTATED")
+        self.assertEqual(confirmed_retry["status"], "ROTATED")
+        self.assertEqual(confirmed["operation_id"], confirmed_retry["operation_id"])
+
+        states = self._rows(
+            "SELECT key_id, is_active, expires_at FROM api_keys WHERE key_id IN (?, ?)",
+            (original["key_id"], replacement_id),
+        )
+        state = {row[0]: (row[1], row[2]) for row in states}
+        self.assertEqual(state[original["key_id"]][0], 0)
+        self.assertEqual(state[replacement_id][0], 1)
+        self.assertAlmostEqual(
+            state[replacement_id][1], original["expires_at"], delta=0.001
+        )
+        audit = self._rows(
+            "SELECT outcome FROM auth_audit_logs WHERE operation_id = ? ORDER BY timestamp",
+            (first["operation_id"],),
+        )
+        self.assertEqual(
+            [row[0] for row in audit],
+            ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
+        )
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 3)
+
+    def test_only_one_pending_rotation_can_exist_for_a_target_key(self):
+        created = self._create(idem="create-before-competing-rotations-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-unique-target-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with self.assertRaises(APIKeyOperationConflict):
+            self.manager.rotate_api_key_operation(
+                old=old, actor_key_id="other_actor",
+                idempotency_key="rotate-unique-target-operation-0002",
+                route="/api/auth/keys/rotate",
+            )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION' "
+                "AND target_key_id = ?",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("api_keys"), 2)
+        self.assertEqual(first["status"], "PENDING_CONFIRMATION")
+
+    def test_concurrent_rotations_create_only_one_pending_replacement(self):
+        created = self._create(idem="create-before-concurrent-rotate-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_org_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+
+        def rotate(index):
+            try:
+                return self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id="key_actor",
+                    idempotency_key=f"sqlite-concurrent-rotation-{index:016d}",
+                    route="/api/auth/keys/rotate",
+                )
+            except APIKeyOperationConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(rotate, (1, 2)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE target_key_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self._count("api_keys"), 2)
+
+    def test_new_rotation_expires_stale_pending_replacement_first(self):
+        created = self._create(idem="create-before-expired-rotation-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_org_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        first = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-stale-pending-0000001",
+            route="/api/auth/keys/rotate",
+        )
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (first["operation_id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        second = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-after-expiry-0000001",
+            route="/api/auth/keys/rotate",
+        )
+        self.assertNotEqual(first["operation_id"], second["operation_id"])
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (first["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?",
+                (first["result"]["key_id"],),
+            )[0][0],
+            0,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT is_active FROM api_keys WHERE key_id = ?",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE target_key_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+                (old["key_id"],),
+            )[0][0],
+            1,
+        )
+
+    def test_rotation_confirmation_requires_exact_replacement_key_hash(self):
+        created = self._create(idem="create-before-rotate-proof-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-proof-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with self.assertRaises(PermissionError):
+            self.manager.confirm_api_key_rotation_operation(
+                operation_id=pending["operation_id"],
+                replacement_key_id=pending["result"]["key_id"],
+                replacement_key_hash="0" * 64,
+                organization_id="org_alpha",
+                tenant_id="tenant_alpha",
+                route="/api/auth/keys/operations/confirm",
+            )
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], pending["result"]["key_id"]),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {
+            old["key_id"]: 1,
+            pending["result"]["key_id"]: 1,
+        })
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "PENDING_CONFIRMATION",
+        )
+
+    def test_expired_pending_rotation_revokes_replacement_but_keeps_old_key(self):
+        created = self._create(idem="create-before-rotate-expiry-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        kwargs = dict(
+            old=old,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-expiry-operation-0001",
+            route="/api/auth/keys/rotate",
+        )
+        pending = self.manager.rotate_api_key_operation(**kwargs)
+        replacement_id = pending["result"]["key_id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(APIKeyOperationRecoveryExpired):
+            self.manager.rotate_api_key_operation(**kwargs)
+
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        )
+        state = {row[0]: row[1] for row in states}
+        self.assertEqual(state[old["key_id"]], 1)
+        self.assertEqual(state[replacement_id], 0)
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_key_operations WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_audit_logs WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0][0],
+            "API_KEY_ROTATE:EXPIRED",
+        )
+
+    def test_rotation_audit_failure_rolls_back_both_key_changes(self):
+        created = self._create(idem="create-before-rotate-0002")
+        original = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        with patch.object(
+            self.manager, "_record_key_operation",
+            side_effect=RuntimeError("injected audit insert failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.manager.rotate_api_key_operation(
+                    old=original,
+                    actor_key_id="key_actor",
+                    idempotency_key="rotate-atomic-operation-0001",
+                    route="/api/auth/keys/rotate",
+                )
+        states = self._rows("SELECT key_id, is_active FROM api_keys")
+        self.assertEqual(len(states), 1)
+        self.assertEqual(states[0][1], 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_commit_acknowledgement_loss_recovers_committed_create(self):
+        class CommitThenRaise:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def commit(self):
+                self.connection.commit()
+                raise sqlite3.OperationalError("simulated lost commit acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        real_get_connection = self.manager._get_connection
+        call_count = {"value": 0}
+
+        def get_connection():
+            call_count["value"] += 1
+            connection = real_get_connection()
+            # First connection is the idempotency preflight; wrap the mutation connection.
+            if call_count["value"] == 2:
+                return CommitThenRaise(connection)
+            return connection
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection):
+            result = self._create(idem="commit-ack-loss-operation-0001")
+
+        self.assertTrue(result["replayed"])
+        self.assertTrue(result["api_key"].startswith("syn_live_key_"))
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_fail_closed_audit_pruning_requires_actor_and_event(self):
+        self._create(idem="create-before-prune-guard-0001")
+        before = self._count("auth_audit_logs")
+        with self.assertRaisesRegex(PermissionError, "authenticated actor"):
+            self.manager.prune_audit_logs(
+                older_than_seconds=0, tenant_id="tenant_alpha"
+            )
+        self.assertEqual(self._count("auth_audit_logs"), before)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+
+    def test_audit_pruning_and_its_audit_event_are_atomic(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "old-audit-row", 1.0, "old-actor", "tenant_alpha",
+                    "/old", "MEMORY_ACCESS", "SUCCESS", None, None,
+                ),
+            )
+            conn.execute("""
+                CREATE TRIGGER reject_prune_audit
+                BEFORE INSERT ON auth_audit_logs
+                WHEN NEW.action = 'AUDIT_RETENTION_PRUNE'
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected prune audit failure');
+                END
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.manager.prune_audit_logs(
+                older_than_seconds=0,
+                tenant_id="tenant_alpha",
+                actor_key_id="key_audit_admin",
+                route="/api/auth/audit/prune",
+            )
+        self.assertEqual(
+            self._rows("SELECT count(*) FROM auth_audit_logs WHERE id = 'old-audit-row'")[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE action = 'AUDIT_RETENTION_PRUNE'"
+            )[0][0],
+            0,
+        )
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DROP TRIGGER reject_prune_audit")
+            conn.commit()
+        finally:
+            conn.close()
+        deleted = self.manager.prune_audit_logs(
+            older_than_seconds=0,
+            tenant_id="tenant_alpha",
+            actor_key_id="key_audit_admin",
+            route="/api/auth/audit/prune",
+        )
+        self.assertEqual(deleted, 1)
+        self.assertEqual(
+            self._rows("SELECT count(*) FROM auth_audit_logs WHERE id = 'old-audit-row'")[0][0],
+            0,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs "
+                "WHERE action = 'AUDIT_RETENTION_PRUNE' AND key_id = 'key_audit_admin'"
+            )[0][0],
+            1,
+        )
+
+    def test_expired_secret_is_not_returned_or_regenerated(self):
+        first = self._create(idem="create-expiry-operation-0001")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (first["operation_id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(APIKeyOperationRecoveryExpired):
+            self._create(idem="create-expiry-operation-0001")
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertIsNone(
+            self._rows(
+                "SELECT secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+                (first["operation_id"],),
+            )[0][0]
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs "
+                "WHERE operation_id = ? AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+                (first["operation_id"],),
+            )[0][0],
+            1,
+        )
+
+    def test_concurrent_duplicate_create_is_single_operation(self):
+        def create_one(_):
+            return self._create(idem="concurrent-create-operation-0001")
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            results = list(executor.map(create_one, range(6)))
+        self.assertEqual(len({item["operation_id"] for item in results}), 1)
+        self.assertEqual(len({item["api_key"] for item in results}), 1)
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

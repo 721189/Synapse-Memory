@@ -547,10 +547,10 @@ class RunTraceStore:
             if int(run_row["schema_version"]) != schema_version:
                 raise RunConflictError("event schema version does not match the run.")
 
-            # Every retrieval evidence ID must still resolve to a live memory
-            # in this tenant when the event is committed. Public API callers may
-            # not supply subject_ref, so checking only attributed entries would
-            # allow stale orphan IDs to be appended after a completed erasure.
+            # Every retrieval evidence ID must resolve to a live memory in this
+            # tenant. Persisted provenance is bound to the actual memory row;
+            # caller-supplied source IDs or timestamps must never become detached
+            # personal-data references that subject erasure cannot locate.
             # The tenant trace-write lock is already held by _session(): erasure
             # cannot scrub/post-check and then have stale evidence land behind it.
             if (
@@ -560,9 +560,6 @@ class RunTraceStore:
                 metadata = json.loads(metadata_json)
                 evidence = metadata.get("memory_evidence", [])
                 if evidence:
-                    # Validate primary IDs and both lineage endpoints. A live primary
-                    # memory must not be used to smuggle a stale, already-erased ID
-                    # into persisted trace metadata via supersedes/superseded_by.
                     evidence_ids = sorted({
                         value
                         for item in evidence
@@ -573,30 +570,68 @@ class RunTraceStore:
                     })
                     marks = ", ".join(p for _ in evidence_ids)
                     cur.execute(
-                        f"SELECT id, subject_ref FROM memories "
+                        f"SELECT id, subject_ref, created_at, supersedes, "
+                        f"superseded_by, source_type, source_id, observed_at, valid_from, "
+                        f"valid_until, trust_level, supersession_reason, retracted_at, "
+                        f"retraction_reason FROM memories "
                         f"WHERE tenant_id = {p} AND id IN ({marks})",
                         (tenant, *evidence_ids),
                     )
-                    live_refs = {}
+                    live_memories = {}
                     for memory_row in cur.fetchall():
                         memory_record = _as_dict(cur, memory_row)
-                        live_refs[str(memory_record["id"])] = memory_record["subject_ref"]
-                    if any(
-                        any(
-                            reference is not None and reference not in live_refs
-                            for reference in (
-                                item["memory_id"], item.get("supersedes"), item.get("superseded_by")
+                        live_memories[str(memory_record["id"])] = memory_record
+
+                    provided_evidence = event.get("memory_evidence") or []
+                    persistent_fields = (
+                        "created_at", "supersedes", "superseded_by",
+                        "source_type", "source_id", "observed_at", "valid_from",
+                        "valid_until", "trust_level", "supersession_reason",
+                        "retracted_at", "retraction_reason",
+                    )
+                    for index, item in enumerate(evidence):
+                        memory_id = item["memory_id"]
+                        stored_memory_record = live_memories.get(memory_id)
+                        if stored_memory_record is None or any(
+                            reference is not None and reference not in live_memories
+                            for reference in (item.get("supersedes"), item.get("superseded_by"))
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence references a missing memory or lineage target."
                             )
+                        original = (
+                            provided_evidence[index]
+                            if index < len(provided_evidence)
+                            and isinstance(provided_evidence[index], Mapping)
+                            else {}
                         )
-                        or (
+                        if any(
+                            field in original and original[field] != stored_memory_record.get(field)
+                            for field in persistent_fields
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence provenance does not match its stored memory."
+                            )
+                        stored_subject_ref = stored_memory_record.get("subject_ref")
+                        if (
                             item.get("subject_ref") is not None
-                            and live_refs.get(item["memory_id"]) != item["subject_ref"]
-                        )
-                        for item in evidence
-                    ):
-                        raise RunConflictError(
-                            "retrieval evidence references a missing memory, lineage target, or mismatched subject."
-                        )
+                            and item.get("subject_ref") != stored_subject_ref
+                        ):
+                            raise RunConflictError(
+                                "retrieval evidence subject does not match its stored memory."
+                            )
+                        if stored_subject_ref is not None:
+                            item["subject_ref"] = stored_subject_ref
+                        else:
+                            item.pop("subject_ref", None)
+
+                    # Inject the database-authored subject reference even when
+                    # public API callers omitted it; the erasure scrubber relies
+                    # on this binding after the memory row has been deleted.
+                    metadata_json = json.dumps(
+                        metadata, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False,
+                    )
 
             cur.execute(
                 f"SELECT sequence_number, event_type, timestamp, run_status, tool_fingerprint, tool_name, "

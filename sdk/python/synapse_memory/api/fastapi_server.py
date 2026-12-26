@@ -41,6 +41,8 @@ from synapse_memory.compliance.erasure_service import SubjectErasureService, Era
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
+    APIKeyOperationConflict,
+    APIKeyOperationRecoveryExpired,
     can_create_api_key,
     can_assign_memory_trust,
     effective_role,
@@ -156,7 +158,7 @@ APPLY_DB_SCHEMA = resolve_apply_db_schema(
 security_manager = SecurityManager(
     db_path=SQLITE_DB_PATH,
     connection_string=DATABASE_URL if (DATABASE_URL and STORAGE_BACKEND in ["pgvector", "auto"]) else None,
-    fail_closed=FAIL_CLOSED_DB or (IS_PRODUCTION and bool(DATABASE_URL)),
+    fail_closed=FAIL_CLOSED_DB or IS_PRODUCTION,
     validate_schema_only=not APPLY_DB_SCHEMA,
 )
 
@@ -948,27 +950,20 @@ def _record_api_key_lifecycle_event(
     *,
     tenant_id: Optional[str] = None,
 ) -> bool:
-    """Queue a key-management audit event without recording credential material.
+    """Durably record denied/not-found key lifecycle attempts.
 
-    Attribute the event to the affected key's tenant when known. This matters
-    for organization admins managing keys across multiple workspaces.
+    The audit tenant is taken from a validated explicit argument or the
+    authenticated principal. Never trust X-Tenant-ID for audit attribution.
+    Production fails closed if the event cannot be committed.
     """
-    # auth_audit_logs.outcome is VARCHAR(64); account for the action/status
-    # prefix so legacy long key IDs cannot make audit insertion fail.
     resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
-    audit_tenant = tenant_id
-    if audit_tenant is None:
-        requested_tenant = request.headers.get("X-Tenant-ID")
-        if requested_tenant and requested_tenant != "*":
-            audit_tenant = requested_tenant
-        elif principal.tenant_id == "*" and not is_platform_admin(principal):
-            # A wildcard-bound non-platform principal has no safe tenant
-            # attribution without an explicit request selector. Never let it
-            # write into the global "*" audit partition by omission.
-            return False
-        else:
-            audit_tenant = principal.tenant_id or "default"
-    return security_manager.log_audit_action(
+    audit_tenant = tenant_id or principal.tenant_id or "default"
+    if audit_tenant == "*" and not security_manager.is_system_principal(principal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unscoped API-key lifecycle audit attribution is restricted to system principals.",
+        )
+    recorded = security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=audit_tenant,
         action=action,
@@ -976,7 +971,14 @@ def _record_api_key_lifecycle_event(
         status=outcome,
         route=request.url.path,
         client_ip=request.client.host if request.client else None,
+        force_flush=True,
     )
+    if not recorded and security_manager.fail_closed:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API-key lifecycle audit could not be durably recorded.",
+        )
+    return bool(recorded)
 
 
 # --- Telemetry (no auth) ---
@@ -1929,6 +1931,19 @@ def gdpr_delete(
 
 # --- ENTERPRISE SECURITY & API KEY ENDPOINTS ---
 
+def _require_key_idempotency_key(request: Request) -> str:
+    """Require a caller-stable idempotency token for key lifecycle mutations."""
+    value = request.headers.get("Idempotency-Key")
+    try:
+        security_manager._idempotency_digest(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="A 16–200 character Idempotency-Key header is required.",
+        ) from None
+    return value
+
+
 @app.post("/api/auth/keys/create", tags=["Enterprise Security"])
 def create_api_key(
     request: Request,
@@ -1987,30 +2002,49 @@ def create_api_key(
             )
             raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
 
-    token, record = security_manager.generate_api_key(
-        name=payload.name,
-        organization_id=target_org,
-        project_id=target_project,
-        tenant_id=target_workspace,
-        scopes=payload.scopes,
-        role=requested_role,
-        ttl_days=payload.ttl_days,
-        owner_id=principal.key_id,
-    )
+    idempotency_key = _require_key_idempotency_key(request)
+    try:
+        operation = security_manager.create_api_key_operation(
+            name=payload.name,
+            organization_id=target_org,
+            project_id=target_project,
+            tenant_id=target_workspace,
+            scopes=payload.scopes,
+            role=requested_role,
+            ttl_days=payload.ttl_days,
+            owner_id=principal.key_id,
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except APIKeyOperationRecoveryExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="Database authorization rejected the API-key operation.",
+        ) from None
+    except (RuntimeError, ValueError):
+        raise HTTPException(
+            status_code=503,
+            detail="API-key creation outcome may be unknown; retry with the same Idempotency-Key to recover the original result.",
+        ) from None
 
-    _record_api_key_lifecycle_event(
-        principal, request, "API_KEY_CREATE", "SUCCESS", record.key_id,
-        tenant_id=record.tenant_id,
-    )
+    result = operation["result"]
     return envelope(
         {
-            "status": "CREATED",
-            "api_key": token,
-            "key_id": record.key_id,
-            "name": record.name,
-            "scopes": record.scopes,
-            "tenant_id": record.tenant_id,
-            "expires_at": record.expires_at,
+            "status": operation["status"],
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "api_key": operation["api_key"],
+            "key_id": result["key_id"],
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "tenant_id": result["tenant_id"],
+            "expires_at": result["expires_at"],
         },
         request,
     )
@@ -2067,25 +2101,32 @@ def revoke_api_key(
                 principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
             )
             raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
-    if not bool(target.get("is_active", True)):
-        _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_REVOKE", "ALREADY_REVOKED", payload.key_id,
-            tenant_id=target.get("tenant_id"),
+    idempotency_key = _require_key_idempotency_key(request)
+    try:
+        operation = security_manager.revoke_api_key_operation(
+            key_id=payload.key_id,
+            organization_id=str(target.get("organization_id") or ""),
+            tenant_id=str(target.get("tenant_id") or ""),
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
         )
-        return envelope({"status": "ALREADY_REVOKED", "key_id": payload.key_id}, request)
-    success = security_manager.revoke_api_key(
-        payload.key_id, organization_id=target.get("organization_id")
-    )
-    _record_api_key_lifecycle_event(
-        principal,
-        request,
-        "API_KEY_REVOKE",
-        "REVOKED" if success else "ALREADY_REVOKED",
-        payload.key_id,
-        tenant_id=target.get("tenant_id"),
-    )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (RuntimeError, ValueError, PermissionError):
+        raise HTTPException(
+            status_code=503,
+            detail="API-key revocation outcome may be unknown; retry with the same Idempotency-Key to resolve it.",
+        ) from None
+    result = operation["result"]
     return envelope(
-        {"status": "REVOKED" if success else "ALREADY_REVOKED", "key_id": payload.key_id},
+        {
+            "status": result.get("status", operation["status"]),
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "key_id": payload.key_id,
+        },
         request,
     )
 
@@ -2218,19 +2259,20 @@ def prune_audit_trail(
             detail="Unscoped audit retention is restricted to system principals.",
         )
     scoped_tenant = None if system_scope else principal.tenant_id
-    deleted = security_manager.prune_audit_logs(
-        older_than_seconds=retention_seconds,
-        tenant_id=scoped_tenant,
-        system_scope=system_scope,
-    )
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=principal.tenant_id,
-        action="AUDIT_RETENTION_PRUNE",
-        resource="auth_audit_logs",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted, "older_than_days": days},
-    )
+    try:
+        deleted = security_manager.prune_audit_logs(
+            older_than_seconds=retention_seconds,
+            tenant_id=scoped_tenant,
+            system_scope=system_scope,
+            actor_key_id=principal.key_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit retention could not be durably recorded; no pruning was committed.",
+        ) from None
     return envelope({"deleted": deleted, "older_than_days": days}, request)
 
 
@@ -2244,67 +2286,24 @@ def rotate_api_key(
     payload: RotateKeyRequest,
     principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_ROTATE_SCOPE))
 ):
-    """Rotates an API key: revokes old, issues new with same metadata. Zero-downtime rotation.
-
-    P1.1: the target must live inside the caller's org boundary (system
-    principals manage everything) and inherit only hierarchy-compatible
-    metadata.
-    """
+    """Atomically rotates a key with durable, idempotent audit evidence."""
+    idempotency_key = _require_key_idempotency_key(request)
     keys = _list_authorized_api_keys(principal)
-    old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
-    if not old:
-        # 404 both for missing keys and keys outside the caller's boundary.
+    old = next((key for key in keys if key.get("key_id") == payload.key_id), None)
+    if old is None:
         _record_api_key_lifecycle_event(
             principal, request, "API_KEY_ROTATE", "NOT_FOUND", "not_found"
         )
         raise HTTPException(status_code=404, detail="Key not found.")
-    allowed, reason = _authorize_api_key_target(principal, old)
+    allowed, _reason = _authorize_api_key_target(principal, old)
     if not allowed:
         _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "DENIED", str(old.get("key_id") or "unknown")
+            principal, request, "API_KEY_ROTATE", "DENIED",
+            str(old.get("key_id") or "unknown"),
         )
         raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
-    if not bool(old.get("is_active", True)):
-        _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "ALREADY_REVOKED", payload.key_id,
-            tenant_id=old.get("tenant_id"),
-        )
-        raise HTTPException(status_code=409, detail="A revoked API key cannot be rotated.")
-    # Preserve the target key's expiry semantics: an unbounded key stays
-    # unbounded, while an expiring key keeps its original absolute deadline.
-    rotation_ttl_days: Optional[float] = None
-    original_expiry = old.get("expires_at")
-    if original_expiry is not None:
-        try:
-            expiry_timestamp = float(original_expiry)
-            if not math.isfinite(expiry_timestamp):
-                raise ValueError("expiry must be finite")
-            remaining_seconds = expiry_timestamp - time.time() - 1.0
-        except (TypeError, ValueError, OverflowError):
-            _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY", payload.key_id,
-                tenant_id=old.get("tenant_id"),
-            )
-            raise HTTPException(
-                status_code=409,
-                detail="The target key has an invalid expiry and cannot be rotated.",
-            )
-        if remaining_seconds <= 0:
-            _record_api_key_lifecycle_event(
-                principal, request, "API_KEY_ROTATE", "EXPIRED", payload.key_id,
-                tenant_id=old.get("tenant_id"),
-            )
-            raise HTTPException(
-                status_code=409,
-                detail="An expired API key cannot be rotated.",
-            )
-        # Keep the replacement's expiry at least one second before the
-        # original deadline to account for generation latency.
-        rotation_ttl_days = remaining_seconds / 86400.0
-    # Organization admins are bounded by _authorize_api_key_target to their
-    # own organization and may manage keys across its projects/workspaces.
     if effective_role(principal) != "organization_admin":
-        ok, reason = security_manager.check_hierarchy(
+        ok, _reason = security_manager.check_hierarchy(
             principal,
             requested_org=old.get("organization_id") or None,
             requested_project=old.get("project_id") or None,
@@ -2315,76 +2314,117 @@ def rotate_api_key(
                 principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
             )
             raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
-    token, record = security_manager.generate_api_key(
-        name=old.get("name", "rotated"),
-        organization_id=old.get("organization_id", principal.organization_id),
-        project_id=old.get("project_id", "proj_default"),
-        tenant_id=old.get("tenant_id", principal.tenant_id),
-        scopes=old.get("scopes", ["memories:read", "memories:write"]),
-        role=old.get("role", "developer"),
-        ttl_days=rotation_ttl_days,
-        owner_id=old.get("owner_id") or principal.key_id,
-    )
-    try:
-        revoked = security_manager.revoke_api_key(
-            payload.key_id, organization_id=old.get("organization_id")
-        )
-    except Exception as exc:
+    original_expiry = old.get("expires_at")
+    if original_expiry is not None:
         try:
-            cleaned_up = security_manager.revoke_api_key(
-                record.key_id, organization_id=record.organization_id
+            expiry_timestamp = float(original_expiry)
+            if not math.isfinite(expiry_timestamp):
+                raise ValueError("expiry must be finite")
+        except (TypeError, ValueError, OverflowError):
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY",
+                payload.key_id, tenant_id=old.get("tenant_id"),
             )
-        except Exception:
-            cleaned_up = False
-        if not cleaned_up:
-            logging.getLogger(__name__).critical(
-                "Failed to clean up replacement API key after rotation failure: %s",
-                record.key_id,
-                exc_info=True,
+            raise HTTPException(
+                status_code=409,
+                detail="The target key has an invalid expiry and cannot be rotated.",
+            ) from None
+        if expiry_timestamp <= time.time():
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "EXPIRED",
+                payload.key_id, tenant_id=old.get("tenant_id"),
             )
-        _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "FAILED", payload.key_id,
-            tenant_id=old.get("tenant_id"),
+            raise HTTPException(
+                status_code=409,
+                detail="An expired API key cannot be rotated.",
+            )
+
+    try:
+        operation = security_manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
         )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except APIKeyOperationRecoveryExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="Database authorization rejected the API-key rotation.",
+        ) from None
+    except (RuntimeError, ValueError):
         raise HTTPException(
             status_code=503,
-            detail="Key rotation could not complete; replacement credential was not returned.",
-        ) from exc
-    if not revoked:
-        try:
-            cleaned_up = security_manager.revoke_api_key(
-                record.key_id, organization_id=record.organization_id
-            )
-        except Exception:
-            cleaned_up = False
-        if not cleaned_up:
-            logging.getLogger(__name__).critical(
-                "Failed to clean up replacement API key after concurrent revocation: %s",
-                record.key_id,
-            )
-        _record_api_key_lifecycle_event(
-            principal, request, "API_KEY_ROTATE", "CONFLICT", payload.key_id,
-            tenant_id=old.get("tenant_id"),
-        )
-        raise HTTPException(
-            status_code=409,
-            detail="Target key was revoked concurrently; rotation was aborted.",
-        )
-    _record_api_key_lifecycle_event(
-        principal,
-        request,
-        "API_KEY_ROTATE",
-        "SUCCESS",
-        f"{payload.key_id}->{record.key_id}",
-        tenant_id=record.tenant_id,
-    )
+            detail="API-key rotation outcome may be unknown; retry with the same Idempotency-Key to recover the same replacement credential.",
+        ) from None
+    result = operation["result"]
     return envelope(
         {
-            "status": "ROTATED",
-            "old_key_id": payload.key_id,
-            "api_key": token,
-            "key_id": record.key_id,
-            "expires_at": record.expires_at,
+            "status": operation["status"],
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "old_key_id": result["old_key_id"],
+            "api_key": operation["api_key"],
+            "key_id": result["key_id"],
+            "expires_at": result["expires_at"],
+        },
+        request,
+    )
+
+
+@app.post("/api/auth/keys/operations/{operation_id}/confirm", tags=["Enterprise Security"])
+def confirm_api_key_rotation(
+    request: Request,
+    operation_id: str = Path(
+        ..., min_length=35, max_length=35, pattern=r"^op_[0-9a-f]{32}$"
+    ),
+    principal: APIKeyRecord = Depends(require_scope("")),
+):
+    """Confirm rotation using the replacement key itself as proof of possession.
+
+    No extra scope is required: confirmation is bound to the exact replacement
+    key ID and hash, organization and tenant stored in the pending operation.
+    """
+    try:
+        result = security_manager.confirm_api_key_rotation_operation(
+            operation_id=operation_id,
+            replacement_key_id=principal.key_id,
+            replacement_key_hash=principal.key_hash,
+            organization_id=principal.organization_id,
+            tenant_id=principal.tenant_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Rotation operation not found.") from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="The authenticated key is not the pending replacement credential.",
+        ) from None
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (RuntimeError, ValueError):
+        raise HTTPException(
+            status_code=503,
+            detail="Rotation confirmation is unavailable; retry the same operation.",
+        ) from None
+
+    if result.get("status") == "EXPIRED":
+        raise HTTPException(
+            status_code=410,
+            detail="The replacement recovery window expired; the original key remains active.",
+        )
+    return envelope(
+        {
+            "status": result["status"],
+            "operation_id": result["operation_id"],
+            "old_key_id": result["old_key_id"],
+            "key_id": result["replacement_key_id"],
         },
         request,
     )

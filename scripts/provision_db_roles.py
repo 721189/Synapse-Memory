@@ -41,6 +41,15 @@ import os
 import re
 import sys
 
+# Support direct execution from a source checkout without requiring an editable
+# install; operational runbooks invoke this script from the repository root.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SDK = os.path.join(_ROOT, "sdk", "python")
+if _SDK not in sys.path:
+    sys.path.insert(0, _SDK)
+
+from synapse_memory.core.postgres_security import validate_postgres_dsn  # noqa: E402
+
 # SECURITY: neither role may be SUPERUSER or BYPASSRLS, and NOCREATEROLE /
 # NOCREATEDB stop a leaked credential from minting new roles or databases.
 # NOINHERIT prevents accidental privilege pickup via role membership.
@@ -70,11 +79,15 @@ AUTH_TABLE_PRIVILEGES = {
         "required": ("SELECT", "INSERT"),
         "forbidden": ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
     },
+    "auth_key_operations": {
+        "required": (),
+        "forbidden": ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
 }
 RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
 FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
-AUTH_TABLES = ("api_keys", "auth_audit_logs")
+AUTH_TABLES = ("api_keys", "auth_audit_logs", "auth_key_operations")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
 # Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
 # insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
@@ -194,7 +207,7 @@ def membership_revocation_statements(runtime_role, memberships):
         if granted_role == runtime_role:
             continue
         statements.append((
-            "runtime: revoke unexpected membership in " + granted_role,
+            "role: revoke unexpected membership in " + granted_role,
             "REVOKE " + quote_ident(granted_role) + " FROM " + rt,
             (),
         ))
@@ -493,9 +506,28 @@ def print_plan(plan):
         print("      " + sql + (("   [params: " + redacted + "]") if params else ""))
 
 
+def safe_database_error(error):
+    """Return a bounded database error label without exposing server messages.
+
+    Driver exception strings and diagnostic detail can contain SQL fragments,
+    object names, connection metadata, or operator-supplied values. Provisioning
+    output therefore reports only the exception class and validated SQLSTATE.
+    """
+    error_type = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+        error_type = "DatabaseError"
+    sqlstate = getattr(error, "pgcode", None) or getattr(error, "sqlstate", None)
+    if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+        return error_type + " (SQLSTATE " + sqlstate + ")"
+    return error_type
+
+
 def _connect(dsn):
     import psycopg2  # type: ignore
-    conn = psycopg2.connect(dsn)
+    validate_postgres_dsn(dsn)
+    # Bound bootstrap connection establishment just like migration and runtime
+    # connections; unreachable database endpoints must not hang provisioning.
+    conn = psycopg2.connect(dsn, connect_timeout=5)
     conn.autocommit = True
     return conn
 
@@ -574,7 +606,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 except Exception as exc:
                     failures.append(
                         "install PostgreSQL extension '" + extension + "': "
-                        + str(exc).strip()
+                        + safe_database_error(exc)
                     )
             if failures:
                 return failures, advisories
@@ -646,6 +678,12 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         memberships = [row[0] for row in cur.fetchall()]
         plan += membership_revocation_statements(runtime_role, memberships)
 
+        # NOINHERIT does not prevent SET ROLE. The migration role must not be
+        # able to assume any additional role, especially a provider/DBA role.
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (admin_role,))
+        admin_memberships = [row[0] for row in cur.fetchall()]
+        plan += membership_revocation_statements(admin_role, admin_memberships)
+
         if not verify_only:
             for label, sql, params in plan:
                 try:
@@ -656,9 +694,9 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     # already neutralises owner-bypass, and a non-superuser
                     # operator legitimately cannot move ownership.
                     if label.startswith("transfer"):
-                        advisories.append(label + ": " + str(exc).strip())
+                        advisories.append(label + ": " + safe_database_error(exc))
                         continue
-                    failures.append(label + ": " + str(exc).strip())
+                    failures.append(label + ": " + safe_database_error(exc))
 
         if receipt_function_owners:
             receipt_function_owner_row = _fetchone(
@@ -842,6 +880,14 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         for granted_role in remaining_memberships:
             failures.append(runtime_role + ": retains unexpected membership in " + granted_role)
 
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (admin_role,))
+        admin_remaining_memberships = [row[0] for row in cur.fetchall()]
+        for granted_role in admin_remaining_memberships:
+            failures.append(
+                admin_role + ": retains unexpected membership in " + granted_role
+                + " (SET ROLE escalation path)"
+            )
+
         if has_table:
             privs = _fetchone(cur, VERIFY_TABLE_PRIVS_SQL, tuple([runtime_role] * 7))
             can_create = bool(_fetchone(
@@ -974,6 +1020,59 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 (),
             ) if schema_ledger and schema_ledger[0] else None
             schema_version = int(schema_version_row[0]) if schema_version_row else 0
+            if schema_version >= 20:
+                operation_table = _fetchone(
+                    cur,
+                    "SELECT c.relrowsecurity, c.relforcerowsecurity, "
+                    "pg_catalog.pg_get_userbyid(c.relowner), r.rolsuper, r.rolbypassrls "
+                    "FROM pg_catalog.pg_class c "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "JOIN pg_catalog.pg_roles r ON r.rolname = %s "
+                    "WHERE n.nspname = 'public' AND c.relname = 'auth_key_operations' "
+                    "AND c.relkind = 'r'",
+                    (admin_role,),
+                )
+                if (
+                    not operation_table or not bool(operation_table[0])
+                    or not bool(operation_table[1])
+                    or operation_table[2] != admin_role
+                    or bool(operation_table[3]) or bool(operation_table[4])
+                ):
+                    failures.append(
+                        "public.auth_key_operations must be migration-owned, "
+                        "FORCE RLS protected, and owned by a non-superuser "
+                        "without BYPASSRLS"
+                    )
+
+                lifecycle_functions = (
+                    "public.synapse_auth_lookup_key_operation(text,text,text,text)",
+                    "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
+                    "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
+                    "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
+                )
+                for signature in lifecycle_functions:
+                    function_row = _fetchone(
+                        cur,
+                        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), "
+                        "p.proconfig, pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+                        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+                        "pg_catalog.acldefault('f', p.proowner))) acl "
+                        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') "
+                        "FROM pg_catalog.pg_proc p WHERE p.oid = "
+                        "pg_catalog.to_regprocedure(%s)",
+                        (runtime_role, signature),
+                    )
+                    if (
+                        not function_row or not bool(function_row[0])
+                        or function_row[1] != admin_role
+                        or list(function_row[2] or []) != ["search_path=pg_catalog"]
+                        or not bool(function_row[3]) or bool(function_row[4])
+                    ):
+                        failures.append(
+                            signature + " must be SECURITY DEFINER, migration-owned, "
+                            "fixed-search-path, executable by runtime role, and not "
+                            "executable by PUBLIC"
+                        )
             if policy_table or schema_version >= 18:
                 if not policy_table or policy_table[0] != admin_role:
                     failures.append(
@@ -1202,8 +1301,12 @@ def _configured_embedding_dimension():
     return dimension
 
 
-def validate_migration_role(current_user, expected_role, is_superuser, bypass_rls):
-    """Require migrations to run as the dedicated non-superuser schema owner."""
+def validate_migration_role(
+    current_user, expected_role, is_superuser, bypass_rls,
+    can_create_role=False, can_create_db=False, inherit=False,
+    replication=False, memberships=(),
+):
+    """Require a dedicated, non-privileged migration role with no memberships."""
     if current_user != expected_role:
         raise ValueError(
             "Schema migrations must connect as the configured migration role "
@@ -1219,25 +1322,45 @@ def validate_migration_role(current_user, expected_role, is_superuser, bypass_rl
             "The schema-migration role must not have BYPASSRLS. Use the bootstrap "
             "DSN for privileged extension/role setup, not for schema migrations."
         )
+    if can_create_role or can_create_db or inherit or replication:
+        raise ValueError(
+            "The schema-migration role must be NOCREATEROLE, NOCREATEDB, "
+            "NOINHERIT and NOREPLICATION."
+        )
+    if memberships:
+        raise ValueError(
+            "The schema-migration role must not be a member of any additional PostgreSQL roles."
+        )
 
 
 def _verify_migration_role(dsn, expected_role):
     """Verify the actual DSN identity before any schema DDL is issued."""
     import psycopg2
+    validate_postgres_dsn(dsn)
 
     with psycopg2.connect(dsn, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT current_user, r.rolsuper, r.rolbypassrls "
-                "FROM pg_roles r WHERE r.rolname = current_user;"
+                "SELECT current_user, r.rolsuper, r.rolbypassrls, "
+                "r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication, "
+                "COALESCE(ARRAY(SELECT granted.rolname "
+                "FROM pg_catalog.pg_auth_members membership "
+                "JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid "
+                "WHERE membership.member = r.oid ORDER BY granted.rolname), "
+                "ARRAY[]::name[]) "
+                "FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;"
             )
             row = cur.fetchone()
     if not row:
         raise RuntimeError("Could not verify the current PostgreSQL migration role.")
     try:
-        validate_migration_role(row[0], expected_role, bool(row[1]), bool(row[2]))
+        validate_migration_role(
+            row[0], expected_role, bool(row[1]), bool(row[2]),
+            bool(row[3]), bool(row[4]), bool(row[5]), bool(row[6]),
+            tuple(row[7] or ()),
+        )
     except ValueError as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise RuntimeError(safe_database_error(exc)) from exc
 
 
 def _apply_migrations(dsn, runtime_role, admin_role):
@@ -1259,7 +1382,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
         from synapse_memory.core.pgvector_db import PGVectorMemoryStore
         from synapse_memory.core.auth import SecurityManager
     except ImportError as exc:
-        print("FAIL cannot import Synapse schema initializer: " + str(exc))
+        print("FAIL cannot import Synapse schema initializer: " + safe_database_error(exc))
         return 2
 
     encryption_key = os.environ.get("SYNAPSE_ENCRYPTION_KEY", "")
@@ -1307,7 +1430,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             "(embedding dimension=" + str(dimension) + ")."
         )
     except Exception as exc:
-        print("FAIL engine schema initialization failed: " + str(exc))
+        print("FAIL engine schema initialization failed: " + safe_database_error(exc))
         return 1
 
     # Auth tables are owned by the migration/admin role and must exist before
@@ -1318,7 +1441,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             fail_closed=True,
         )
     except Exception as exc:
-        print("FAIL auth schema provisioning failed: " + str(exc))
+        print("FAIL auth schema provisioning failed: " + safe_database_error(exc))
         return 1
     print("Auth schema (api_keys / audit log) provisioned as the admin role.")
     return 0
@@ -1356,7 +1479,7 @@ def main(argv=None):
         validate_identifier(args.runtime_role, "runtime role")
         validate_identifier(args.admin_role, "admin role")
     except IdentifierError as exc:
-        print("FAIL " + str(exc))
+        print("FAIL " + safe_database_error(exc))
         return 1
 
     if args.dry_run:
@@ -1367,7 +1490,7 @@ def main(argv=None):
                 runtime_exists=True, admin_exists=True,
                 has_memories_table=True, current_owner=args.runtime_role)
         except IdentifierError as exc:
-            print("FAIL " + str(exc))
+            print("FAIL " + safe_database_error(exc))
             return 1
         print("== SynapseMemory DB role provisioning (dry run) ==")
         print_plan(plan)
@@ -1411,6 +1534,9 @@ def main(argv=None):
         print("VERIFICATION FAILED (" + str(len(failures)) + " problem(s)):")
         for item in failures:
             print("  - " + item)
+        return 1
+    if args.skip_verify:
+        print("VERIFICATION SKIPPED: provisioning is unverified; refusing a success exit.")
         return 1
     if args.verify_only:
         print("Invariant holds: " + args.runtime_role + " is a NON-owner, "

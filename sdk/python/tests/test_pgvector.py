@@ -106,6 +106,7 @@ class TestPGVectorMemoryStore(unittest.TestCase):
         with patch.object(pgvector_db, "HAS_PSYCOPG2", False):
             with self.assertRaisesRegex(RuntimeError, "PostgreSQL driver is unavailable"):
                 PGVectorMemoryStore(
+                    connection_string="postgresql://test_user:test_password@127.0.0.1:5432/test_db",
                     auto_init=True,
                     fail_closed=True,
                     encryption_provider=object(),
@@ -319,7 +320,11 @@ class TestPGVectorMemoryStore(unittest.TestCase):
 
     def test_database_operation_errors_never_reflect_driver_details(self):
         secret = "postgresql://secret_user:secret_password@db.internal/private_db"
-        store = PGVectorMemoryStore(auto_init=False, fail_closed=True)
+        store = PGVectorMemoryStore(
+            connection_string="postgresql://test_user:test_password@127.0.0.1:5432/test_db",
+            auto_init=False,
+            fail_closed=True,
+        )
 
         with self.assertRaisesRegex(
             RuntimeError, "PostgreSQL operation failed: insert_memory"

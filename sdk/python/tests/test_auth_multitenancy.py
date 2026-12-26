@@ -114,12 +114,29 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
 
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory({
+            "id": "mem_a_2",
+            "tenant_id": "tenant_alpha",
+            "content": "Alpha corrected fact",
+            "category": "fact",
+            "confidence": 0.96,
+            "created_at": 1010.0,
+            "access_count": 1,
+            "token_cost": 25,
+            "embedding": [0.15] * 128,
+        })
 
-        # Query tenant alpha
+        # Query tenant alpha; both alpha records must remain isolated here.
         alpha_mems = self.store.get_all_memories(tenant_id="tenant_alpha")
-        self.assertEqual(len(alpha_mems), 1)
-        self.assertEqual(alpha_mems[0]["id"], "mem_tenant_a_1")
-        self.assertEqual(alpha_mems[0]["content"], "Secret credentials for alpha team")
+        alpha_by_id = {memory["id"]: memory for memory in alpha_mems}
+        self.assertEqual(set(alpha_by_id), {"mem_tenant_a_1", "mem_a_2"})
+        self.assertEqual(
+            alpha_by_id["mem_tenant_a_1"]["content"],
+            "Secret credentials for alpha team",
+        )
+        self.assertEqual(
+            alpha_by_id["mem_a_2"]["content"], "Alpha corrected fact"
+        )
 
         # Query tenant beta
         beta_mems = self.store.get_all_memories(tenant_id="tenant_beta")
@@ -158,8 +175,15 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
             "token_cost": 30,
             "embedding": [0.2] * 128,
         }
+        mem_a_2 = {
+            **mem_a,
+            "id": "mem_a_2",
+            "content": "Alpha replacement fact",
+            "created_at": 1010.0,
+        }
         self.store.insert_memory(mem_a)
         self.store.insert_memory(mem_b)
+        self.store.insert_memory(mem_a_2)
 
         # Alpha tries to supersede Beta's memory id.
         self.store.mark_superseded("mem_tenant_b_1", "mem_hijack", tenant_id="tenant_alpha")
@@ -172,7 +196,8 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.store.mark_superseded("mem_tenant_a_1", "mem_a_2", tenant_id="tenant_alpha")
         alpha_row = self.store.get_memory_by_id("mem_tenant_a_1")
         self.assertEqual(alpha_row["superseded_by"], "mem_a_2")
-        self.assertEqual(len(self.store.get_all_memories(tenant_id="tenant_alpha")), 0)
+        alpha_memories = self.store.get_all_memories(tenant_id="tenant_alpha")
+        self.assertEqual([memory["id"] for memory in alpha_memories], ["mem_a_2"])
 
     def test_key_rotation_revokes_old_and_issues_same_scope(self):
         """Zero-downtime rotation: new key works, old key is revoked."""
@@ -244,6 +269,64 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         )
         self.assertFalse(valid_b_after)
         self.assertIn("revoked", reason_after.lower())
+
+    def test_fail_closed_audit_methods_require_explicit_scope(self):
+        db_path = "test_auth_audit_scope_fail_closed.db"
+        manager = SecurityManager(db_path=db_path, fail_closed=True)
+        try:
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete organization"):
+                manager.list_api_keys()
+            self.assertIsInstance(manager.list_api_keys(system_scope=True), list)
+            manager.list_api_keys(organization_id="org_alpha")
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.get_audit_logs(tenant_id="*")
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.export_audit_logs()
+            with self.assertRaisesRegex(PermissionError, "concrete tenant scope"):
+                manager.prune_audit_logs(
+                    older_than_seconds=0, actor_key_id="test-actor"
+                )
+
+            # Explicit global scope includes the durable bootstrap audit event;
+            # tenant-bound reads and exports remain available independently.
+            global_audit = manager.get_audit_logs(system_scope=True)
+            self.assertTrue(any(
+                row["action"] == "API_KEY_BOOTSTRAP" for row in global_audit
+            ))
+            self.assertTrue(manager.export_audit_logs(system_scope=True))
+            manager.get_audit_logs(tenant_id="tenant_alpha")
+            manager.export_audit_logs(tenant_id="tenant_alpha")
+            manager.prune_audit_logs(
+                older_than_seconds=0,
+                tenant_id="tenant_alpha",
+                actor_key_id="test-actor",
+                route="/tests/audit/prune",
+            )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.get_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.export_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.prune_audit_logs(
+                    tenant_id="tenant_alpha",
+                    system_scope=True,
+                    actor_key_id="test-actor",
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.list_api_keys(
+                    organization_id="org_alpha", system_scope=True
+                )
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                path = db_path + suffix
+                if os.path.exists(path):
+                    os.remove(path)
 
     def test_security_manager_fail_closed_on_postgres_unavailable(self):
         with self.assertRaises(RuntimeError):

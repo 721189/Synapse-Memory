@@ -44,6 +44,7 @@ if SDK not in sys.path:
 from cryptography.fernet import Fernet  # noqa: E402
 from synapse_memory.core.encryption import FernetEncryptionProvider  # noqa: E402
 from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION  # noqa: E402
+from synapse_memory.core.postgres_security import validate_postgres_dsn  # noqa: E402
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore  # noqa: E402
 
 
@@ -137,6 +138,23 @@ def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
 
 
+def _connect_postgres(dsn):
+    """Open a bounded, policy-validated PostgreSQL connection for verification."""
+    validate_postgres_dsn(dsn)
+    import psycopg2  # type: ignore
+
+    return psycopg2.connect(dsn, connect_timeout=5)
+
+
+def _target_database_dsn(database_url, target_db):
+    """Replace only the database path and preserve all libpq query parameters."""
+    base_dsn, separator, query = database_url.partition("?")
+    head, slash, _tail = base_dsn.rpartition("/")
+    if not slash:
+        raise ValueError("PostgreSQL drill requires a URI-style database DSN.")
+    return head + "/" + target_db + (separator + query if separator else "")
+
+
 def postgres_drill(database_url):
     """Full pg_dump -> pg_restore drill when client tools + a DSN are present.
 
@@ -145,14 +163,14 @@ def postgres_drill(database_url):
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
         return False
+    validate_postgres_dsn(database_url)
     if not _pg_tools_available():
         print("[postgres] SKIPPED: pg_dump/pg_restore/psql not on PATH. "
               "Install postgresql-client or run the CI pgvector job.")
         return False
 
     target_db = "synapse_drill_restore"
-    head, _sep, _tail = database_url.rpartition("/")
-    target_dsn = head + "/" + target_db
+    target_dsn = _target_database_dsn(database_url, target_db)
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     dump = os.path.join(tmp, "synapse.dump")
     try:
@@ -170,13 +188,13 @@ def postgres_drill(database_url):
         subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
 
         try:
-            import psycopg2  # type: ignore
+            import psycopg2  # type: ignore  # noqa: F401
         except Exception:
             print("[postgres] restored OK; psycopg2 not installed, skipping row/ledger verification.")
             return True
 
-        src_conn = psycopg2.connect(database_url)
-        dst_conn = psycopg2.connect(target_dsn)
+        src_conn = _connect_postgres(database_url)
+        dst_conn = _connect_postgres(target_dsn)
         try:
             cur_src = src_conn.cursor()
             cur_dst = dst_conn.cursor()

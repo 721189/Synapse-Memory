@@ -16,8 +16,8 @@ Do not send bootstrap or migration credentials to the application pods.
    schema as the distinct non-superuser migration role. Run this from a trusted
    workstation/CI runner with the provisioner and SDK source installed. Use
    independent bootstrap, migration, and runtime passwords:
-     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>:5432/<db>"
-     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>:5432/<db>"
+     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>:5432/<db>?sslmode=verify-full"
+     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>:5432/<db>?sslmode=verify-full"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"

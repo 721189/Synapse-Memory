@@ -183,8 +183,21 @@ compliance. Each item maps to the actual control in this repo.
   Redis outage degrades to in-process limiting (never fails requests);
   unreachable Redis at startup falls back with a warning, never a crash.
   Embedding-provider errors surface as 503 — never fake success.
-- **Action:** validate TLS + auth on `REDIS_URL` / `DATABASE_URL` in
-  production; pin provider SDK versions (see `pyproject.toml`).
+- **PostgreSQL control:** production runtime, auth, provisioning, and backup/restore
+  DSNs now fail closed unless libpq resolves `sslmode=verify-full`, which verifies
+  both the CA chain and hostname. Helm sets the guard and DSN mode explicitly.
+  The single-host Compose stack opts out only for its private bridge-network DB.
+- **Redis transport control:** production requires `rediss://`; the client
+  enables certificate and hostname verification and rejects query-parameter
+  downgrades. Helm enforces TLS; Compose opts out only on its private bridge.
+- **Trace and erasure control:** when erasure is enabled, retrieval evidence
+  provenance is checked against live memory rows and subject references are
+  database-authored. Schema v21 guards memory lineage in SQLite and PostgreSQL,
+  including raw SQL writes; erasure removes dangling or cross-subject references.
+  New signed receipts use schema v3 and require zero remaining invalid lineage.
+- **Remaining operator duty:** validate Redis ACL/password authentication and
+  CA trust configuration; pin provider SDK versions (see `pyproject.toml`).
+  PostgreSQL and Redis CA trust remain deployment responsibilities.
 
 ## Out of scope / deferred
 

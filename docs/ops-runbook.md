@@ -56,8 +56,8 @@ Envelope: successes `{success: true, data, request_id}`; failures
    **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and `SYNAPSE_ENCRYPTION_KEY` before provisioning. Bootstrap and migration role names must differ.
 3. **Roles — migrate-then-run (once per cluster):**
    ```bash
-   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>"
-   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>"
+   export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@<host>/<db>?sslmode=verify-full"
+   export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@<host>/<db>?sslmode=verify-full"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
    export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
    export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-random-key>"
@@ -70,8 +70,25 @@ Envelope: successes `{success: true, data, request_id}`; failures
    python scripts/provision_db_roles.py --verify-only
    ```
    The bootstrap connection installs extensions and creates roles, schema DDL
-   runs as the non-superuser migration role, and only `synapse_app` serves API
-   traffic. The forward-only schema migration v17 installs the subject-attribution
+   runs as the non-superuser migration role, and only `synapse_app` serves API traffic.
+   **Database transport security:** for external PostgreSQL, set
+   `SYNAPSE_REQUIRE_DB_TLS=true` and append `sslmode=verify-full` to bootstrap,
+   migration, and runtime DSNs. Use `sslrootcert=/path/to/ca.pem` when the server
+   certificate chains to a private CA not present in the system trust store.
+   `sslmode=require` encrypts traffic but does not verify the server hostname and
+   is not accepted by the production guard. Helm enables this guard by default.
+   The repository's single-host Compose topology uses a private bridge network
+   and explicitly opts out because its bundled PostgreSQL container is not TLS-
+   configured; that exception is not suitable for remote/shared database links.
+   **Redis transport security:** Helm deployments require an external
+   TLS-enabled Redis endpoint. Configure `REDIS_URL` with the `rediss://`
+   scheme and set `SYNAPSE_REQUIRE_REDIS_TLS=true`. The application enforces
+   certificate and hostname verification and rejects URL parameters that
+   disable either check. The bundled Compose Redis service is on a private
+   bridge network and uses an explicit local-only `false` override; never use
+   that exception for remote/shared Redis links.
+
+   The forward-only schema migration v17 installs the subject-attribution
    INSERT/UPDATE/DELETE trigger. It verifies transaction-bound HMAC capabilities
    for attributed inserts and erasure deletes using the existing private
    `SYNAPSE_TENANT_CONTEXT_HMAC_KEY`; keep that 32-byte key (64 hex characters)
@@ -103,11 +120,28 @@ Envelope: successes `{success: true, data, request_id}`; failures
 
 ## 4. Day-2 operations
 
-### 4a. API key rotation (zero downtime)
+### 4a. API key rotation (prepare / confirm)
 
-`POST /api/auth/keys/rotate {key_id}` (scope `admin`): issues a new key with
-the same metadata, then revokes the old. Revocation is immediate. List keys via
-`GET /api/auth/keys` (hashes only, never plaintext).
+Key create, revoke and rotate requests require an `Idempotency-Key` header
+(16–200 printable characters). Reuse the same value after a timeout or 503;
+never retry an uncertain mutation with a fresh idempotency value.
+
+`POST /api/auth/keys/rotate` (scope `auth:keys:rotate`) prepares a replacement
+credential and returns an `operation_id`. The old key remains active at this
+stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEY` (32 random bytes, 64 hex
+characters) and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` before using key creation or
+rotation; it protects the one-time response envelope with AES-256-GCM.
+
+After securely receiving the replacement secret, authenticate with that
+replacement and call
+`POST /api/auth/keys/operations/{operation_id}/confirm`. Only that exact
+replacement credential may confirm. The confirmation transaction revokes the
+old key and writes its audit event. If the prepare response is lost, retry the
+same request with the same idempotency key to recover the same replacement
+secret for up to 24 hours. An unconfirmed replacement is short-lived and is
+revoked after its recovery deadline; the old key remains active.
+
+List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
 ### 4b. Encryption key rotation (no silent re-encryption)
 

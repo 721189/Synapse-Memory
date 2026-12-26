@@ -200,7 +200,7 @@ class SubjectErasureService:
         conn = cur = None
         try:
             conn, cur = self._open(tenant_id)
-            p = self._placeholder()
+            p = "%s" if self.is_postgres else "?"
             expected = self.keyring.derive_tenant_ref(tenant_id)
             if self.is_postgres:
                 cur.execute(
@@ -542,6 +542,98 @@ class SubjectErasureService:
             "remaining_hits": remaining_hits,
         }
 
+    def _scrub_lineage_references_to_ids(
+        self, cur: Any, tenant_id: str, memory_ids: List[str]
+    ) -> int:
+        """Clear every lineage pointer to rows before their DELETE triggers run."""
+        p = self._placeholder()
+        removed = 0
+        for offset in range(0, len(memory_ids), 500):
+            batch = memory_ids[offset:offset + 500]
+            marks = ", ".join(p for _ in batch)
+            cur.execute(
+                f"UPDATE memories SET supersedes = NULL "
+                f"WHERE tenant_id = {p} AND supersedes IN ({marks})",
+                (tenant_id, *batch),
+            )
+            removed += max(0, int(cur.rowcount))
+            cur.execute(
+                f"UPDATE memories SET superseded_by = NULL "
+                f"WHERE tenant_id = {p} AND superseded_by IN ({marks})",
+                (tenant_id, *batch),
+            )
+            removed += max(0, int(cur.rowcount))
+        return removed
+
+    def _scrub_memory_lineage(self, cur: Any, tenant_id: str) -> Dict[str, int]:
+        """Remove dangling or cross-subject lineage references within this tenant."""
+        p = "%s" if self.is_postgres else "?"
+        if self.is_postgres:
+            subject_match = "target.tombstone_ref IS NOT DISTINCT FROM memory.tombstone_ref"
+        else:
+            subject_match = "target.tombstone_ref IS memory.tombstone_ref"
+
+        invalid_supersedes = (
+            "memory.supersedes IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
+            f"AND target.id = memory.supersedes AND target.id <> memory.id AND {subject_match})"
+        )
+        invalid_superseded_by = (
+            "memory.superseded_by IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM memories AS target WHERE target.tenant_id = memory.tenant_id "
+            f"AND target.id = memory.superseded_by AND target.id <> memory.id AND {subject_match})"
+        )
+        cur.execute(
+            f"SELECT COALESCE(SUM("
+            f"CASE WHEN {invalid_supersedes} THEN 1 ELSE 0 END + "
+            f"CASE WHEN {invalid_superseded_by} THEN 1 ELSE 0 END"
+            f"), 0) FROM memories AS memory WHERE memory.tenant_id = {p}",
+            (tenant_id,),
+        )
+        lineage_references_removed = int(cur.fetchone()[0])
+
+        # Clear both lineage columns in one UPDATE. The database trigger checks
+        # the complete NEW row, so sequential updates could expose the other
+        # still-dangling pointer and correctly reject the intermediate state.
+        update_subject_match = (
+            "target.tombstone_ref IS NOT DISTINCT FROM memories.tombstone_ref"
+            if self.is_postgres
+            else "target.tombstone_ref IS memories.tombstone_ref"
+        )
+        cur.execute(
+            f"UPDATE memories SET "
+            f"supersedes = CASE WHEN supersedes IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.supersedes AND target.id <> memories.id AND {update_subject_match}) "
+            f"THEN NULL ELSE supersedes END, "
+            f"superseded_by = CASE WHEN superseded_by IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.superseded_by AND target.id <> memories.id AND {update_subject_match}) "
+            f"THEN NULL ELSE superseded_by END "
+            f"WHERE tenant_id = {p} AND ("
+            f"(supersedes IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.supersedes AND {update_subject_match})) OR "
+            f"(superseded_by IS NOT NULL AND NOT EXISTS ("
+            f"SELECT 1 FROM memories AS target WHERE target.tenant_id = memories.tenant_id "
+            f"AND target.id = memories.superseded_by AND {update_subject_match})))",
+            (tenant_id,),
+        )
+
+        cur.execute(
+            f"SELECT COUNT(*) FROM memories AS memory "
+            f"WHERE memory.tenant_id = {p} AND ("
+            f"({invalid_supersedes}) OR ({invalid_superseded_by}))",
+            (tenant_id,),
+        )
+        remaining = int(cur.fetchone()[0])
+        if remaining:
+            raise ErasureOperationError("verification_failed")
+        return {
+            "lineage_references_removed": lineage_references_removed,
+            "remaining_lineage_references": remaining,
+        }
+
     def _execute_transaction(
         self, tenant_id: str, subject_refs: Tuple[str, ...],
         tombstone_ref: str, requested_at: datetime
@@ -589,6 +681,14 @@ class SubjectErasureService:
                 )
             memory_ids = [str(self._row_value(row, 0, "id")) for row in cur.fetchall()]
 
+            # Clear pre-existing dangling/cross-subject pointers first, then
+            # references to the deletion set. Both must happen before DELETE:
+            # migration v21 rejects any delete that would orphan lineage.
+            pre_lineage = self._scrub_memory_lineage(cur, tenant_id)
+            deleted_lineage_references = self._scrub_lineage_references_to_ids(
+                cur, tenant_id, memory_ids
+            )
+
             if self.is_postgres:
                 # The database trigger rejects every subject-attributed DELETE
                 # without this backend- and transaction-bound HMAC capability.
@@ -621,6 +721,10 @@ class SubjectErasureService:
             if remaining_count or deleted_count != len(memory_ids):
                 raise ErasureOperationError("verification_failed")
 
+            memory_lineage = self._scrub_memory_lineage(cur, tenant_id)
+            memory_lineage["lineage_references_removed"] += (
+                pre_lineage["lineage_references_removed"] + deleted_lineage_references
+            )
             trace = self._scrub_trace_evidence(cur, tenant_id, memory_ids, subject_refs)
             completed_at = datetime.now(timezone.utc)
             payload = build_receipt_payload(
@@ -632,6 +736,7 @@ class SubjectErasureService:
                     "attempted_count": len(memory_ids),
                     "deleted_count": deleted_count,
                     "remaining_count": remaining_count,
+                    **memory_lineage,
                 },
                 trace_target={
                     "target": "agent_run_evidence", "status": "VERIFIED",
@@ -684,6 +789,8 @@ class SubjectErasureService:
                 memory_target={
                     "target": "memory_store", "status": "FAILED",
                     "attempted_count": None, "deleted_count": None, "remaining_count": None,
+                    "lineage_references_removed": None,
+                    "remaining_lineage_references": None,
                 },
                 trace_target={
                     "target": "agent_run_evidence", "status": "FAILED",

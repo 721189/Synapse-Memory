@@ -20,9 +20,12 @@ except ImportError:
     HAS_PSYCOPG2 = False
 
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.migrations import _m19_receipt_trigger_search_path_postgres
+import synapse_memory.core.migrations as migrations_module
+from synapse_memory.core.migrations import Migration, run_migrations
 from synapse_memory.core.run_trace_store import (
     RunConflictError,
     RunTraceError,
@@ -143,6 +146,79 @@ class TestPGVectorIntegration(unittest.TestCase):
         if self.store.is_connected:
             self.store.clear_memories()
 
+    def test_postgres_migration_ddl_and_ledger_roll_back_then_recover(self):
+        """PostgreSQL DDL and its ledger row must share one recoverable transaction."""
+        version = max(m.version for m in migrations_module.MIGRATIONS) + 1
+        name = "test_transactional_recovery_" + uuid.uuid4().hex
+        table = "migration_recovery_" + uuid.uuid4().hex
+
+        def interrupted(cur):
+            cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+            cur.execute(f"INSERT INTO {table} (id) VALUES (1)")
+            raise RuntimeError("simulated migration interruption")
+
+        migration = Migration(version=version, name=name, postgres=interrupted)
+        migrations_module.MIGRATIONS.append(migration)
+        try:
+            with self.assertRaisesRegex(RuntimeError, f"Migration v{version} failed"):
+                run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                )
+
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass(%s), COUNT(*) FROM schema_migrations "
+                        "WHERE version = %s",
+                        (table, version),
+                    )
+                    relation, ledger_rows = cur.fetchone()
+                    self.assertIsNone(relation, "failed DDL must be rolled back")
+                    self.assertEqual(ledger_rows, 0, "failed migration must not enter ledger")
+                conn.rollback()
+            finally:
+                conn.close()
+
+            def recover(cur):
+                cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+
+            migration.postgres = recover
+            self.assertEqual(
+                run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                ),
+                1,
+            )
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass(%s), COUNT(*) FROM schema_migrations "
+                        "WHERE version = %s",
+                        (table, version),
+                    )
+                    relation, ledger_rows = cur.fetchone()
+                    self.assertIsNotNone(relation, "retry must apply the DDL")
+                    self.assertEqual(ledger_rows, 1, "retry must record exactly one ledger row")
+                conn.rollback()
+            finally:
+                conn.close()
+        finally:
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"DROP TABLE IF EXISTS {table}")
+                    cur.execute("DELETE FROM schema_migrations WHERE version = %s", (version,))
+                conn.commit()
+            finally:
+                conn.close()
+            migrations_module.MIGRATIONS.remove(migration)
+
     def test_v15_auth_functions_enforce_granular_privileges(self):
         """Exercise the SECURITY DEFINER auth API through the real runtime DB role."""
         organization_id = "org_v15_auth_function_test"
@@ -254,6 +330,123 @@ class TestPGVectorIntegration(unittest.TestCase):
                 )
                 self.assertTrue(cur.fetchone()[0])
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def test_v14_auth_definer_functions_enforce_signed_organization_context(self):
+        """A valid signature for org B must not operate on org A's auth rows."""
+        organization_a = "org_v14_auth_boundary_a_" + uuid.uuid4().hex
+        organization_b = "org_v14_auth_boundary_b_" + uuid.uuid4().hex
+        key_id = "v14-boundary-" + uuid.uuid4().hex
+        key_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        conn = self._app_connection()
+        try:
+            with conn.cursor() as cur:
+                _set_signed_auth_context(cur, organization_a)
+                cur.execute(
+                    "SELECT public.synapse_auth_create_key("
+                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (
+                        key_id, key_hash, "v14-signed-context-test",
+                        organization_a, "project_v14_boundary", "tenant_v14_boundary",
+                        '["memories:read"]', "developer", None, time.time(), None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                # The hash lookup is intentionally unscoped: possession of the
+                # high-entropy bearer token is the authentication proof. All
+                # state-changing and listing operations must still require the
+                # matching signed organization context.
+                cur.execute(
+                    "SELECT organization_id FROM public.synapse_auth_lookup_key(%s)",
+                    (key_hash,),
+                )
+                self.assertEqual(cur.fetchone()[0], organization_a)
+
+                # A signed context is transaction-bound. Replaying its GUC
+                # signature in a fresh transaction must not authorize a write.
+                cur.execute(
+                    "SELECT current_setting('app.auth_scope_signature')"
+                )
+                stale_signature = cur.fetchone()[0]
+                conn.commit()
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', %s, true), "
+                    "set_config('app.auth_scope_signature', %s, true)",
+                    (organization_a, stale_signature),
+                )
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                _set_signed_auth_context(cur, organization_b)
+                # Changing only the user-settable scope GUC while retaining
+                # org B's signature must not impersonate org A.
+                cur.execute(
+                    "SELECT set_config('app.auth_scope', %s, true)",
+                    (organization_a,),
+                )
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+                _set_signed_auth_context(cur, organization_b)
+
+                cur.execute(
+                    "SELECT count(*) FROM public.synapse_auth_list_keys(%s)",
+                    (organization_a,),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+                cur.execute(
+                    "SELECT public.synapse_auth_touch_key(%s, %s)",
+                    (key_hash, time.time()),
+                )
+                self.assertFalse(cur.fetchone()[0])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                # Unattributed audit events are a system-only operation; a
+                # tenant-signed context cannot write into the global partition.
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed("
+                    "%s,%s,%s,%s,%s,%s)",
+                    (
+                        "v14-denied-" + uuid.uuid4().hex, time.time(),
+                        "/test/v14-auth-boundary", "AUTH_CHECK",
+                        "DENIED_INVALID_KEY", None,
+                    ),
+                )
+                self.assertFalse(cur.fetchone()[0])
+
+                _set_signed_auth_context(cur, "*")
+                cur.execute(
+                    "SELECT public.synapse_auth_append_unattributed("
+                    "%s,%s,%s,%s,%s,%s)",
+                    (
+                        "v14-system-" + uuid.uuid4().hex, time.time(),
+                        "/test/v14-auth-boundary", "AUTH_CHECK",
+                        "DENIED_INVALID_KEY", None,
+                    ),
+                )
+                self.assertTrue(cur.fetchone()[0])
+
+                _set_signed_auth_context(cur, organization_a)
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertTrue(cur.fetchone()[0])
+            conn.rollback()
         except Exception:
             conn.rollback()
             raise
@@ -1453,8 +1646,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         org_a = "auth_org_a_" + suffix
         org_b = "auth_org_b_" + suffix
         route = "/test/auth-isolation/" + suffix
+        # This test uses the legacy low-level mint helper only to seed
+        # isolated auth fixtures. Production paths use durable operations.
         admin_auth = SecurityManager(
-            connection_string=self.admin_url, fail_closed=True
+            connection_string=self.admin_url, fail_closed=False
         )
         runtime_auth = SecurityManager(
             connection_string=self.app_url,
@@ -1610,19 +1805,51 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             )
             self.assertFalse(any("key_hash" in row for row in listed_a))
 
-            # A signed scope for org A cannot revoke org B's key, even when its
-            # key identifier is known. The correct org can revoke it.
-            self.assertFalse(
+            # Fail-closed runtime instances must use durable, idempotent
+            # lifecycle operations; the legacy one-shot helper is disabled.
+            with self.assertRaisesRegex(RuntimeError, "use revoke_api_key_operation"):
                 runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_a)
+
+            # A signed scope for org A cannot revoke org B's key, even when its
+            # identifier is known. The attempted operation is durably recorded
+            # in org A without changing the target key.
+            with self.assertRaises(PermissionError):
+                runtime_auth.revoke_api_key_operation(
+                    key_id=record_b.key_id, organization_id=org_a, tenant_id=self.TENANT_A,
+                    actor_key_id=record_a.key_id,
+                    idempotency_key="runtime-revoke-cross-org-" + suffix,
+                    route=route + "/revoke",
+                )
+            still_active = runtime_auth.validate_api_key(
+                token_b, requested_tenant_id=self.TENANT_B, route=route
+            )[0]
+            self.assertTrue(still_active)
+
+            revoked = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-" + suffix,
+                route=route + "/revoke",
             )
-            self.assertTrue(
-                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            self.assertEqual(revoked["status"], "REVOKED")
+            replayed = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-" + suffix,
+                route=route + "/revoke",
             )
-            # Revocation is a one-time state transition, which makes rotation
-            # compare-and-set safe across concurrent requests.
-            self.assertFalse(
-                runtime_auth.revoke_api_key(record_b.key_id, organization_id=org_b)
+            self.assertEqual(replayed["status"], "REVOKED")
+            self.assertTrue(replayed.get("replayed", False))
+
+            # A distinct operation against the already-revoked key records
+            # ALREADY_REVOKED without changing its state.
+            repeated = runtime_auth.revoke_api_key_operation(
+                key_id=record_b.key_id, organization_id=org_b, tenant_id=self.TENANT_B,
+                actor_key_id=record_b.key_id,
+                idempotency_key="runtime-revoke-org-b-again-" + suffix,
+                route=route + "/revoke",
             )
+            self.assertEqual(repeated["status"], "ALREADY_REVOKED")
             allowed_after_revoke, _, reason_after_revoke = runtime_auth.validate_api_key(
                 token_b, requested_tenant_id=self.TENANT_B, route=route
             )
@@ -1671,13 +1898,19 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             self.assertTrue(all(row["tenant_id"] == self.TENANT_A for row in exported))
 
             deleted_a = runtime_auth.prune_audit_logs(
-                older_than_seconds=0, tenant_id=self.TENANT_A
+                older_than_seconds=0, tenant_id=self.TENANT_A,
+                actor_key_id=record_a.key_id, route=route + "/prune",
             )
             self.assertGreaterEqual(deleted_a, 1)
             remaining_a = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_A)
             remaining_b = runtime_auth.get_audit_logs(limit=1000, tenant_id=self.TENANT_B)
             self.assertFalse(any(row["route"] == route for row in remaining_a))
             self.assertTrue(any(row["route"] == route for row in remaining_b))
+            self.assertTrue(any(
+                row["action"] == "AUDIT_RETENTION_PRUNE"
+                and row["route"] == route + "/prune"
+                for row in remaining_a
+            ))
         finally:
             try:
                 runtime_auth.close()
@@ -2047,6 +2280,178 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
             "embedding": [0.1] * 384,
             "feedback_multiplier": 1.0,
         }
+
+
+    def test_cross_subject_lineage_backfill_and_erasure_cleanup(self):
+        tenant_id = self.tenant_id
+        subject_a = self.subject_id + "_lineage_a"
+        subject_b = self.subject_id + "_lineage_b"
+        ref_a = self.keyring.derive(tenant_id, subject_a)
+        ref_b = self.keyring.derive(tenant_id, subject_b)
+        tombstone_a = self.keyring.derive_tombstone_ref(tenant_id, subject_a)
+        tombstone_b = self.keyring.derive_tombstone_ref(tenant_id, subject_b)
+        memory_a = "pg_lineage_a_" + uuid.uuid4().hex
+        memory_b = "pg_lineage_b_" + uuid.uuid4().hex
+
+        self.service.verify_tombstone_key_continuity(tenant_id)
+        self.store.insert_memory(self._memory(memory_a, tenant_id, ref_a, tombstone_a))
+        self.store.insert_memory(self._memory(memory_b, tenant_id, ref_b, tombstone_b))
+
+        with self.assertRaises(RuntimeError):
+            self.store.insert_memory({
+                **self._memory(
+                    "pg_lineage_rejected_" + uuid.uuid4().hex,
+                    tenant_id, ref_b, tombstone_b,
+                ),
+                "supersedes": memory_a,
+            })
+
+        # The update API must enforce the same subject boundary.
+        self.store.mark_superseded(memory_a, memory_b, tenant_id=tenant_id)
+        self.assertIsNone(
+            self.store.get_memory_by_id(memory_a, tenant_id=tenant_id).get("superseded_by")
+        )
+
+        # Raw SQL through the runtime role must not bypass the database trigger.
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                with self.assertRaises(psycopg2.Error) as raised:
+                    cur.execute(
+                        "UPDATE memories SET supersedes = %s WHERE id = %s AND tenant_id = %s",
+                        (memory_a, memory_b, tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "42501")
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        # Simulate a cross-subject pointer left by a pre-v21 release, then
+        # reinstall the migration guard before exercising erasure cleanup.
+        admin_url = os.environ.get("DATABASE_URL")
+        if not admin_url:
+            self.fail("DATABASE_URL migration-role DSN is required for legacy-lineage fixture")
+        from synapse_memory.core.migrations_v21 import m21_memory_lineage_guard_postgres
+
+        admin_conn = psycopg2.connect(admin_url, connect_timeout=5)
+        try:
+            with admin_conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                cur.execute(
+                    "DROP TRIGGER IF EXISTS trg_synapse_memory_lineage_guard ON public.memories"
+                )
+                cur.execute(
+                    "UPDATE public.memories SET supersedes = %s, superseded_by = %s "
+                    "WHERE id = %s AND tenant_id = %s",
+                    (memory_a, memory_a, memory_b, tenant_id),
+                )
+                m21_memory_lineage_guard_postgres(
+                    cur,
+                    expected_admin_role=os.environ.get(
+                        "SYNAPSE_DB_ADMIN_ROLE", "synapse_admin"
+                    ),
+                )
+            admin_conn.commit()
+        except Exception:
+            admin_conn.rollback()
+            raise
+        finally:
+            admin_conn.close()
+
+        # v21 backfill must remove the legacy cross-subject pointers before
+        # the migration returns, without relying on a later subject erasure.
+        legacy_survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(legacy_survivor)
+        self.assertIsNone(legacy_survivor.get("supersedes"))
+        self.assertIsNone(legacy_survivor.get("superseded_by"))
+
+        # A valid same-subject lineage is still recorded in the receipt when
+        # that subject is subsequently erased.
+        memory_a2 = "pg_lineage_a2_" + uuid.uuid4().hex
+        self.store.insert_memory({
+            **self._memory(memory_a2, tenant_id, ref_a, tombstone_a),
+            "supersedes": memory_a,
+        })
+        self.store.mark_superseded(memory_a, memory_a2, tenant_id=tenant_id)
+
+        result = self.service.erase_subject(tenant_id, subject_a)
+        self.assertEqual(result["status"], "COMPLETED")
+        memory_target = next(
+            target for target in result["receipt"]["payload"]["targets"]
+            if target["target"] == "memory_store"
+        )
+        self.assertEqual(memory_target["lineage_references_removed"], 2)
+        self.assertEqual(memory_target["remaining_lineage_references"], 0)
+        survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
+
+    def test_same_subject_lineage_survives_subject_reference_key_rotation(self):
+        tenant_id = self.tenant_id
+        old_keyring = self.keyring
+        rotated_keyring = SubjectReferenceKeyring(
+            {
+                "v1": b"postgres-subject-reference-key-32",
+                "v2": b"postgres-subject-reference-key-32-v2",
+            },
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        old_ref = old_keyring.derive(tenant_id, self.subject_id)
+        new_ref = rotated_keyring.derive(tenant_id, self.subject_id)
+        tombstone_ref = rotated_keyring.derive_tombstone_ref(tenant_id, self.subject_id)
+        self.assertEqual(
+            tombstone_ref,
+            old_keyring.derive_tombstone_ref(tenant_id, self.subject_id),
+        )
+        old_id = "pg_lineage_rotation_old_" + uuid.uuid4().hex
+        new_id = "pg_lineage_rotation_new_" + uuid.uuid4().hex
+
+        self.store.insert_memory(self._memory(old_id, tenant_id, old_ref, tombstone_ref))
+        self.store.insert_memory({
+            **self._memory(new_id, tenant_id, new_ref, tombstone_ref),
+            "supersedes": old_id,
+        })
+        self.store.mark_superseded(old_id, new_id, tenant_id=tenant_id)
+
+        old_memory = self.store.get_memory_by_id(old_id, tenant_id=tenant_id)
+        new_memory = self.store.get_memory_by_id(new_id, tenant_id=tenant_id)
+        self.assertEqual(old_memory.get("superseded_by"), new_id)
+        self.assertEqual(new_memory.get("supersedes"), old_id)
+
+
+    def test_runtime_delete_guard_blocks_orphans_and_api_delete_cleans_links(self):
+        tenant_id = self.tenant_id
+        memory_a = "pg_delete_lineage_a_" + uuid.uuid4().hex
+        memory_b = "pg_delete_lineage_b_" + uuid.uuid4().hex
+        self.store.insert_memory(self._memory(memory_a, tenant_id, None, None))
+        self.store.insert_memory({
+            **self._memory(memory_b, tenant_id, None, None),
+            "supersedes": memory_a,
+        })
+        self.store.mark_superseded(memory_a, memory_b, tenant_id=tenant_id)
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                with self.assertRaises(psycopg2.Error) as raised:
+                    cur.execute(
+                        "DELETE FROM public.memories WHERE id = %s AND tenant_id = %s",
+                        (memory_a, tenant_id),
+                    )
+                self.assertEqual(getattr(raised.exception, "pgcode", None), "23503")
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
+        self.store.delete_memory(memory_a, tenant_id=tenant_id)
+        survivor = self.store.get_memory_by_id(memory_b, tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
 
 
     def test_subject_erasure_service_completes_through_database_capability(self):

@@ -314,7 +314,7 @@ jobs:
             --runtime-password synapse_app_ci \
             --admin-password synapse_admin_ci
 
-      - name: Apply current schema (v19) in strict-attribution mode
+      - name: Apply current schema (v21) in strict-attribution mode
         env:
           PYTHONPATH: sdk/python
           DATABASE_URL: postgresql://synapse_admin:synapse_admin_ci@localhost:5432/synapse_test_strict
@@ -358,6 +358,8 @@ jobs:
         env:
           PYTHONPATH: sdk/python
           DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          # This job uses a local ephemeral PostgreSQL container without TLS.
+          SYNAPSE_REQUIRE_DB_TLS: "false"
           SYNAPSE_STORAGE_BACKEND: pgvector
           SYNAPSE_APPLY_DB_SCHEMA: "false"
           SYNAPSE_ALLOW_DB_FALLBACK: "false"
@@ -377,6 +379,8 @@ jobs:
           # Runtime role DSN: schema was migrated by synapse_admin above; the
           # engine must boot with DDL disabled and prove /readiness READY.
           DATABASE_URL: postgresql://synapse_app:synapse_app_ci@localhost:5432/synapse_test
+          # The test service is a private local PostgreSQL container without TLS.
+          SYNAPSE_REQUIRE_DB_TLS: "false"
           SYNAPSE_APPLY_DB_SCHEMA: "false"
           SYNAPSE_ALLOW_DB_FALLBACK: "false"
           SYNAPSE_ENCRYPTION_KEY: "2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0="

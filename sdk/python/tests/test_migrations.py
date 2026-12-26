@@ -33,6 +33,19 @@ class _RecordingMigrationCursor:
         return self.rows.pop(0)
 
 
+class _V14AuthFunctionVerificationCursor(_RecordingMigrationCursor):
+    def __init__(self, function_state=None):
+        super().__init__()
+        self.function_state = function_state or (
+            True, "synapse_admin", ["search_path=pg_catalog"], True, False
+        )
+
+    def fetchone(self):
+        if self.rows:
+            return self.rows.pop(0)
+        return self.function_state
+
+
 class _ReceiptTriggerMigrationCursor:
     def __init__(self, config):
         self.config = config
@@ -97,18 +110,24 @@ class TestMigrations(unittest.TestCase):
             _m11_receipt_head_advance_postgres(cursor)
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
-    def test_v19_receipt_trigger_search_path_is_registered_forward_only(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
-        self.assertEqual(MIGRATIONS[-1].version, 19)
-        self.assertEqual(MIGRATIONS[-1].name, "receipt_trigger_fixed_search_path")
+    def test_v19_v20_and_v21_migrations_remain_registered_in_order(self):
+        self.assertEqual(MIGRATIONS[-3].version, 19)
+        self.assertEqual(MIGRATIONS[-3].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-3].postgres)
+        self.assertEqual(MIGRATIONS[-2].version, 20)
+        self.assertEqual(MIGRATIONS[-2].name, "durable_api_key_lifecycle_operations")
+        self.assertEqual(MIGRATIONS[-1].version, 21)
+        self.assertEqual(MIGRATIONS[-1].name, "same_subject_memory_lineage_guard")
         self.assertIsNotNone(MIGRATIONS[-1].sqlite)
         self.assertIsNotNone(MIGRATIONS[-1].postgres)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
-        self.assertEqual(MIGRATIONS[-2].version, 18)
-        self.assertEqual(MIGRATIONS[-2].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+        self.assertEqual(MIGRATIONS[-4].version, 18)
+        self.assertEqual(MIGRATIONS[-4].name, "database_subject_attribution_policy")
+        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-4].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
@@ -155,8 +174,23 @@ class TestMigrations(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_v14_auth_function_verification_fails_closed_on_unsafe_acl(self):
+        cursor = _V14AuthFunctionVerificationCursor(
+            function_state=(
+                True, "synapse_admin", ["search_path=pg_catalog"], True, True
+            )
+        )
+        with patch.dict(os.environ, {
+            "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
+        }):
+            with self.assertRaisesRegex(
+                RuntimeError, "owner/path/execute/PUBLIC ACL verification"
+            ):
+                m14_auth_table_isolation_postgres(cursor)
+
     def test_v14_audit_prune_function_rejects_non_finite_cutoffs(self):
-        cursor = _RecordingMigrationCursor()
+        cursor = _V14AuthFunctionVerificationCursor()
         with patch.dict(os.environ, {
             "SYNAPSE_DB_RUNTIME_ROLE": "synapse_app",
             "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": "ab" * 32,
@@ -164,6 +198,12 @@ class TestMigrations(unittest.TestCase):
             m14_auth_table_isolation_postgres(cursor)
 
         generated_sql = "\\n".join(cursor.statements)
+        self.assertEqual(
+            sum("pg_catalog.to_regprocedure(%s)" in statement for statement in cursor.statements),
+            9,
+        )
+        self.assertIn("pg_catalog.aclexplode", generated_sql)
+        self.assertIn("has_function_privilege", generated_sql)
         self.assertIn(
             "IF p_before IS NULL OR p_before::text IN ('NaN', 'Infinity', '-Infinity')",
             generated_sql,
@@ -328,7 +368,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 19)
+            self.assertEqual(version, 21)
         finally:
             conn.close()
 
@@ -515,6 +555,58 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(second, 0, "re-running migrations must apply nothing new")
         self.assertGreaterEqual(first, 2)
 
+    def test_v20_migration_rolls_back_and_recovers_after_interruption(self):
+        from synapse_memory.core import migrations as migration_module
+
+        original_registry = migration_module.MIGRATIONS
+        prior_registry = tuple(
+            migration for migration in original_registry if migration.version < 20
+        )
+        with patch.object(migration_module, "MIGRATIONS", prior_registry):
+            run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+        v20 = next(m for m in original_registry if m.version == 20)
+
+        def interrupted_after_schema_changes(cur):
+            v20.sqlite(cur)
+            raise RuntimeError("simulated process interruption before ledger commit")
+
+        interrupted_v20 = migration_module.Migration(
+            version=v20.version,
+            name=v20.name,
+            sqlite=interrupted_after_schema_changes,
+            postgres=v20.postgres,
+        )
+        interrupted_registry = tuple(
+            interrupted_v20 if migration.version == 20 else migration
+            for migration in original_registry
+        )
+        with patch.object(migration_module, "MIGRATIONS", interrupted_registry):
+            with self.assertRaisesRegex(RuntimeError, "Migration v20 failed"):
+                run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+
+        conn = self._get_conn()
+        try:
+            version_20 = conn.execute(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 20"
+            ).fetchone()[0]
+            operations_table = conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'auth_key_operations'"
+            ).fetchone()[0]
+            self.assertEqual(version_20, 0)
+            self.assertEqual(operations_table, 0)
+        finally:
+            conn.close()
+
+        with patch.object(migration_module, "MIGRATIONS", original_registry):
+            applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
+            self.assertEqual(applied, 2)
+            self.assertEqual(
+                run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
+                0,
+            )
+
     def test_v16_subject_reference_key_bindings_are_immutable(self):
         run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
         conn = self._get_conn()
@@ -577,18 +669,18 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (20, "future_schema", 1.0),
+                (22, "future_schema", 1.0),
             )
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v20"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v22"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 19)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
 
 
 

@@ -409,8 +409,8 @@ The equivalent manual step for a managed database (or before a Helm install):
 
 ```bash
 # Bootstrap credentials remain separate from the migration and runtime roles.
-export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/synapse_cognitive"
-export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/synapse_cognitive"
+export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/synapse_cognitive?sslmode=verify-full"
+export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/synapse_cognitive?sslmode=verify-full"
 export SYNAPSE_API_KEY="syn_live_your_generated_key"
 export SYNAPSE_ENCRYPTION_KEY="your_generated_fernet_key"
 export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
@@ -576,12 +576,14 @@ sequenceDiagram
 ```
 
 ```bash
-DATABASE_URL=postgresql://<bootstrap-admin>@<host>/<db> python scripts/provision_db_roles.py \
+DATABASE_URL=postgresql://<bootstrap-admin>@<host>/<db>?sslmode=verify-full python scripts/provision_db_roles.py \
   --runtime-role synapse_app --admin-role synapse_admin \
   --runtime-password "$SYNAPSE_APP_DB_PASSWORD" \
   --admin-password   "$SYNAPSE_ADMIN_DB_PASSWORD"
 python scripts/provision_db_roles.py --verify-only   # must exit 0
 ```
+
+**PostgreSQL transport security:** all bootstrap, migration and runtime DSNs must use `sslmode=verify-full` in production. Configure `sslrootcert` for a private CA when needed. `sslmode=require` does not verify the server hostname. The single-host Compose profile is the documented local-only exception.
 
 ### 7.4 Version compatibility
 

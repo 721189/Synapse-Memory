@@ -17,6 +17,8 @@ import os
 import tempfile
 import time
 import unittest
+import secrets
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -36,6 +38,14 @@ def _mint(**kwargs):
 class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "33" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = _mint(
             name="workspace admin",
@@ -54,6 +64,10 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
         cls.token = token
         cls.headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_ws1"}
 
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
+
     def _create(self, **payload):
         body = {
             "name": "child-key",
@@ -62,7 +76,9 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
             "tenant_id": "tenant_ws1",
         }
         body.update(payload)
-        return self.client.post("/api/auth/keys/create", json=body, headers=self.headers)
+        headers = dict(self.headers)
+        headers["Idempotency-Key"] = "test-f01-" + secrets.token_hex(16)
+        return self.client.post("/api/auth/keys/create", json=body, headers=headers)
 
     def test_cannot_mint_legacy_admin_role(self):
         resp = self._create(role="admin")
@@ -82,6 +98,26 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
 
     def test_cannot_escalate_to_platform_admin(self):
         resp = self._create(role="platform_admin")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_another_organization(self):
+        resp = self._create(organization_id="org_other", tenant_id="tenant_ws1")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_system_organization(self):
+        resp = self._create(
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="tenant_ws1",
+        )
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_wildcard_tenant_binding(self):
+        resp = self._create(tenant_id="*")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_another_project(self):
+        resp = self._create(project_id="proj_other")
         self.assertEqual(resp.status_code, 403, resp.text)
 
     def test_legitimate_delegation_still_works(self):

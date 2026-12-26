@@ -55,20 +55,22 @@ To help us triage and resolve the issue quickly, please include:
      non-superuser migration DSN for DDL; use the DML-only runtime DSN for traffic.
      ```bash
      # Three distinct roles/passwords.
-     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/db"
-     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db"
+     export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/db?sslmode=verify-full"
+     export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/db?sslmode=verify-full"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
      export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
      export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="$(openssl rand -hex 32)"
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
+     # Production PostgreSQL: require CA and hostname verification on every DSN.
+     export SYNAPSE_REQUIRE_DB_TLS=true
      python scripts/provision_db_roles.py \
        --runtime-role synapse_app --admin-role synapse_admin \
        --runtime-password "$SYNAPSE_APP_DB_PASSWORD" \
        --admin-password "$SYNAPSE_ADMIN_DB_PASSWORD" --apply-migrations
 
      # The engine then uses only the runtime DSN:
-     export DATABASE_URL="postgresql://synapse_app:<runtime-password>@host:5432/db"
+     export DATABASE_URL="postgresql://synapse_app:<runtime-password>@host:5432/db?sslmode=verify-full"
      export SYNAPSE_APPLY_DB_SCHEMA=false
      ```
      The script installs pgvector/pg_trgm/pgcrypto using the bootstrap connection, creates
@@ -88,6 +90,24 @@ To help us triage and resolve the issue quickly, please include:
      configured database URL) default to and require
      `SYNAPSE_APPLY_DB_SCHEMA=false`: schema DDL/migrations run separately under
      the migration role, and API traffic connects with the DML-only runtime DSN.
+   - Production PostgreSQL connections require `sslmode=verify-full` on the
+     runtime, bootstrap, and migration DSNs. This verifies both the certificate
+     chain and server hostname; `sslmode=require` and `verify-ca` are insufficient.
+     Set `sslrootcert` to the trusted CA bundle path for private database CAs, or
+     install the CA in the system trust store. The Helm engine enforces this by
+     default. The single-host Compose stack explicitly disables the check only
+     for its private bridge-network PostgreSQL service; do not copy that exception
+     to a remote or shared database deployment. `SYNAPSE_REQUIRE_DB_TLS` defaults
+     to true when `NODE_ENV=production`; set it false only for an isolated trusted
+     network with an accepted compensating control.
+   - Production Redis connections require `rediss://`. The Redis client is
+     configured with certificate and hostname verification, and URL query
+     parameters that disable either check are rejected. `SYNAPSE_REQUIRE_REDIS_TLS`
+     defaults to true when `NODE_ENV=production`; set it false only for an
+     isolated trusted network with an accepted compensating control. Helm uses
+     `rediss://` and enforces this policy. The single-host Compose stack opts out
+     only for its private bridge-network Redis service; do not copy that exception
+     to remote or shared Redis deployments.
      Explicitly enabling in-process schema bootstrap in production PostgreSQL
      fails startup. Production SQLite keeps its normal schema initialization.
      The runtime process refuses to start with a missing/incompatible schema
@@ -142,6 +162,31 @@ To help us triage and resolve the issue quickly, please include:
    - Rotate API keys via create â†’ migrate â†’ revoke; revoke takes effect immediately.
 
 
+## Durable API-key lifecycle operations
+
+API-key create, revoke, and rotate require an `Idempotency-Key` header (16–200
+printable characters). Reuse the exact same header after a timeout or 503; do
+not generate a new value until the prior operation has been resolved. The
+database persists the key mutation, operation record and lifecycle audit row in
+one transaction. Reusing the same key with a different request is rejected.
+
+Rotation uses a prepare/confirm flow. Prepare returns a replacement credential
+and operation ID while leaving the old key active. The caller must use the
+replacement credential to call
+`POST /api/auth/keys/operations/{operation_id}/confirm`. Confirmation revokes
+the old key and writes a second audit event atomically. If the prepare response
+is lost, retry with the same Idempotency-Key to recover the same replacement
+credential during the recovery window. Unconfirmed replacements have a
+maximum 24-hour validity window; expired pending rotations are revoked on
+subsequent idempotent lookup/confirmation.
+
+Configure `SYNAPSE_API_KEY_RECOVERY_KEY` as a 32-byte (64 hex character)
+secret outside the database, and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` as its
+version identifier. This key encrypts the one-time response envelope using
+AES-256-GCM. Do not rotate the recovery key while unexpired recovery envelopes
+remain unless the application is extended to load both key versions. Never put
+the recovery key in source control or logs.
+
 ## Operational limits you must plan for
 
 These are deliberate, documented trade-offs — not bugs. Size your deployment
@@ -150,7 +195,7 @@ against them.
 | Limit | Behaviour | How to tighten |
 |---|---|---|
 | **Revocation across replicas** | `revoke_api_key()` evicts the local cache immediately. Other replicas re-read the database at most `SYNAPSE_AUTH_REVALIDATE_SECONDS` (default **5s**) later, because cached keys are periodically revalidated. | Set `SYNAPSE_AUTH_REVALIDATE_SECONDS` to 0.5 for near-immediate propagation (costs one key lookup per request per replica). |
-| **Audit durability** | Audit rows are buffered in memory and flushed on batch/interval, and on graceful shutdown (`SecurityManager.close()`). An ungraceful kill (SIGKILL, node crash, power loss) can lose the pending batch. | Treat the audit log as best-effort on the same host; ship it to a durable sink (stdout ? log pipeline, or a queue) if it is compliance-relevant. A synchronous write mode is not implemented. |
+| **Audit durability** | General auth/access events still use an in-memory buffer and can be lost on abrupt termination. API-key create/revoke/rotate and audit-retention pruning persist their audit events in the same database transaction as the mutation. Denied/not-found key lifecycle attempts are synchronously flushed before the API responds; fail-closed production requests return 503 if that audit write cannot be committed. | Ship the full audit stream to an external durable sink if every access event is compliance-critical; the transactional guarantee currently applies to the listed lifecycle operations only. |
 | **Per-IP state** | Failure windows and audit caps are bounded (`_MAX_TRACKED_IPS`, 8192 sources) and expire with the rate-limit window. | Lower the cap if you front the engine with a known number of proxies; ensure `X-Forwarded-For` is set by a trusted proxy, otherwise all traffic shares one bucket. |
 | **Searchable plaintext** | `content_plain` (and the tsvector built from it) is plaintext so lexical search works. A database dump exposes memory text. | `SYNAPSE_STORE_SEARCHABLE_PLAINTEXT=false` stores no plaintext and disables lexical/FTS matching. |
 | **Deterministic embeddings** | The hash provider is not semantic; production refuses to start with it unless `SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING=true`. | Use `gemini`, `openai` or `sentence-transformers`; `/readiness` reports `embedding_is_semantic`. |

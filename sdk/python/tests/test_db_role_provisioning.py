@@ -65,6 +65,16 @@ class TestProvisioningContract(unittest.TestCase):
             validate(ADMIN, ADMIN, True, False)
         with self.assertRaisesRegex(ValueError, "must not have BYPASSRLS"):
             validate(ADMIN, ADMIN, False, True)
+        with self.assertRaisesRegex(ValueError, "NOCREATEROLE"):
+            validate(ADMIN, ADMIN, False, False, can_create_role=True)
+        with self.assertRaisesRegex(ValueError, "NOCREATEDB"):
+            validate(ADMIN, ADMIN, False, False, can_create_db=True)
+        with self.assertRaisesRegex(ValueError, "NOINHERIT"):
+            validate(ADMIN, ADMIN, False, False, inherit=True)
+        with self.assertRaisesRegex(ValueError, "NOREPLICATION"):
+            validate(ADMIN, ADMIN, False, False, replication=True)
+        with self.assertRaisesRegex(ValueError, "member of any additional"):
+            validate(ADMIN, ADMIN, False, False, memberships=("pg_monitor",))
 
     def test_runtime_role_attributes_exclude_superuser_and_bypassrls(self):
         attrs = self.mod.LEAST_PRIVILEGE_ATTRS
@@ -347,6 +357,14 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn('REVOKE "ops_operator" FROM "synapse_app"', sql)
         self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', sql)
 
+    def test_migration_role_membership_revocation_blocks_set_role_escalation(self):
+        statements = self.mod.membership_revocation_statements(
+            ADMIN, ("pg_read_all_data", "pg_monitor")
+        )
+        sql = [item[1] for item in statements]
+        self.assertIn('REVOKE "pg_read_all_data" FROM "synapse_admin"', sql)
+        self.assertIn('REVOKE "pg_monitor" FROM "synapse_admin"', sql)
+
     def test_membership_verification_checks_all_direct_grants(self):
         self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
         self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
@@ -359,6 +377,27 @@ class TestProvisioningContract(unittest.TestCase):
             if "PASSWORD" in sql:
                 self.assertIn("%s", sql, label)
                 self.assertTrue(params, label)
+
+    def test_database_error_output_never_exposes_driver_message(self):
+        class FakeDatabaseError(Exception):
+            pgcode = "42501"
+
+        error = FakeDatabaseError("password=do-not-print; SQL: DROP TABLE secrets")
+        rendered = self.mod.safe_database_error(error)
+        self.assertEqual(rendered, "FakeDatabaseError (SQLSTATE 42501)")
+        self.assertNotIn("do-not-print", rendered)
+        self.assertNotIn("DROP TABLE", rendered)
+
+    def test_database_error_without_sqlstate_reports_only_exception_type(self):
+        class FakeDatabaseError(Exception):
+            pass
+
+        rendered = self.mod.safe_database_error(
+            FakeDatabaseError("connection credentials must not appear in logs")
+        )
+        self.assertEqual(rendered, "FakeDatabaseError")
+        self.assertNotIn("password", rendered)
+        self.assertNotIn("postgresql://", rendered)
 
     def test_verification_sql_covers_the_invariants(self):
         self.assertIn("rolsuper", self.mod.VERIFY_ROLE_ATTRS_SQL)
@@ -389,6 +428,29 @@ class TestVerificationLogic(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mod = load_module()
+
+    def test_v20_operation_ledger_verification_is_fail_closed(self):
+        with open(SCRIPT, encoding="utf-8") as source_file:
+            source = source_file.read()
+        migration_path = os.path.join(
+            ROOT, "sdk", "python", "synapse_memory", "core", "migrations_v20.py"
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration_source = migration_file.read()
+        for attribute in (
+            "rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb",
+            "rolinherit", "rolreplication", "pg_auth_members",
+        ):
+            self.assertIn(attribute, migration_source)
+        self.assertIn("c.relforcerowsecurity", source)
+        self.assertIn("public.auth_key_operations", source)
+        self.assertIn("synapse_auth_lookup_key_operation", source)
+        self.assertIn("synapse_auth_record_key_operation", source)
+        self.assertIn("synapse_auth_confirm_key_rotation", source)
+        self.assertIn("synapse_auth_expire_pending_key_rotation", source)
+        self.assertIn('["search_path=pg_catalog"]', source)
+        self.assertIn("executable by PUBLIC", source)
+        self.assertIn("has_function_privilege", source)
 
     def test_evaluate_role_row_flags_superuser_and_bypassrls(self):
         clean = (False, False, False, False, True, False, False)
@@ -500,6 +562,23 @@ class TestCliSafety(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = load_module()
 
+    def test_bootstrap_connection_uses_bounded_timeout(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        connection = Mock()
+        driver = SimpleNamespace(connect=Mock(return_value=connection))
+        with patch.dict("sys.modules", {"psycopg2": driver}), patch.dict(
+            "os.environ", {"SYNAPSE_REQUIRE_DB_TLS": "false"}
+        ):
+            result = self.mod._connect("postgresql://bootstrap.invalid/db")
+
+        driver.connect.assert_called_once_with(
+            "postgresql://bootstrap.invalid/db", connect_timeout=5
+        )
+        self.assertIs(result, connection)
+        self.assertTrue(connection.autocommit)
+
     def test_identifier_validation_rejects_injection(self):
         for hostile in ("synapse_app; DROP TABLE memories", "synapse app",
                         '"synapse_app"', "1abc", "", "a-b", "app'--",
@@ -572,6 +651,22 @@ class TestConfiguredEmbeddingDimension(unittest.TestCase):
             clear=True,
         ):
             self.assertEqual(self.mod._configured_embedding_dimension(), 1536)
+
+    def test_skip_verify_never_returns_success_or_claims_verified(self):
+        from unittest.mock import patch
+
+        output = io.StringIO()
+        with patch.object(self.mod, "provision", return_value=([], [])):
+            with redirect_stdout(output):
+                result = self.mod.main([
+                    "--database-url", "postgresql://bootstrap.invalid/db",
+                    "--runtime-password", "runtime-secret",
+                    "--admin-password", "admin-secret",
+                    "--skip-verify",
+                ])
+        self.assertEqual(result, 1)
+        self.assertIn("VERIFICATION SKIPPED", output.getvalue())
+        self.assertNotIn("Provisioned and verified", output.getvalue())
 
     def test_invalid_or_unsupported_dimension_fails_closed(self):
         from unittest.mock import patch

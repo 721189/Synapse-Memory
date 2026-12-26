@@ -15,6 +15,11 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
+      # Local single-host Compose PostgreSQL is on a private bridge network.
+      # Set true only when both DB endpoints are configured for verified TLS.
+      - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
+      # Bundled Redis is isolated on the private Compose bridge network.
+      - SYNAPSE_REQUIRE_REDIS_TLS=${SYNAPSE_REQUIRE_REDIS_TLS:-false}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
       - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
       - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
@@ -73,6 +78,7 @@ services:
     container_name: synapse-db-provision
     restart: "no"
     environment:
+      - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
       # Bootstrap DSN must remain a true superuser so it can install extensions
       # and provision roles; schema DDL then runs using the distinct migration DSN.
       - SYNAPSE_BOOTSTRAP_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}

@@ -110,6 +110,14 @@ A successful response contains a signed receipt with status `COMPLETED`. A recov
 
 The response also includes `operation_audit_persisted`. This indicates whether the supplementary `auth_audit_logs` row containing the receipt ID and payload hash was committed before the HTTP response. A value of `false` does not reverse a completed erasure or invalidate its signed receipt; it means the separate operational audit row could not be committed at response time and remains queued for retry. The signed erasure receipt is the authoritative durable evidence.
 
+New receipts use schema version 3. The `memory_store` target records both the
+number of memory-lineage references removed and the remaining invalid lineage
+references; a `VERIFIED` target requires the latter to be zero. Erasure clears
+dangling or cross-subject lineage pointers in surviving memories within the
+tenant. New lineage writes are restricted to memories with the same subject
+binding. The offline verifier continues to accept valid schema-v1 and schema-v2
+receipts for backward compatibility.
+
 ## 5. Verify a receipt offline
 
 Save the returned `receipt` object as a JSON file and save the base64 public key in a separate text file. Then run:

@@ -40,6 +40,38 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
+    def test_target_database_dsn_preserves_tls_query_parameters(self):
+        source = (
+            "postgresql://db.example.invalid:5432/source"
+            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem"
+        )
+        target = drill._target_database_dsn(source, "synapse_drill_restore")
+        self.assertEqual(
+            target,
+            "postgresql://db.example.invalid:5432/synapse_drill_restore"
+            "?sslmode=verify-full&sslrootcert=%2Fetc%2Fssl%2Fdb-ca.pem",
+        )
+
+    def test_target_database_dsn_rejects_non_uri_dsn(self):
+        with self.assertRaisesRegex(ValueError, "URI-style"):
+            drill._target_database_dsn("host=db.example.invalid dbname=source", "target")
+
+    def test_postgres_verification_connections_use_bounded_timeout(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        connection = Mock()
+        driver = SimpleNamespace(connect=Mock(return_value=connection))
+        with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(
+            os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}
+        ):
+            result = drill._connect_postgres("postgresql://db.example.invalid/app")
+
+        driver.connect.assert_called_once_with(
+            "postgresql://db.example.invalid/app", connect_timeout=5
+        )
+        self.assertIs(result, connection)
+
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 

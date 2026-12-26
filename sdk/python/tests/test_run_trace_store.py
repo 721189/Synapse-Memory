@@ -1,5 +1,6 @@
 """Tenant-isolation and lifecycle tests for persistent agent run traces."""
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -154,6 +155,174 @@ class TestRunTraceStore(unittest.TestCase):
 
         with self.assertRaises(RunTraceError):
             self.traces.list_events("tenant-alpha", run.run_id)
+
+    def test_strict_trace_provenance_is_bound_to_live_memory_and_subject(self):
+        subject_ref = "v1:" + ("a" * 64)
+        tombstone_ref = "t1:" + ("b" * 64)
+        memory_id = "trace-provenance-memory"
+        self.backend.insert_memory({
+            "id": memory_id,
+            "content": "synthetic provenance fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000000.0,
+            "embedding": [0.1] * 384,
+            "tenant_id": "tenant-alpha",
+            "token_cost": 17,
+            "source_type": "document",
+            "source_id": "stored-source-01",
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
+        })
+        strict_traces = RunTraceStore(self.backend, validate_retrieval_evidence=True)
+        run_id = "trace-provenance-bound"
+        strict_traces.create_run("tenant-alpha", run_id)
+        strict_traces.append_event("tenant-alpha", run_id, {
+            "schema_version": 1,
+            "event_id": "evt-provenance-start",
+            "run_id": run_id,
+            "event_type": RunEventType.RUN_STARTED.value,
+            "timestamp": datetime.now(timezone.utc),
+            "run_status": RunStatus.RUNNING.value,
+        })
+
+        forged = {
+            "schema_version": 1,
+            "event_id": "evt-provenance-forged",
+            "run_id": run_id,
+            "event_type": RunEventType.MEMORY_RETRIEVAL.value,
+            "timestamp": datetime.now(timezone.utc),
+            "run_status": RunStatus.RUNNING.value,
+            "retrieval_id": "retrieval-provenance-forged",
+            "memory_evidence": [{
+                "memory_id": memory_id,
+                "rank": 1,
+                "source_id": "unrelated-subject-identifier",
+            }],
+        }
+        with self.assertRaises(RunConflictError):
+            strict_traces.append_event("tenant-alpha", run_id, forged)
+
+        valid = dict(forged)
+        valid["event_id"] = "evt-provenance-valid"
+        valid["retrieval_id"] = "retrieval-provenance-valid"
+        valid["memory_evidence"] = [{
+            "memory_id": memory_id,
+            "rank": 1,
+            "source_id": "stored-source-01",
+        }]
+        strict_traces.append_event("tenant-alpha", run_id, valid)
+        events = strict_traces.list_events("tenant-alpha", run_id)
+        retrieval = next(
+            event for event in events
+            if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
+        )
+        evidence = retrieval["memory_evidence"][0]
+        self.assertEqual(evidence["source_id"], "stored-source-01")
+        self.assertEqual(evidence["subject_ref"], subject_ref)
+        self.assertNotIn("unrelated-subject-identifier", repr(events))
+
+    def test_memory_lineage_cannot_cross_subject_boundaries(self):
+        tenant_id = "tenant-lineage-boundary"
+        subject_a = "v1:" + ("a" * 64)
+        tombstone_a = "t1:" + ("b" * 64)
+        subject_b = "v1:" + ("c" * 64)
+        tombstone_b = "t1:" + ("d" * 64)
+
+        def memory(memory_id, subject_ref, tombstone_ref, **extra):
+            value = {
+                "id": memory_id,
+                "content": "synthetic lineage fixture",
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": 1760000000.0,
+                "embedding": [0.1] * 384,
+                "tenant_id": tenant_id,
+                "token_cost": 0,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
+            }
+            value.update(extra)
+            return value
+
+        self.backend.insert_memory(memory("lineage-a-1", subject_a, tombstone_a))
+        self.backend.insert_memory(memory("lineage-a-2", subject_a, tombstone_a, supersedes="lineage-a-1"))
+        # Key rotation changes subject_ref but retains the stable tombstone binding.
+        rotated_ref_a = "v2:" + ("e" * 64)
+        self.backend.insert_memory(
+            memory("lineage-a-rotated", rotated_ref_a, tombstone_a, supersedes="lineage-a-1")
+        )
+        self.backend.insert_memory(memory("lineage-b-1", subject_b, tombstone_b))
+
+        with self.assertRaisesRegex(RuntimeError, "memory_lineage_subject_violation"):
+            self.backend.insert_memory(
+                memory("lineage-b-2", subject_b, tombstone_b, supersedes="lineage-a-1")
+            )
+
+        with self.assertRaisesRegex(
+            sqlite3.IntegrityError, "memory_lineage_subject_violation"
+        ):
+            with self.backend._get_connection() as conn:
+                conn.execute(
+                    "UPDATE memories SET supersedes = ? WHERE id = ?",
+                    ("lineage-a-1", "lineage-b-1"),
+                )
+
+        # The update path must enforce the same subject boundary as insertion.
+        self.backend.mark_superseded(
+            "lineage-a-1", "lineage-b-1", tenant_id=tenant_id
+        )
+        original = self.backend.get_memory_by_id("lineage-a-1", tenant_id=tenant_id)
+        self.assertIsNotNone(original)
+        self.assertIsNone(original.get("superseded_by"))
+
+        self.backend.mark_superseded(
+            "lineage-a-1", "lineage-a-2", tenant_id=tenant_id
+        )
+        original = self.backend.get_memory_by_id("lineage-a-1", tenant_id=tenant_id)
+        self.assertEqual(original.get("superseded_by"), "lineage-a-2")
+
+    def test_sqlite_delete_guard_blocks_orphans_and_store_delete_cleans_links(self):
+        tenant_id = "tenant-delete-lineage"
+        self.backend.insert_memory({
+            "id": "delete-lineage-a",
+            "content": "synthetic delete fixture A",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000000.0,
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_id,
+            "token_cost": 0,
+        })
+        self.backend.insert_memory({
+            "id": "delete-lineage-b",
+            "content": "synthetic delete fixture B",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": 1760000001.0,
+            "token_cost": 0,
+            "embedding": [0.1] * 384,
+            "tenant_id": tenant_id,
+            "supersedes": "delete-lineage-a",
+        })
+        self.backend.mark_superseded(
+            "delete-lineage-a", "delete-lineage-b", tenant_id=tenant_id
+        )
+
+        with self.assertRaisesRegex(
+            sqlite3.IntegrityError, "memory_lineage_references_exist"
+        ):
+            with self.backend._get_connection() as conn:
+                conn.execute(
+                    "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
+                    ("delete-lineage-a", tenant_id),
+                )
+
+        self.backend.delete_memory("delete-lineage-a", tenant_id=tenant_id)
+        survivor = self.backend.get_memory_by_id("delete-lineage-b", tenant_id=tenant_id)
+        self.assertIsNotNone(survivor)
+        self.assertIsNone(survivor.get("supersedes"))
+        self.assertIsNone(survivor.get("superseded_by"))
 
     def test_create_run_and_event_replay_are_idempotent(self):
         run = self._completed_run("trace-idempotent")
