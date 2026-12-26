@@ -155,3 +155,5 @@ The verifier checks the strict receipt schema, canonical payload digest, Ed25519
 ## 7. Receipt retention
 
 The receipt ledger is append-only in v0 and stores the pseudonymous subject_ref for audit linkage. That value is still pseudonymous personal data, not anonymous data. v0 does not implement a retention schedule or purge workflow for receipts. Define and approve a retention policy before production use; do not assume the ledger can be retained indefinitely or is exempt from applicable retention and deletion obligations.
+
+For the complete target-by-target deletion coverage, exclusions, and completion semantics, see [DPDP Erasure v0 — Deletion Coverage and Evidence Matrix](DPDP_ERASURE_COVERAGE.md).
