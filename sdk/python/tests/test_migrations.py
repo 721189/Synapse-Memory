@@ -110,18 +110,22 @@ class TestMigrations(unittest.TestCase):
             _m11_receipt_head_advance_postgres(cursor)
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
-    def test_v19_v20_and_v21_migrations_remain_registered_in_order(self):
-        self.assertEqual(MIGRATIONS[-3].version, 19)
-        self.assertEqual(MIGRATIONS[-3].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-3].postgres)
-        self.assertEqual(MIGRATIONS[-2].version, 20)
-        self.assertEqual(MIGRATIONS[-2].name, "durable_api_key_lifecycle_operations")
-        self.assertEqual(MIGRATIONS[-1].version, 21)
-        self.assertEqual(MIGRATIONS[-1].name, "same_subject_memory_lineage_guard")
+    def test_v19_through_v22_migrations_remain_registered_in_order(self):
+        self.assertEqual(MIGRATIONS[-4].version, 19)
+        self.assertEqual(MIGRATIONS[-4].name, "receipt_trigger_fixed_search_path")
+        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-4].postgres)
+        self.assertEqual(MIGRATIONS[-3].version, 20)
+        self.assertEqual(MIGRATIONS[-3].name, "durable_api_key_lifecycle_operations")
+        self.assertEqual(MIGRATIONS[-2].version, 21)
+        self.assertEqual(MIGRATIONS[-2].name, "same_subject_memory_lineage_guard")
+        self.assertIsNotNone(MIGRATIONS[-2].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-2].postgres)
+        self.assertEqual(MIGRATIONS[-1].version, 22)
+        self.assertEqual(MIGRATIONS[-1].name, "tenant_bound_agent_run_deletion")
         self.assertIsNotNone(MIGRATIONS[-1].sqlite)
         self.assertIsNotNone(MIGRATIONS[-1].postgres)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 22)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-4].version, 18)
@@ -680,7 +684,7 @@ class TestMigrations(unittest.TestCase):
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 21)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 22)
 
 
 
