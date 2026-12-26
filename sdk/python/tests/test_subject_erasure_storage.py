@@ -153,6 +153,40 @@ def test_sqlite_lineage_uses_stable_tombstone_across_key_rotation():
         store.close()
 
 
+def test_sqlite_ordinary_delete_clears_lineage_and_raw_delete_fails_closed():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    try:
+        store.insert_memory(_memory("ordinary-lineage-a", "tenant-a", None, None))
+        store.insert_memory({
+            **_memory("ordinary-lineage-b", "tenant-a", None, None),
+            "supersedes": "ordinary-lineage-a",
+        })
+        store.mark_superseded(
+            "ordinary-lineage-a", "ordinary-lineage-b", tenant_id="tenant-a"
+        )
+
+        conn = store._get_connection()
+        with pytest.raises(Exception, match="memory_lineage_references_exist"):
+            conn.execute(
+                "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
+                ("ordinary-lineage-a", "tenant-a"),
+            )
+        conn.rollback()
+
+        store.delete_memory("ordinary-lineage-a", tenant_id="tenant-a")
+        survivor = store.get_memory_by_id(
+            "ordinary-lineage-b", tenant_id="tenant-a"
+        )
+        assert survivor is not None
+        assert survivor.get("supersedes") is None
+        assert survivor.get("superseded_by") is None
+    finally:
+        store.close()
+
+
 def test_sqlite_subject_retrieval_includes_retained_key_versions_only():
     keyring = SubjectReferenceKeyring(
         {"v1": b"r" * 32, "v2": b"s" * 32},
