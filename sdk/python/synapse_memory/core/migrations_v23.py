@@ -100,6 +100,7 @@ def m23_trace_evidence_scrub_postgres(
             v_stack json[] := ARRAY[p_document];
             v_node json;
             v_top integer;
+            v_node_count integer := 1;
             v_pair record;
             v_child record;
             v_seen_keys text[];
@@ -124,6 +125,11 @@ def m23_trace_evidence_scrub_postgres(
                         v_seen_keys := pg_catalog.array_append(
                             v_seen_keys, v_pair.key
                         );
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
                         v_stack := pg_catalog.array_append(
                             v_stack, v_pair.value
                         );
@@ -132,6 +138,11 @@ def m23_trace_evidence_scrub_postgres(
                     FOR v_child IN
                         SELECT value FROM pg_catalog.json_array_elements(v_node)
                     LOOP
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
                         v_stack := pg_catalog.array_append(
                             v_stack, v_child.value
                         );
@@ -181,6 +192,7 @@ def m23_trace_evidence_scrub_postgres(
                 "pg_catalog.json_each",
                 "pg_catalog.json_array_elements",
                 "v_pair.key = ANY(v_seen_keys)",
+                "v_node_count > 10000",
             )
         )
     ):
@@ -448,6 +460,10 @@ def m23_trace_evidence_scrub_postgres(
             LOOP
                 v_attempted := v_attempted + 1;
 
+                IF pg_catalog.octet_length(v_event.metadata_json) > 262144 THEN
+                    RAISE EXCEPTION USING ERRCODE = '22023',
+                        MESSAGE = 'stored trace metadata exceeds the erasure size limit';
+                END IF;
                 BEGIN
                     v_metadata_document := v_event.metadata_json::json;
                 EXCEPTION WHEN invalid_text_representation THEN
@@ -628,6 +644,10 @@ def m23_trace_evidence_scrub_postgres(
                 WHERE e.tenant_id::text COLLATE "C" = p_tenant_id COLLATE "C"
                 ORDER BY e.run_id, e.sequence_number
             LOOP
+                IF pg_catalog.octet_length(v_event.metadata_json) > 262144 THEN
+                    RAISE EXCEPTION USING ERRCODE = '22023',
+                        MESSAGE = 'trace post-check metadata exceeds the erasure size limit';
+                END IF;
                 BEGIN
                     v_metadata_document := v_event.metadata_json::json;
                 EXCEPTION WHEN invalid_text_representation THEN
