@@ -2205,7 +2205,23 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
         self.assertTrue(runtime_traces.delete_run(tenant, run_id))
         with self.assertRaises(RunNotFoundError):
             runtime_traces.get_run(tenant, run_id)
-        self.assertEqual(runtime_traces.list_events(tenant, run_id), [])
+        with self.assertRaises(RunNotFoundError):
+            runtime_traces.list_events(tenant, run_id)
+
+        # Prove the parent DELETE's FK cascade removed child events as well.
+        conn = psycopg2.connect(self.app_url)
+        try:
+            with conn.cursor() as cur:
+                _set_signed_tenant_context(cur, tenant)
+                cur.execute(
+                    "SELECT COUNT(*) FROM agent_run_events "
+                    "WHERE tenant_id = %s AND run_id = %s",
+                    (tenant, run_id),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+            conn.rollback()
+        finally:
+            conn.close()
 
     def test_runtime_role_trace_tables_enforce_tenant_rls(self):
         """Run/event rows remain tenant-isolated under the actual runtime DB role."""
