@@ -265,6 +265,37 @@ class TestGranularAuthzScopes(unittest.TestCase):
                 self.assertTrue(valid, reason)
                 self.assertEqual(record.key_id, target.key_id)
 
+    def test_workspace_admin_cannot_create_key_in_another_project_of_same_tenant(self):
+        caller_token, _ = self.mint(
+            tenant="tenant_issue118_a",
+            project="proj_issue118",
+            role="workspace_admin",
+            scopes=["auth:keys:create"],
+        )
+        name = "forbidden-cross-project-" + uuid.uuid4().hex[:10]
+        before = {
+            item["key_id"]
+            for item in security_manager.list_api_keys(organization_id="org_issue118")
+        }
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": name,
+                "organization_id": "org_issue118",
+                "project_id": "proj_issue118_other",
+                "tenant_id": "tenant_issue118_a",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_issue118_a"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+        after = {
+            item["key_id"]
+            for item in security_manager.list_api_keys(organization_id="org_issue118")
+        }
+        self.assertEqual(after, before)
+
     def test_organization_admin_can_list_only_its_organization(self):
         _, same_org = self.mint(tenant="tenant_issue118_b")
         _, other_org = self.mint(org="org_issue118_other", tenant="tenant_issue118_c")
