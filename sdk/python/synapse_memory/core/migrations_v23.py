@@ -359,7 +359,7 @@ def m23_trace_evidence_scrub_postgres(
 
                 IF v_clean_evidence IS DISTINCT FROM v_evidence THEN
                     v_metadata := pg_catalog.jsonb_set(
-                        v_metadata, '{memory_evidence}', v_clean_evidence, true
+                        v_metadata, '{{memory_evidence}}', v_clean_evidence, true
                     );
                     UPDATE public.agent_run_events
                     SET metadata_json = v_metadata::text
