@@ -147,6 +147,43 @@ VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
     "JOIN pg_roles granted ON granted.oid = membership.roleid "
     "WHERE member.rolname = %s ORDER BY granted.rolname"
 )
+# Default ACLs are security-sensitive too: table-level REVOKE does not affect
+# privileges inherited by future objects. Check both global and public-schema
+# defaults for direct runtime grants and PUBLIC grants.
+VERIFY_DEFAULT_TABLE_PRIVS_SQL = (
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(n.nspname, '<all schemas>') "
+    "FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, acldefault('r', d.defaclrole))) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'r' "
+    "AND (d.defaclnamespace = 0 OR n.nspname = 'public') "
+    "AND (acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s)) "
+    "ORDER BY 3, 1, 2"
+)
+VERIFY_DEFAULT_FUNCTION_PRIVS_SQL = (
+    "WITH defaults AS ("
+    "SELECT COALESCE((SELECT d.defaclacl FROM pg_default_acl d "
+    "WHERE d.defaclrole = owner.oid AND d.defaclobjtype = 'f' "
+    "AND d.defaclnamespace = 0), acldefault('f', owner.oid)) AS acl, "
+    "NULL::text AS schema_name FROM pg_roles owner WHERE owner.rolname = %s "
+    "UNION ALL "
+    "SELECT d.defaclacl, n.nspname::text FROM pg_default_acl d "
+    "JOIN pg_roles owner ON owner.oid = d.defaclrole "
+    "JOIN pg_namespace n ON n.oid = d.defaclnamespace "
+    "WHERE owner.rolname = %s AND d.defaclobjtype = 'f' AND n.nspname = 'public'"
+    ") "
+    "SELECT COALESCE(grantee.rolname, 'PUBLIC'), acl.privilege_type, "
+    "COALESCE(defaults.schema_name, '<all schemas>') "
+    "FROM defaults CROSS JOIN LATERAL aclexplode(defaults.acl) acl "
+    "LEFT JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+    "WHERE acl.grantee = 0 OR acl.grantee = "
+    "(SELECT oid FROM pg_roles WHERE rolname = %s) "
+    "ORDER BY 3, 1, 2"
+)
 VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
     "SELECT owner.rolname, p.prosecdef, p.proconfig, "
     "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
@@ -380,21 +417,48 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_READ_ONLY_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
-    # Unknown future tables must be inaccessible until an explicit,
-    # reviewed per-table grant is added. Default SELECT/INSERT grants can
-    # expose a newly created tenant table before its RLS policy is installed.
-    stmts.append(
-        ("future tables created by the migration role: deny runtime access by default",
+    # Default-deny future objects. Explicit grants above are the complete runtime
+    # allowlist; defaults must not widen access through runtime or PUBLIC ACLs.
+    # Apply both globally and in public because schema-specific defaults are
+    # additive to global defaults in PostgreSQL.
+    stmts.extend((
+        ("future tables: revoke global default privileges from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke public-schema default privileges from runtime",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "REVOKE ALL ON TABLES FROM " + rt,
-         ())
-    )
-    stmts.append(
-        ("future sequences created by the migration role: deny runtime access by default",
+         "REVOKE ALL ON TABLES FROM " + rt, ()),
+        ("future tables: revoke global default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future tables: revoke public-schema default privileges from PUBLIC",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "REVOKE ALL ON SEQUENCES FROM " + rt,
-         ())
-    )
+         "REVOKE ALL ON TABLES FROM PUBLIC", ()),
+        ("future sequences: revoke global default privileges from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON SEQUENCES FROM " + rt, ()),
+        ("future sequences: revoke public-schema default privileges from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE ALL ON SEQUENCES FROM " + rt, ()),
+        ("future sequences: revoke global default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE ALL ON SEQUENCES FROM PUBLIC", ()),
+        ("future sequences: revoke public-schema default privileges from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE ALL ON SEQUENCES FROM PUBLIC", ()),
+        ("future functions: revoke global default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke public-schema default EXECUTE from runtime",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM " + rt, ()),
+        ("future functions: revoke global default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm
+         + " REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
+        ("future functions: revoke public-schema default EXECUTE from PUBLIC",
+         "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
+         "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC", ()),
+    ))
     return stmts
 
 
@@ -962,6 +1026,30 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
 
         if skip_verify:
             return failures, advisories
+
+        # Verify global and public-schema default ACLs. A table-level REVOKE
+        # does not prevent future objects from inheriting access from defaults.
+        cur.execute(VERIFY_DEFAULT_TABLE_PRIVS_SQL, (admin_role, runtime_role))
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future table default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
+        cur.execute(VERIFY_DEFAULT_SEQUENCE_PRIVS_SQL, (admin_role, runtime_role))
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future sequence default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
+        cur.execute(
+            VERIFY_DEFAULT_FUNCTION_PRIVS_SQL,
+            (admin_role, admin_role, runtime_role),
+        )
+        for grantee, privilege, schema_name in cur.fetchall():
+            failures.append(
+                "future function default ACL grants " + str(privilege) + " to "
+                + str(grantee) + " in " + str(schema_name)
+            )
 
         for role in (runtime_role, admin_role):
             failures += evaluate_role_row(
