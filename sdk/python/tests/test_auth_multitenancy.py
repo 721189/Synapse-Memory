@@ -280,6 +280,20 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
                 manager.get_audit_logs(
                     tenant_id="tenant_alpha", system_scope=True
                 )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.export_audit_logs(
+                    tenant_id="tenant_alpha", system_scope=True
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.prune_audit_logs(
+                    tenant_id="tenant_alpha",
+                    system_scope=True,
+                    actor_key_id="test-actor",
+                )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                manager.list_api_keys(
+                    organization_id="org_alpha", system_scope=True
+                )
         finally:
             for suffix in ("", "-wal", "-shm"):
                 path = db_path + suffix
