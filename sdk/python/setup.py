@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="synapse-memory-engine",
-    version="1.5.2",
+    version="1.5.3",
     description="Sovereign, active RAG & cognitive long-term memory engine for AI agents",
     author="Synapse Cognitive Systems",
     author_email="singhshivam20009@gmail.com",
@@ -49,6 +49,7 @@ setup(
             "synapse-cli=synapse_memory.cli.synapse_cli:main",
             "synapse-mcp=synapse_memory.integrations.mcp:main",
             "synapse-memory-engine=synapse_memory.integrations.mcp:main",
+            "synapse-memory-verify-erasure-receipt=synapse_memory.compliance.cli:main",
         ]
     }
 )

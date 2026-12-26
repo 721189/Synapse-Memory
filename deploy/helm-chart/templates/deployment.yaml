@@ -32,6 +32,13 @@ spec:
               value: {{ .Values.config.storageBackend | quote }}
             - name: SYNAPSE_DB_ADMIN_ROLE
               value: {{ .Values.config.dbAdminRole | quote }}
+            - name: SYNAPSE_DB_RUNTIME_ROLE
+              value: {{ .Values.config.dbUser | quote }}
+            - name: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
             # Kubelet expands only previously declared variables in env values.
             # The application credential is for config.dbUser (normally synapse_app),
             # never the database bootstrap/superuser credential.

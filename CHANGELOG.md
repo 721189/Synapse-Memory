@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.3 — DPDP subject erasure and signed receipts
+
+Release candidate prepared 2026-12-22 on `feat/dpdp-erasure-receipt`; **not yet published**.
+
+- Add opt-in subject attribution using tenant-scoped, versioned HMAC references and a separately keyed stable tombstone reference. Strict deployments can enable `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true` to reject unclassified writes at supported API, manager, and storage boundaries.
+- Add subject-scoped deletion for SQLite and PostgreSQL, including transactional post-delete verification, related agent-run memory-evidence scrubbing, and durable tombstone blocking against later re-ingestion.
+- Add PII-minimized, append-only erasure receipts with Ed25519 signatures, SHA-256 payload digests, per-tenant receipt chaining, and an offline verifier CLI (`synapse-memory-verify-erasure-receipt`).
+- Add key-version-aware subject retrieval/deletion, concurrency and rollback coverage, PostgreSQL runtime-role integration tests, and end-to-end deletion/verification coverage.
+- Add wheel-install CI coverage for the verifier CLI and release-workflow verification from the exact built wheel.
+- **Migration:** apply forward-only schema migrations v8, v9, v10, v11, and v12 before enabling the feature. Migration v11 advances the per-tenant receipt-chain head through an owner-controlled database trigger; the runtime role no longer receives direct UPDATE on `erasure_receipt_heads`. Migration v12 binds that head to the stable tombstone key and fails closed on conflicting historical tenant bindings. For PostgreSQL migrate-then-run deployments, rerun `scripts/provision_db_roles.py` after migration so the reduced runtime grants are applied. Configure and securely back up subject-reference keys, the independent stable tombstone key, and the Ed25519 signing key; retain retired subject-reference key versions until migration/erasure is complete.
+- **Coverage boundary:** receipts describe configured application-level memory deletion and trace-evidence cleanup only. Backups, replicas, WAL/PITR archives, infrastructure snapshots, external processors, application logs, model weights, physical media remnants, and unclassified legacy rows are not covered. Tombstones and receipt subject references remain pseudonymous/linkable data; v0 has no retention/purge workflow. Define retention and obtain qualified legal review before production use. A valid signature proves receipt integrity/authenticity, not legal sufficiency or universal/physical erasure.
+
 ## 1.5.2 — MCP server hardening and marketplace readiness
 
 - Fail closed before starting the MCP stdio server when `SYNAPSE_API_KEY` is missing or blank.
@@ -23,6 +35,8 @@
 - **Distribution metadata:** align SDK, legacy setup, client, OpenAPI, and workspace versions at 1.5.0. The package README carries the official MCP Registry ownership marker. Registry publication remains a separate step after the PyPI artifact is released.
 
 ## Unreleased
+
+- **Receipt signature envelope integrity:** include the signing-key ID in the Ed25519 signature preimage so envelope key-identifier tampering is detected by offline verification.
 
 - **MCP server hardening and marketplace readiness:** fail startup when `SYNAPSE_API_KEY` is missing or blank; declare explicit MCP read/write annotations for all six tools; disclose that retrieval increments access metadata and memory creation writes with `unverified` trust; add authorization, configuration, schema, and published-package smoke coverage. No destructive or trust-elevation tools are exposed.
 

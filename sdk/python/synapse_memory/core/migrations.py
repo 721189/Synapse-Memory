@@ -13,7 +13,10 @@ Adding a migration:
 Never edit an already-released migration — add a new one.
 """
 
+import json
 import logging
+import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional
@@ -22,7 +25,7 @@ logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 13
 
 
 @dataclass
@@ -280,6 +283,753 @@ def _m7_memory_provenance(cur: Any) -> None:
         _add_column_if_missing(cur, "memories", column, coltype)
 
 
+def _m8_subject_reference(cur: Any) -> None:
+    """v8: Optional tenant-scoped pseudonymous data-subject reference."""
+    _add_column_if_missing(cur, "memories", "subject_ref", "VARCHAR(97)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_subject_ref "
+        "ON memories(tenant_id, subject_ref);"
+    )
+
+
+def _m9_erasure_receipt_ledger_sqlite(cur: Any) -> None:
+    """v9: Append-only signed erasure receipts and per-tenant chain heads."""
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipt_heads (
+            tenant_id TEXT PRIMARY KEY,
+            last_receipt_hash VARCHAR(64),
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipts (
+            tenant_id TEXT NOT NULL,
+            receipt_id VARCHAR(128) NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_sha256 VARCHAR(64) NOT NULL,
+            signing_key_id VARCHAR(128) NOT NULL,
+            signature TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, receipt_id),
+            UNIQUE (tenant_id, payload_sha256)
+        );
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_erasure_receipts_tenant_created "
+        "ON erasure_receipts(tenant_id, created_at DESC);"
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipts_no_update
+        BEFORE UPDATE ON erasure_receipts
+        BEGIN
+            SELECT RAISE(ABORT, 'erasure receipts are append-only');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipts_no_delete
+        BEFORE DELETE ON erasure_receipts
+        BEGIN
+            SELECT RAISE(ABORT, 'erasure receipts are append-only');
+        END;
+        """
+    )
+
+
+def _m9_erasure_receipt_ledger_postgres(cur: Any) -> None:
+    """v9: Append-only signed erasure receipts and per-tenant chain heads with RLS."""
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipt_heads (
+            tenant_id VARCHAR(128) PRIMARY KEY,
+            last_receipt_hash VARCHAR(64),
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS erasure_receipts (
+            tenant_id VARCHAR(128) NOT NULL,
+            receipt_id VARCHAR(128) NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_sha256 VARCHAR(64) NOT NULL,
+            signing_key_id VARCHAR(128) NOT NULL,
+            signature TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, receipt_id),
+            UNIQUE (tenant_id, payload_sha256)
+        );
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_erasure_receipts_tenant_created "
+        "ON erasure_receipts(tenant_id, created_at DESC);"
+    )
+    for table, policy in (
+        ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+        ("erasure_receipts", "erasure_receipts_tenant_policy"),
+    ):
+        cur.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        cur.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+        cur.execute(f"DROP POLICY IF EXISTS {policy} ON {table};")
+        cur.execute(
+            f"""
+            CREATE POLICY {policy} ON {table}
+            FOR ALL
+            USING (
+                tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+                AND tenant_id IS NOT NULL
+            )
+            WITH CHECK (
+                tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+                AND tenant_id IS NOT NULL
+            );
+            """
+        )
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION prevent_erasure_receipt_mutation()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+            RAISE EXCEPTION 'erasure receipts are append-only';
+        END;
+        $$;
+        """
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_no_update ON erasure_receipts;")
+    cur.execute(
+        "CREATE TRIGGER trg_erasure_receipts_no_update BEFORE UPDATE ON erasure_receipts "
+        "FOR EACH ROW EXECUTE FUNCTION prevent_erasure_receipt_mutation();"
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_no_delete ON erasure_receipts;")
+    cur.execute(
+        "CREATE TRIGGER trg_erasure_receipts_no_delete BEFORE DELETE ON erasure_receipts "
+        "FOR EACH ROW EXECUTE FUNCTION prevent_erasure_receipt_mutation();"
+    )
+
+
+def _m10_subject_erasure_tombstones_sqlite(cur: Any) -> None:
+    """v10: Stable subject erasure blocks, independent of rotating subject refs."""
+    _add_column_if_missing(cur, "memories", "tombstone_ref", "VARCHAR(67)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_tombstone_ref "
+        "ON memories(tenant_id, tombstone_ref);"
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subject_erasure_tombstones (
+            tenant_id TEXT NOT NULL,
+            tombstone_ref VARCHAR(67) NOT NULL,
+            erased_at TEXT NOT NULL,
+            receipt_hash VARCHAR(64) NOT NULL,
+            PRIMARY KEY (tenant_id, tombstone_ref)
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_subject_erasure_tombstones_no_update
+        BEFORE UPDATE ON subject_erasure_tombstones
+        BEGIN
+            SELECT RAISE(ABORT, 'subject erasure tombstones are append-only');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_subject_erasure_tombstones_no_delete
+        BEFORE DELETE ON subject_erasure_tombstones
+        BEGIN
+            SELECT RAISE(ABORT, 'subject erasure tombstones are append-only');
+        END;
+        """
+    )
+
+
+def _m10_subject_erasure_tombstones_postgres(cur: Any) -> None:
+    """v10: Tenant-isolated, append-only subject erasure blocks."""
+    _add_column_if_missing(cur, "memories", "tombstone_ref", "VARCHAR(67)")
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_tenant_tombstone_ref "
+        "ON memories(tenant_id, tombstone_ref);"
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subject_erasure_tombstones (
+            tenant_id VARCHAR(128) NOT NULL,
+            tombstone_ref VARCHAR(67) NOT NULL,
+            erased_at TEXT NOT NULL,
+            receipt_hash VARCHAR(64) NOT NULL,
+            PRIMARY KEY (tenant_id, tombstone_ref)
+        );
+        """
+    )
+    cur.execute("ALTER TABLE subject_erasure_tombstones ENABLE ROW LEVEL SECURITY;")
+    cur.execute("ALTER TABLE subject_erasure_tombstones FORCE ROW LEVEL SECURITY;")
+    cur.execute("DROP POLICY IF EXISTS subject_erasure_tombstones_tenant_policy ON subject_erasure_tombstones;")
+    cur.execute(
+        """
+        CREATE POLICY subject_erasure_tombstones_tenant_policy
+        ON subject_erasure_tombstones FOR ALL
+        USING (
+            tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+            AND tenant_id IS NOT NULL
+        )
+        WITH CHECK (
+            tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
+            AND tenant_id IS NOT NULL
+        );
+        """
+    )
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION prevent_subject_erasure_tombstone_mutation()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+            RAISE EXCEPTION 'subject erasure tombstones are append-only';
+        END;
+        $$;
+        """
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_subject_erasure_tombstones_no_update ON subject_erasure_tombstones;")
+    cur.execute(
+        "CREATE TRIGGER trg_subject_erasure_tombstones_no_update "
+        "BEFORE UPDATE ON subject_erasure_tombstones FOR EACH ROW "
+        "EXECUTE FUNCTION prevent_subject_erasure_tombstone_mutation();"
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_subject_erasure_tombstones_no_delete ON subject_erasure_tombstones;")
+    cur.execute(
+        "CREATE TRIGGER trg_subject_erasure_tombstones_no_delete "
+        "BEFORE DELETE ON subject_erasure_tombstones FOR EACH ROW "
+        "EXECUTE FUNCTION prevent_subject_erasure_tombstone_mutation();"
+    )
+
+
+def _m11_receipt_head_advance_sqlite(cur: Any) -> None:
+    """v11: Advance the per-tenant chain head only as a side effect of receipt insertion."""
+    cur.execute("DROP TRIGGER IF EXISTS trg_erasure_receipts_advance_head;")
+    cur.execute(
+        """
+        CREATE TRIGGER trg_erasure_receipts_advance_head
+        AFTER INSERT ON erasure_receipts
+        BEGIN
+            UPDATE erasure_receipt_heads
+            SET last_receipt_hash = NEW.payload_sha256,
+                updated_at = NEW.created_at
+            WHERE tenant_id = NEW.tenant_id;
+            SELECT CASE WHEN changes() != 1
+                THEN RAISE(ABORT, 'erasure receipt chain head is missing')
+            END;
+        END;
+        """
+    )
+
+
+def _m11_receipt_head_advance_postgres(cur: Any) -> None:
+    """v11: Move receipt-head mutation into an owner-controlled insert trigger."""
+    cur.execute(
+        """
+        CREATE OR REPLACE FUNCTION public.advance_erasure_receipt_head()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog, public
+        AS $receipt_head$
+        BEGIN
+            UPDATE public.erasure_receipt_heads
+            SET last_receipt_hash = NEW.payload_sha256,
+                updated_at = NEW.created_at
+            WHERE tenant_id = NEW.tenant_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'erasure receipt chain head is missing';
+            END IF;
+            RETURN NEW;
+        END;
+        $receipt_head$;
+        """
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.advance_erasure_receipt_head() FROM PUBLIC;"
+    )
+    cur.execute(
+        "DROP TRIGGER IF EXISTS trg_erasure_receipts_advance_head ON public.erasure_receipts;"
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER trg_erasure_receipts_advance_head
+        AFTER INSERT ON public.erasure_receipts
+        FOR EACH ROW
+        EXECUTE FUNCTION public.advance_erasure_receipt_head();
+        """
+    )
+
+
+def _m12_tombstone_tenant_key_binding_sqlite(cur: Any) -> None:
+    """v12: Persist the tombstone-key tenant binding in the receipt-chain head."""
+    _add_column_if_missing(cur, "erasure_receipt_heads", "tenant_ref", "VARCHAR(68)")
+    cur.execute(
+        "SELECT tenant_id, payload_json FROM erasure_receipts "
+        "ORDER BY tenant_id, created_at DESC"
+    )
+    bindings: dict[str, str] = {}
+    while True:
+        rows = cur.fetchmany(1000)
+        if not rows:
+            break
+        for row in rows:
+            tenant_id, raw_payload = row[0], row[1]
+            try:
+                payload = json.loads(raw_payload)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("cannot backfill receipt tenant-key binding from invalid payload") from exc
+            tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+            if (
+                not isinstance(tenant_ref, str)
+                or len(tenant_ref) != 68
+                or not tenant_ref.startswith("tr1:")
+                or any(character not in "0123456789abcdef" for character in tenant_ref[4:])
+            ):
+                raise RuntimeError("cannot backfill receipt tenant-key binding from a legacy/unbound receipt")
+            previous = bindings.setdefault(tenant_id, tenant_ref)
+            if previous != tenant_ref:
+                raise RuntimeError("receipt history contains multiple tenant-key bindings")
+    for tenant_id, tenant_ref in bindings.items():
+        cur.execute(
+            "UPDATE erasure_receipt_heads SET tenant_ref = ? "
+            "WHERE tenant_id = ? AND tenant_ref IS NULL",
+            (tenant_ref, tenant_id),
+        )
+        if cur.rowcount != 1:
+            raise RuntimeError("receipt chain head is missing during tenant-key binding migration")
+    # A pre-v12 first-use check could create an empty receipt-chain head
+    # before any erasure existed. Such a row carries no historical binding;
+    # remove it so the first post-migration subject write can bind it safely.
+    # Never remove a head with a receipt hash, receipt row, or tombstone.
+    cur.execute(
+        """
+        DELETE FROM erasure_receipt_heads
+        WHERE tenant_ref IS NULL
+          AND last_receipt_hash IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM erasure_receipts r
+              WHERE r.tenant_id = erasure_receipt_heads.tenant_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM subject_erasure_tombstones t
+              WHERE t.tenant_id = erasure_receipt_heads.tenant_id
+          )
+        """
+    )
+    cur.execute(
+        "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
+    )
+    if cur.fetchone() is not None:
+        raise RuntimeError(
+            "receipt chain head has history but no tenant-bound receipt from which to recover its stable key binding"
+        )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipt_heads_tenant_ref_insert
+        BEFORE INSERT ON erasure_receipt_heads
+        WHEN NEW.tenant_ref IS NULL
+        BEGIN
+            SELECT RAISE(ABORT, 'receipt chain head requires a tenant-key binding');
+        END;
+        """
+    )
+    cur.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_erasure_receipt_heads_tenant_ref_update
+        BEFORE UPDATE OF tenant_ref ON erasure_receipt_heads
+        WHEN NEW.tenant_ref IS NULL
+        BEGIN
+            SELECT RAISE(ABORT, 'receipt chain head requires a tenant-key binding');
+        END;
+        """
+    )
+
+
+def _m12_tombstone_tenant_key_binding_postgres(cur: Any) -> None:
+    """v12: Persist the tombstone-key tenant binding in the receipt-chain head."""
+    _add_column_if_missing(cur, "erasure_receipt_heads", "tenant_ref", "VARCHAR(68)")
+
+    # Both tables use FORCE ROW LEVEL SECURITY. This migration must inspect
+    # receipt history across all tenants; an unset app.current_tenant would
+    # otherwise make a non-superuser migration role see zero rows. Temporarily
+    # remove FORCE (not ENABLE) while holding ACCESS EXCLUSIVE locks, and only
+    # when the migration role owns both tables. The migration is transactional:
+    # any failure rolls back these DDL changes as well as the backfill.
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not migration_role:
+        raise RuntimeError("cannot resolve migration role for receipt tenant-key backfill")
+
+    tables = (
+        "erasure_receipts",
+        "erasure_receipt_heads",
+        "subject_erasure_tombstones",
+    )
+    for table in tables:
+        cur.execute(
+            "SELECT c.relrowsecurity, c.relforcerowsecurity, pg_get_userbyid(c.relowner) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relname = %s",
+            (table,),
+        )
+        table_row = cur.fetchone()
+        if (
+            table_row is None
+            or not bool(table_row[0])
+            or not bool(table_row[1])
+            or table_row[2] != migration_role
+        ):
+            raise RuntimeError(
+                f"v12 receipt tenant-key backfill requires {migration_role!r} "
+                f"to own public.{table} with ENABLE and FORCE ROW LEVEL SECURITY"
+            )
+
+    try:
+        for table in tables:
+            cur.execute(f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY")
+
+        cur.execute(
+            "SELECT tenant_id, payload_json FROM erasure_receipts "
+            "ORDER BY tenant_id, created_at DESC"
+        )
+        bindings: dict[str, str] = {}
+        while True:
+            rows = cur.fetchmany(1000)
+            if not rows:
+                break
+            for row in rows:
+                tenant_id, raw_payload = row[0], row[1]
+                try:
+                    payload = json.loads(raw_payload)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "cannot backfill receipt tenant-key binding from invalid payload"
+                    ) from exc
+                tenant_ref = payload.get("tenant_ref") if isinstance(payload, dict) else None
+                if (
+                    not isinstance(tenant_ref, str)
+                    or len(tenant_ref) != 68
+                    or not tenant_ref.startswith("tr1:")
+                    or any(character not in "0123456789abcdef" for character in tenant_ref[4:])
+                ):
+                    raise RuntimeError(
+                        "cannot backfill receipt tenant-key binding from a legacy/unbound receipt"
+                    )
+                previous = bindings.setdefault(tenant_id, tenant_ref)
+                if previous != tenant_ref:
+                    raise RuntimeError("receipt history contains multiple tenant-key bindings")
+
+        for tenant_id, tenant_ref in bindings.items():
+            cur.execute(
+                "UPDATE erasure_receipt_heads SET tenant_ref = %s "
+                "WHERE tenant_id = %s AND tenant_ref IS NULL",
+                (tenant_ref, tenant_id),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError(
+                    "receipt chain head is missing during tenant-key binding migration"
+                )
+
+        # Empty, never-erased heads created by a pre-v12 first-use check
+        # have no receipt history and no tombstones. Remove only those rows;
+        # all heads with any erasure history must be backfilled or fail closed.
+        cur.execute(
+            """
+            DELETE FROM erasure_receipt_heads h
+            WHERE h.tenant_ref IS NULL
+              AND h.last_receipt_hash IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM erasure_receipts r
+                  WHERE r.tenant_id = h.tenant_id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM subject_erasure_tombstones t
+                  WHERE t.tenant_id = h.tenant_id
+              )
+            """
+        )
+        cur.execute(
+            "SELECT tenant_id FROM erasure_receipt_heads WHERE tenant_ref IS NULL LIMIT 1"
+        )
+        if cur.fetchone() is not None:
+            raise RuntimeError(
+                "receipt chain head has history but no tenant-bound receipt from which to recover its stable key binding"
+            )
+        cur.execute(
+            "ALTER TABLE public.erasure_receipt_heads "
+            "ALTER COLUMN tenant_ref SET NOT NULL"
+        )
+    finally:
+        # Restore forced RLS before the surrounding migration transaction can
+        # commit. On failure, run_migrations rolls back the entire transaction.
+        for table in tables:
+            cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+
+
+def _m13_signed_tenant_context_sqlite(cur: Any) -> None:
+    """v13: PostgreSQL-only signed tenant context; SQLite has no RLS surface."""
+    return
+
+
+def _m13_signed_tenant_context_postgres(cur: Any) -> None:
+    """v13: Replace caller-controlled tenant GUC policies with signed assertions."""
+    cur.execute("SELECT current_user")
+    role_row = cur.fetchone()
+    migration_role = role_row[0] if role_row else None
+    if not isinstance(migration_role, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", migration_role):
+        raise RuntimeError("cannot resolve a safe migration role for signed tenant context")
+
+    runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", runtime_role):
+        raise RuntimeError("SYNAPSE_DB_RUNTIME_ROLE is not a safe PostgreSQL role identifier")
+    raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
+        raise RuntimeError(
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must contain 64 hexadecimal characters "
+            "(32 random bytes) before applying migration v13."
+        )
+    context_key = bytes.fromhex(raw_context_key)
+
+    # The migration runs as the schema owner; only that role can read this
+    # table. The runtime role receives no schema/table privileges.
+    cur.execute("CREATE SCHEMA IF NOT EXISTS synapse_private")
+    cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS synapse_private.tenant_context_keys (
+            singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton IS TRUE),
+            hmac_key BYTEA NOT NULL CHECK (octet_length(hmac_key) = 32),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+    cur.execute(
+        "INSERT INTO synapse_private.tenant_context_keys (singleton, hmac_key) "
+        "VALUES (TRUE, %s) ON CONFLICT (singleton) DO NOTHING",
+        (context_key,),
+    )
+    cur.execute(
+        "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+    )
+    configured_key = cur.fetchone()
+    if not configured_key or bytes(configured_key[0]) != context_key:
+        raise RuntimeError(
+            "database tenant-context HMAC key does not match configured secret; "
+            "coordinate rotation across all application instances before migration."
+        )
+
+    cur.execute(
+        "SELECT n.nspname FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
+    )
+    extension_row = cur.fetchone()
+    extension_schema = extension_row[0] if extension_row else None
+    if not isinstance(extension_schema, str) or not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]{0,62}", extension_schema
+    ):
+        raise RuntimeError("PostgreSQL pgcrypto extension is required for signed tenant RLS")
+    crypto_schema = '"' + extension_schema.replace('"', '""') + '"'
+    role_ident = '"' + migration_role.replace('"', '""') + '"'
+    cur.execute(
+        "SELECT has_schema_privilege(%s, %s, 'USAGE'), "
+        "has_function_privilege(%s, %s, 'EXECUTE')",
+        (
+            migration_role,
+            extension_schema,
+            migration_role,
+            extension_schema + ".hmac(bytea,bytea,text)",
+        ),
+    )
+    crypto_privileges = cur.fetchone()
+    if (
+        not crypto_privileges
+        or not bool(crypto_privileges[0])
+        or not bool(crypto_privileges[1])
+    ):
+        raise RuntimeError(
+            "migration role must be able to execute pgcrypto.hmac in its extension schema"
+        )
+
+    cur.execute(
+        "SELECT n.nspowner = r.oid FROM pg_namespace n "
+        "JOIN pg_roles r ON r.rolname = %s WHERE n.nspname = 'synapse_private'",
+        (migration_role,),
+    )
+    schema_owner = cur.fetchone()
+    if not schema_owner or not bool(schema_owner[0]):
+        raise RuntimeError("synapse_private must be owned by the migration role; rerun DB provisioning")
+
+    cur.execute(
+        "SELECT pg_get_userbyid(c.relowner) FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' AND c.relkind = 'r'"
+    )
+    key_owner = cur.fetchone()
+    if not key_owner or key_owner[0] != migration_role:
+        raise RuntimeError("synapse_private.tenant_context_keys must be migration-role owned")
+    cur.execute(
+        "SELECT octet_length(hmac_key) FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+    )
+    key_row = cur.fetchone()
+    if not key_row or key_row[0] != 32:
+        raise RuntimeError(
+            "signed tenant context key is missing; provision a 32-byte "
+            "SYNAPSE_TENANT_CONTEXT_HMAC_KEY before applying migration v13"
+        )
+
+    admin_literal = migration_role.replace("'", "''")
+    cur.execute(
+        f"""
+        CREATE OR REPLACE FUNCTION public.synapse_tenant_context_valid(p_tenant_id text)
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        SECURITY DEFINER
+        SET search_path = pg_catalog
+        AS $synapse_tenant_context$
+        DECLARE
+            v_tenant text;
+            v_signature text;
+            v_key bytea;
+            v_message text;
+            v_signature_bytes bytea;
+            v_expected bytea;
+            v_mismatch integer := 0;
+            v_index integer;
+        BEGIN
+            IF session_user = '{admin_literal}'
+               AND pg_catalog.current_setting('app.admin_bypass_rls', true) = 'on' THEN
+                RETURN TRUE;
+            END IF;
+            v_tenant := NULLIF(pg_catalog.current_setting('app.current_tenant', true), '');
+            v_signature := pg_catalog.current_setting('app.tenant_context_signature', true);
+            IF v_tenant IS NULL OR p_tenant_id IS DISTINCT FROM v_tenant
+               OR v_signature IS NULL OR v_signature !~ '^[0-9a-f]{{64}}$' THEN
+                RETURN FALSE;
+            END IF;
+            -- The application assigns the XID before setting the local GUC.
+            -- IF_ASSIGNED keeps the verifier STABLE and rejects raw SQL callers.
+            IF pg_catalog.pg_current_xact_id_if_assigned() IS NULL THEN
+                RETURN FALSE;
+            END IF;
+            SELECT hmac_key INTO v_key
+            FROM synapse_private.tenant_context_keys
+            WHERE singleton = TRUE;
+            IF v_key IS NULL OR pg_catalog.octet_length(v_key) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            v_message :=
+                'synapse-memory-tenant-v2' || pg_catalog.chr(10)
+                || pg_catalog.current_database() || pg_catalog.chr(10)
+                || session_user || pg_catalog.chr(10)
+                || pg_catalog.pg_backend_pid()::text || pg_catalog.chr(10)
+                || pg_catalog.pg_current_xact_id_if_assigned()::text || pg_catalog.chr(10)
+                || v_tenant;
+            v_signature_bytes := pg_catalog.decode(v_signature, 'hex');
+            v_expected := {crypto_schema}.hmac(
+                pg_catalog.convert_to(v_message, 'UTF8'), v_key, 'sha256'
+            );
+            IF pg_catalog.octet_length(v_signature_bytes) <> 32
+               OR pg_catalog.octet_length(v_expected) <> 32 THEN
+                RETURN FALSE;
+            END IF;
+            -- Fixed-iteration comparison avoids an early-exit string equality check.
+            FOR v_index IN 0..31 LOOP
+                v_mismatch := v_mismatch | (
+                    pg_catalog.get_byte(v_signature_bytes, v_index)
+                    # pg_catalog.get_byte(v_expected, v_index)
+                );
+            END LOOP;
+            RETURN v_mismatch = 0;
+        EXCEPTION WHEN OTHERS THEN
+            RETURN FALSE;
+        END;
+        $synapse_tenant_context$;
+        """
+    )
+    cur.execute(
+        "ALTER FUNCTION public.synapse_tenant_context_valid(text) OWNER TO " + role_ident
+    )
+    cur.execute("REVOKE ALL ON FUNCTION public.synapse_tenant_context_valid(text) FROM PUBLIC")
+    cur.execute(
+        "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO " + role_ident
+    )
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_role,))
+    runtime_exists = cur.fetchone() is not None
+    if runtime_exists:
+        runtime_ident = '"' + runtime_role.replace('"', '""') + '"'
+        cur.execute(
+            "GRANT EXECUTE ON FUNCTION public.synapse_tenant_context_valid(text) TO "
+            + runtime_ident
+        )
+        cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM " + runtime_ident)
+        cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM " + runtime_ident)
+
+    cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+    cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+
+    for table, policy in (
+        ("memories", "tenant_isolation_policy"),
+        ("agent_runs", "agent_runs_tenant_policy"),
+        ("agent_run_events", "agent_run_events_tenant_policy"),
+        ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+        ("erasure_receipts", "erasure_receipts_tenant_policy"),
+        ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
+    ):
+        cur.execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+        cur.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+        cur.execute(f"DROP POLICY IF EXISTS {policy} ON public.{table}")
+        cur.execute(
+            f"CREATE POLICY {policy} ON public.{table} FOR ALL "
+            "USING (public.synapse_tenant_context_valid(tenant_id)) "
+            "WITH CHECK (public.synapse_tenant_context_valid(tenant_id))"
+        )
+
+    if runtime_exists:
+        cur.execute(
+            "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+            "has_schema_privilege(%s, 'synapse_private', 'USAGE'), "
+            "has_table_privilege(%s, 'synapse_private.tenant_context_keys', 'SELECT'), "
+            "has_function_privilege(%s, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+            "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
+            (runtime_role, runtime_role, runtime_role),
+        )
+        verification = cur.fetchone()
+        verifier_config = verification[2] if verification else None
+        if (
+            not verification
+            or not bool(verification[0])
+            or verification[1] != migration_role
+            or "search_path=pg_catalog" not in str(verifier_config)
+            or bool(verification[3])
+            or bool(verification[4])
+            or not bool(verification[5])
+        ):
+            raise RuntimeError(
+                "signed tenant-context verifier ownership, search_path, execute, or private-key "
+                "privilege invariant failed"
+            )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "embedding_metadata", _m1_embedding_metadata, _m1_embedding_metadata),
     Migration(2, "migration_ledger", _m2_migration_ledger, _m2_migration_ledger),
@@ -288,6 +1038,12 @@ MIGRATIONS: List[Migration] = [
     Migration(5, "supersession_chain", _m5_supersession_chain, _m5_supersession_chain),
     Migration(6, "agent_run_traces", _m6_agent_run_traces_sqlite, _m6_agent_run_traces_postgres),
     Migration(7, "memory_provenance", _m7_memory_provenance, _m7_memory_provenance),
+    Migration(8, "subject_reference", _m8_subject_reference, _m8_subject_reference),
+    Migration(9, "erasure_receipt_ledger", _m9_erasure_receipt_ledger_sqlite, _m9_erasure_receipt_ledger_postgres),
+    Migration(10, "subject_erasure_tombstones", _m10_subject_erasure_tombstones_sqlite, _m10_subject_erasure_tombstones_postgres),
+    Migration(11, "receipt_head_trigger", _m11_receipt_head_advance_sqlite, _m11_receipt_head_advance_postgres),
+    Migration(12, "tombstone_tenant_key_binding", _m12_tombstone_tenant_key_binding_sqlite, _m12_tombstone_tenant_key_binding_postgres),
+    Migration(13, "signed_tenant_context_rls", _m13_signed_tenant_context_sqlite, _m13_signed_tenant_context_postgres),
 ]
 
 

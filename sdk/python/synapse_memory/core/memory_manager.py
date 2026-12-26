@@ -5,6 +5,7 @@ import asyncio
 import uuid
 import math
 import re
+import threading
 from typing import Dict, Any, Tuple, Optional, Union
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
@@ -13,6 +14,7 @@ from synapse_memory.core.deduplicator import Deduplicator, Action
 from synapse_memory.core.pruner import PruningEngine, CapacityPruningPolicy
 from synapse_memory.core.decay_engine import DecayEngine
 from synapse_memory.core.observability import log_event, instrument_operation
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 logger = logging.getLogger("SynapseMemoryManager")
 
@@ -82,14 +84,41 @@ class MemoryManager:
         store: Union[SQLiteMemoryStore, PGVectorMemoryStore, Any],
         embedder: SynapseEmbedder,
         category_thresholds: Optional[Dict[str, float]] = None,
-        max_record_limit: int = DEFAULT_MAX_RECORD_LIMIT
+        max_record_limit: int = DEFAULT_MAX_RECORD_LIMIT,
+        require_subject_attribution: Optional[bool] = None,
+        subject_erasure_service: Optional[Any] = None,
     ):
         self.store = store
         self.embedder = embedder
+        self.require_subject_attribution = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+            if require_subject_attribution is None
+            else bool(require_subject_attribution)
+        )
+        self.subject_erasure_service = subject_erasure_service
+        self._subject_key_guard_lock = threading.Lock()
+        self._subject_key_verified_tenants: set[str] = set()
         self.deduplicator = Deduplicator(category_thresholds or {})
         self.max_record_limit = int(max_record_limit)
         self.decay_engine = DecayEngine({})
         self.pruner = PruningEngine([CapacityPruningPolicy(max_record_limit, self.decay_engine)])
+
+    def verify_subject_key_binding(self, tenant_id: str) -> None:
+        """Verify the tenant's stable tombstone-key binding once per process lifetime."""
+        if self.subject_erasure_service is None:
+            if self.require_subject_attribution:
+                raise ValueError(
+                    "subject erasure key continuity verifier is required for attributed ingestion"
+                )
+            return
+        with self._subject_key_guard_lock:
+            if tenant_id in self._subject_key_verified_tenants:
+                return
+            self.subject_erasure_service.verify_tombstone_key_continuity(tenant_id)
+            # The configured keyring is immutable for this manager's lifetime.
+            # A process restart after changing secrets re-runs the database check.
+            self._subject_key_verified_tenants.add(tenant_id)
 
     @instrument_operation("ingest_memory")
     def ingest_with_deduplication(
@@ -104,6 +133,8 @@ class MemoryManager:
         valid_from: Optional[float] = None,
         valid_until: Optional[float] = None,
         trust_level: str = "unverified",
+        subject_ref: Optional[str] = None,
+        tombstone_ref: Optional[str] = None,
     ) -> Tuple[str, str, int]:
         """
         Ingests a new memory node.
@@ -121,6 +152,16 @@ class MemoryManager:
         still recorded as a separate row so no information is lost; the caller can
         decide how to resolve the conflict.
         """
+        # Enforce subject attribution at the manager boundary as well as the
+        # HTTP route. Direct Python SDK / embedded deployments inherit the same
+        # deployment policy from the environment unless explicitly configured.
+        if self.require_subject_attribution and (
+            subject_ref is None or tombstone_ref is None
+        ):
+            raise ValueError(
+                "subject_ref and tombstone_ref are required because subject attribution is enforced"
+            )
+
         # Validate provenance metadata before embedding or writing anything.
         allowed_sources = {"unspecified", "user", "tool", "document", "system", "import"}
         allowed_trust = {"unverified", "low", "medium", "high", "authoritative"}
@@ -128,6 +169,14 @@ class MemoryManager:
             raise ValueError("source_type must be one of: " + ", ".join(sorted(allowed_sources)))
         if trust_level not in allowed_trust:
             raise ValueError("trust_level must be one of: " + ", ".join(sorted(allowed_trust)))
+        if subject_ref is not None and not SubjectReferenceKeyring.is_reference(subject_ref):
+            raise ValueError("subject_ref must be a versioned HMAC subject reference")
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if tombstone_ref is not None and not SubjectReferenceKeyring.is_tombstone_reference(tombstone_ref):
+            raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
+        if subject_ref is not None:
+            self.verify_subject_key_binding(tenant_id)
         if source_id is not None and (
             not isinstance(source_id, str)
             or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", source_id)
@@ -158,6 +207,13 @@ class MemoryManager:
         # 1. Generate dense vector representation
         new_vector = self.embedder.embed_query(content)
         existing_memories = self.store.get_memories_by_category(category, tenant_id=tenant_id)
+        # Deduplication must never merge memory across data subjects. Otherwise
+        # a new row could inherit content from another subject while carrying a
+        # different (or absent) subject_ref, defeating subject-scoped erasure.
+        existing_memories = [
+            memory for memory in existing_memories
+            if memory.get("subject_ref") == subject_ref
+        ]
 
         # 2. Check for duplicate nodes
         new_node_base = {
@@ -184,6 +240,8 @@ class MemoryManager:
             new_node = {
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
                 "content": content,
                 "category": category,
                 "confidence": merged_confidence,
@@ -231,6 +289,8 @@ class MemoryManager:
             new_node = {
                 "id": new_memory_id,
                 "tenant_id": tenant_id,
+                "subject_ref": subject_ref,
+                "tombstone_ref": tombstone_ref,
                 "content": content,
                 "category": category,
                 "confidence": confidence,
@@ -255,6 +315,8 @@ class MemoryManager:
         new_node = {
             "id": memory_id,
             "tenant_id": tenant_id,
+            "subject_ref": subject_ref,
+            "tombstone_ref": tombstone_ref,
             "content": content,
             "category": category,
             "confidence": confidence,

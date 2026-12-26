@@ -3,13 +3,15 @@ Production PostgreSQL + pgvector + HNSW Memory Store with Database-Level Multi-T
 and PostgreSQL Row-Level Security (RLS).
 """
 
+import hashlib
+import hmac
 import json
 import logging
 import math
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.encryption import (
@@ -175,6 +177,49 @@ class PGVectorMemoryStore:
                 f"PostgreSQL/pgvector connection unviable ({e}); operating in fallback mode."
             )
 
+    @staticmethod
+    def _signed_tenant_policy_is_valid(cur: Any, table: str, policy_name: str) -> bool:
+        """Require one exact policy that delegates to the signed tenant verifier."""
+        cur.execute(
+            "SELECT policyname, cmd, permissive, roles, qual, with_check "
+            "FROM pg_policies WHERE schemaname = 'public' AND tablename = %s "
+            "ORDER BY policyname",
+            (table,),
+        )
+        rows = cur.fetchall()
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = dict(zip(
+                ("policyname", "cmd", "permissive", "roles", "qual", "with_check"),
+                row,
+            ))
+        roles_value = values.get("roles") or []
+        if isinstance(roles_value, str):
+            roles = [value.strip().strip('"').lower() for value in roles_value.strip("{}").split(",") if value]
+        else:
+            roles = [str(value).strip('"').lower() for value in roles_value]
+
+        def normalize(expression: Any) -> str:
+            value = str(expression or "").lower()
+            value = re.sub(r"::(?:text|character varying|varchar)\b", "", value)
+            value = re.sub(r"\(([a-z_][a-z0-9_]*)\)", r"\1", value)
+            value = value.replace("public.", "")
+            return re.sub(r"\s+", "", value)
+
+        expected = "synapse_tenant_context_valid(tenant_id)"
+        return bool(
+            values.get("policyname") == policy_name
+            and str(values.get("cmd", "")).upper() == "ALL"
+            and str(values.get("permissive", "")).upper() == "PERMISSIVE"
+            and roles == ["public"]
+            and normalize(values.get("qual")) == expected
+            and normalize(values.get("with_check")) == expected
+        )
+
     def _verify_schema_present(self) -> None:
         """Read-only guard for the ``apply_schema=False`` (runtime-role) topology.
 
@@ -200,6 +245,40 @@ class PGVectorMemoryStore:
                         "the engine with apply_schema=False."
                     )
 
+                # The runtime role must refuse an older or partially applied
+                # schema. Tenant isolation additionally depends on v13's
+                # backend-bound signed tenant-context verifier.
+                from synapse_memory.core.migrations import CURRENT_SCHEMA_VERSION
+
+                cur.execute("SELECT to_regclass('public.schema_migrations')")
+                migration_table = cur.fetchone()
+                if not migration_table or migration_table[0] is None:
+                    raise RuntimeError(
+                        "Schema migration ledger is missing; apply migrations before enabling runtime traffic."
+                    )
+                cur.execute("SELECT COALESCE(MAX(version), 0) FROM public.schema_migrations")
+                version_row = cur.fetchone()
+                applied_version = int(version_row[0]) if version_row else 0
+                if applied_version != CURRENT_SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Database schema version {applied_version} does not match required "
+                        f"version {CURRENT_SCHEMA_VERSION}. Apply migrations and rerun "
+                        "database role provisioning before enabling traffic."
+                    )
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'erasure_receipt_heads';"
+                )
+                head_columns = {
+                    row[0] if isinstance(row, (tuple, list)) else row.get("column_name")
+                    for row in cur.fetchall()
+                }
+                if "tenant_ref" not in head_columns:
+                    raise RuntimeError(
+                        "Schema incomplete: public.erasure_receipt_heads.tenant_ref is missing; "
+                        "apply migration v12 before enabling traffic."
+                    )
+
                 # A table existing is not enough: an incomplete bootstrap schema
                 # can accept startup and then fail every write/retrieval. Prove the
                 # columns, vector width, RLS policy and width-compatible HNSW index.
@@ -214,7 +293,7 @@ class PGVectorMemoryStore:
                 required_columns = {
                     "id", "tenant_id", "content", "content_plain", "category",
                     "confidence", "created_at", "last_accessed_at", "access_count",
-                    "token_cost", "embedding", "search_vector", "supersedes", "superseded_by",
+                    "token_cost", "embedding", "search_vector", "supersedes", "superseded_by", "subject_ref", "tombstone_ref",
                 }
                 missing_columns = sorted(required_columns - columns)
                 if missing_columns:
@@ -235,40 +314,25 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                expected_vector_type = f"vector({self.dimension})"
-                if actual_vector_type != expected_vector_type:
+                expected_embedding_type = (
+                    f"halfvec({self.dimension})" if self.dimension > 2000
+                    else f"vector({self.dimension})"
+                )
+                if actual_vector_type != expected_embedding_type:
                     raise RuntimeError(
-                        f"Schema embedding type mismatch: expected {expected_vector_type}, "
+                        f"Schema embedding type mismatch: expected {expected_embedding_type}, "
                         f"found {actual_vector_type!r}. Re-embed and migrate intentionally "
                         "before changing the configured model width."
                     )
 
-                cur.execute(
-                    "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
-                )
-                index_row = cur.fetchone()
-                index_def = (
-                    index_row[0] if isinstance(index_row, (tuple, list))
-                    else (index_row.get("indexdef") if index_row else None)
-                ) if index_row else None
-                expected_opclass = (
-                    "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
-                )
-                expected_expression = (
-                    f"halfvec({self.dimension})"
-                    if self.dimension > 2000
-                    else "vector_cosine_ops"
-                )
-                if (
-                    not index_def
-                    or expected_opclass not in index_def
-                    or expected_expression not in index_def
-                ):
+                if not self._hnsw_index_is_compatible(cur):
+                    expected_opclass = (
+                        "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
+                    )
                     raise RuntimeError(
                         "Schema HNSW index is missing or incompatible with "
-                        f"{self.dimension}-dimensional embeddings (expected {expected_opclass}). "
-                        "Rebuild the HNSW index before enabling traffic."
+                        f"{self.dimension}-dimensional embeddings (expected an exact full-embedding "
+                        f"expression using {expected_opclass}). Rebuild the index before enabling traffic."
                     )
 
                 cur.execute(
@@ -281,20 +345,22 @@ class PGVectorMemoryStore:
                     raise RuntimeError(
                         "Security violation: public.memories must have ENABLE and FORCE ROW LEVEL SECURITY."
                     )
-                cur.execute(
-                    "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                    "AND tablename = 'memories' AND policyname = 'tenant_isolation_policy';"
-                )
-                if not cur.fetchone():
+                if not self._signed_tenant_policy_is_valid(
+                    cur, "memories", "tenant_isolation_policy"
+                ):
                     raise RuntimeError(
-                        "Security violation: tenant_isolation_policy is missing from public.memories."
+                        "Security violation: public.memories must have exactly one "
+                        "signed tenant-context RLS policy."
                     )
 
-                # Agent traces are a required v6 schema surface. A runtime-role
-                # deployment must prove both tables exist and enforce tenant RLS.
+                # Agent traces and erasure receipt tables are required schema surfaces.
+                # A runtime-role deployment must prove each exists and enforces tenant RLS.
                 for trace_table, trace_policy in (
                     ("agent_runs", "agent_runs_tenant_policy"),
                     ("agent_run_events", "agent_run_events_tenant_policy"),
+                    ("erasure_receipt_heads", "erasure_receipt_heads_tenant_policy"),
+                    ("erasure_receipts", "erasure_receipts_tenant_policy"),
+                    ("subject_erasure_tombstones", "subject_erasure_tombstones_tenant_policy"),
                 ):
                     cur.execute("SELECT to_regclass(%s)", (f"public.{trace_table}",))
                     trace_table_row = cur.fetchone()
@@ -333,21 +399,82 @@ class PGVectorMemoryStore:
                             f"Security violation: runtime connection user '{trace_current_user}' "
                             f"owns public.{trace_table}."
                         )
-                    cur.execute(
-                        "SELECT 1 FROM pg_policies WHERE schemaname = 'public' "
-                        "AND tablename = %s AND policyname = %s;",
-                        (trace_table, trace_policy),
-                    )
-                    if not cur.fetchone():
+                    if not self._signed_tenant_policy_is_valid(
+                        cur, trace_table, trace_policy
+                    ):
                         raise RuntimeError(
-                            f"Security violation: {trace_policy} is missing from public.{trace_table}."
+                            f"Security violation: public.{trace_table} must have exactly one "
+                            "signed tenant-context RLS policy."
                         )
                     cur.execute(f"SELECT 1 FROM {trace_table} LIMIT 1;")
                     # Readability is required even when RLS returns zero rows.
 
+                for receipt_table, required_privileges, forbidden_privileges in (
+                    ("erasure_receipt_heads", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                    ("erasure_receipts", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                    ("subject_erasure_tombstones", ("SELECT", "INSERT"),
+                     ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")),
+                ):
+                    for privilege in required_privileges:
+                        cur.execute(
+                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            (f"public.{receipt_table}", privilege),
+                        )
+                        privilege_row = cur.fetchone()
+                        if not privilege_row or not bool(privilege_row[0]):
+                            raise RuntimeError(
+                                f"Security configuration incomplete: runtime role lacks {privilege} "
+                                f"on public.{receipt_table}; rerun database role provisioning."
+                            )
+                    for privilege in forbidden_privileges:
+                        cur.execute(
+                            "SELECT has_table_privilege(current_user, %s, %s)",
+                            (f"public.{receipt_table}", privilege),
+                        )
+                        privilege_row = cur.fetchone()
+                        if privilege_row and bool(privilege_row[0]):
+                            raise RuntimeError(
+                                f"Security violation: runtime role must not hold {privilege} "
+                                f"on public.{receipt_table}."
+                            )
+
+                # Verify the verifier itself: SECURITY DEFINER, owned by
+                # the configured migration role, fixed search_path, and no
+                # direct access to the private HMAC key from this runtime login.
+                self._tenant_context_hmac_key()
+                cur.execute(
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, "
+                    "has_schema_privilege(current_user, private_ns.oid, 'USAGE'), "
+                    "has_table_privilege(current_user, key_table.oid, 'SELECT'), "
+                    "has_function_privilege(current_user, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "CROSS JOIN pg_namespace private_ns "
+                    "JOIN pg_class key_table ON key_table.relnamespace = private_ns.oid "
+                    "AND key_table.relname = 'tenant_context_keys' AND key_table.relkind = 'r' "
+                    "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+                    "AND private_ns.nspname = 'synapse_private' "
+                    "AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'"
+                )
+                verifier = cur.fetchone()
+                verifier_config = verifier[2] if verifier else None
+                if (
+                    not verifier or not bool(verifier[0])
+                    or verifier[1] != self.admin_role
+                    or "search_path=pg_catalog" not in str(verifier_config)
+                    or bool(verifier[3]) or bool(verifier[4])
+                    or not bool(verifier[5])
+                ):
+                    raise RuntimeError(
+                        "Security violation: signed tenant verifier must be SECURITY DEFINER, "
+                        "owned by the migration role with a fixed search_path; runtime cannot read its key."
+                    )
+
                 cur.execute(
                     """
-                    SELECT r.rolsuper, r.rolbypassrls, t.tableowner, current_user
+                    SELECT r.rolsuper, r.rolbypassrls, t.tableowner, current_user,
+                           has_database_privilege(current_user, current_database(), 'CREATE')
                     FROM pg_roles r
                     CROSS JOIN (
                         SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'memories'
@@ -361,6 +488,10 @@ class PGVectorMemoryStore:
                     has_bypassrls = res[1] if isinstance(res, (tuple, list)) else res.get("rolbypassrls")
                     owner = res[2] if isinstance(res, (tuple, list)) else res.get("tableowner")
                     curr_user = res[3] if isinstance(res, (tuple, list)) else res.get("current_user")
+                    has_database_create = (
+                        res[4] if isinstance(res, (tuple, list))
+                        else res.get("has_database_privilege")
+                    )
                     if is_super:
                         raise RuntimeError(f"Security violation: runtime connection user '{curr_user}' is a SUPERUSER.")
                     if has_bypassrls:
@@ -369,6 +500,11 @@ class PGVectorMemoryStore:
                         raise RuntimeError(f"Security violation: runtime connection user '{curr_user}' owns table 'memories'.")
                     if curr_user == self.admin_role:
                         raise RuntimeError(f"Security violation: runtime connections must not use admin role '{curr_user}'.")
+                    if has_database_create:
+                        raise RuntimeError(
+                            f"Security violation: runtime connection user '{curr_user}' "
+                            "must not have CREATE on the current database."
+                        )
         finally:
             self._return_connection(conn)
 
@@ -380,38 +516,14 @@ class PGVectorMemoryStore:
         Matching USING and WITH CHECK clauses ensure cross-tenant writes/updates are rejected (SQLSTATE 42501).
         Intentional cross-tenant administrative operations require the admin role and explicit bypass flag.
         """
-        cur.execute("ALTER TABLE memories ENABLE ROW LEVEL SECURITY;")
-        cur.execute("ALTER TABLE memories FORCE ROW LEVEL SECURITY;")
-        admin_quoted = self.admin_role.replace("'", "''")
-        rls_sql = f"""
-        DO $$
-        BEGIN
-            DROP POLICY IF EXISTS tenant_isolation_policy ON memories;
-            CREATE POLICY tenant_isolation_policy ON memories
-            FOR ALL
-            USING (
-                (
-                    tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
-                    AND tenant_id IS NOT NULL
-                )
-                OR (
-                    current_user = '{admin_quoted}'
-                    AND current_setting('app.admin_bypass_rls', true) = 'on'
-                )
-            )
-            WITH CHECK (
-                (
-                    tenant_id = NULLIF(current_setting('app.current_tenant', true), '')
-                    AND tenant_id IS NOT NULL
-                )
-                OR (
-                    current_user = '{admin_quoted}'
-                    AND current_setting('app.admin_bypass_rls', true) = 'on'
-                )
-            );
-        END $$;
-        """
-        cur.execute(rls_sql)
+        cur.execute("ALTER TABLE public.memories ENABLE ROW LEVEL SECURITY;")
+        cur.execute("ALTER TABLE public.memories FORCE ROW LEVEL SECURITY;")
+        cur.execute("DROP POLICY IF EXISTS tenant_isolation_policy ON public.memories;")
+        cur.execute(
+            "CREATE POLICY tenant_isolation_policy ON public.memories FOR ALL "
+            "USING (public.synapse_tenant_context_valid(tenant_id)) "
+            "WITH CHECK (public.synapse_tenant_context_valid(tenant_id))"
+        )
 
     def _vector_distance_sql(self, placeholder: str = "%s") -> str:
         """Return cosine-distance SQL that matches the configured HNSW index.
@@ -422,16 +534,76 @@ class PGVectorMemoryStore:
         precision and can still be used for reranking when desired.
         """
         if self.dimension > 2000:
-            return (
-                f"(embedding::halfvec({self.dimension})) <=> "
-                f"({placeholder})::halfvec({self.dimension})"
-            )
+            return f"embedding <=> {placeholder}::halfvec({self.dimension})"
         return f"embedding <=> {placeholder}::vector"
+
+    def _hnsw_index_is_compatible(self, cur: Any) -> bool:
+        """Return whether the named HNSW index covers the exact embedding column."""
+        cur.execute(
+            """
+            SELECT
+                am.amname AS access_method,
+                i.indisvalid AS is_valid,
+                i.indisready AS is_ready,
+                i.indnkeyatts AS key_count,
+                i.indnatts AS total_count,
+                i.indpred IS NULL AS is_unconditional,
+                opc.opcname AS operator_class,
+                pg_get_indexdef(i.indexrelid, 1, true) AS indexed_expression
+            FROM pg_index i
+            JOIN pg_class idx ON idx.oid = i.indexrelid
+            JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+            JOIN pg_class tbl ON tbl.oid = i.indrelid
+            JOIN pg_namespace tbl_ns ON tbl_ns.oid = tbl.relnamespace
+            JOIN pg_am am ON am.oid = idx.relam
+            JOIN pg_opclass opc ON opc.oid = i.indclass[0]
+            WHERE idx_ns.nspname = 'public'
+              AND idx.relname = 'idx_memories_hnsw'
+              AND tbl_ns.nspname = 'public'
+              AND tbl.relname = 'memories'
+            """
+        )
+        row = cur.fetchone()
+        if row is None:
+            return False
+
+        if hasattr(row, "keys"):
+            values = {key: row[key] for key in row.keys()}
+        else:
+            values = {
+                "access_method": row[0],
+                "is_valid": row[1],
+                "is_ready": row[2],
+                "key_count": row[3],
+                "total_count": row[4],
+                "is_unconditional": row[5],
+                "operator_class": row[6],
+                "indexed_expression": row[7],
+            }
+        expected_opclass = (
+            "halfvec_cosine_ops" if self.dimension > 2000 else "vector_cosine_ops"
+        )
+        # Above 2,000 dimensions the column itself is halfvec, so index it directly.
+        expected_expression = "embedding"
+
+        def normalize(value):
+            return re.sub(r"[\s()\"]+", "", str(value or "")).lower()
+
+        return bool(
+            values.get("access_method") == "hnsw"
+            and values.get("is_valid")
+            and values.get("is_ready")
+            and int(values.get("key_count") or 0) == 1
+            and int(values.get("total_count") or 0) == 1
+            and values.get("is_unconditional")
+            and values.get("operator_class") == expected_opclass
+            and normalize(values.get("indexed_expression")) == normalize(expected_expression)
+        )
 
     def _hnsw_index_sql(self) -> str:
         """DDL for an HNSW index supported by the configured vector width."""
         if self.dimension > 2000:
-            expression = f"(embedding::halfvec({self.dimension})) halfvec_cosine_ops"
+            expression = "embedding halfvec_cosine_ops"
         else:
             expression = "embedding vector_cosine_ops"
         return (
@@ -453,10 +625,11 @@ class PGVectorMemoryStore:
                 try:
                     cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
                     cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
+                    cur.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
                 except Exception as ext_err:
                     logger.warning(
-                        "Extension initialization deferred (install `vector` and "
-                        "`pg_trgm` as a DBA if this role lacks CREATE EXTENSION): %s",
+                        "Extension initialization deferred (install `vector`, `pg_trgm` "
+                        "and `pgcrypto` as a DBA if this role lacks CREATE EXTENSION): %s",
                         ext_err,
                     )
                     conn.rollback()
@@ -485,7 +658,7 @@ class PGVectorMemoryStore:
                         supersession_reason VARCHAR(128),
                         retracted_at DOUBLE PRECISION,
                         retraction_reason VARCHAR(128),
-                        embedding vector({self.dimension})
+                        embedding {"halfvec" if self.dimension > 2000 else "vector"}({self.dimension})
                     );
                 """)
 
@@ -535,15 +708,20 @@ class PGVectorMemoryStore:
                     type_row[0] if isinstance(type_row, (tuple, list))
                     else (type_row.get("format_type") if type_row else None)
                 ) if type_row else None
-                type_match = re.fullmatch(r"vector(?:\((\d+)\))?", str(type_name or ""))
+                type_match = re.fullmatch(
+                    r"(vector|halfvec)(?:\((\d+)\))?", str(type_name or "")
+                )
                 if not type_match:
                     raise RuntimeError(
                         "Unsupported PostgreSQL memories.embedding type "
                         + repr(type_name)
-                        + "; expected vector or vector(N)."
+                        + "; expected vector, vector(N), halfvec, or halfvec(N)."
                     )
-                current_dim = int(type_match.group(1)) if type_match.group(1) else None
-                if current_dim != self.dimension:
+                current_kind = type_match.group(1)
+                current_dim = int(type_match.group(2)) if type_match.group(2) else None
+                expected_kind = "halfvec" if self.dimension > 2000 else "vector"
+                if current_dim != self.dimension or current_kind != expected_kind:
+                    # pgvector exposes vector_dims() for both vector and halfvec.
                     cur.execute(
                         "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL "
                         "AND vector_dims(embedding) <> %s;",
@@ -558,32 +736,17 @@ class PGVectorMemoryStore:
                             "run a deliberate re-embedding migration before switching providers."
                         )
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
+                    target_type = "halfvec" if self.dimension > 2000 else "vector"
                     cur.execute(
-                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE vector({self.dimension});"
+                        f"ALTER TABLE memories ALTER COLUMN embedding TYPE "
+                        f"{target_type}({self.dimension});"
                     )
 
-                # 4. HNSW vector index. Rebuild only if its operator class no longer
-                # matches the configured dimension (vector <= 2000; halfvec <= 4000).
-                cur.execute(
-                    "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
-                )
-                index_row = cur.fetchone()
-                existing_index = None
-                if index_row:
-                    existing_index = index_row[0] if isinstance(index_row, (tuple, list)) else index_row.get("indexdef")
-                expected_halfvec = self.dimension > 2000
-                existing_halfvec = bool(existing_index and "halfvec_cosine_ops" in existing_index)
-                expected_index_expression = (
-                    f"halfvec({self.dimension})" if expected_halfvec else "vector_cosine_ops"
-                )
-                if existing_index and (
-                    existing_halfvec != expected_halfvec
-                    or expected_index_expression not in existing_index
-                ):
+                # 4. HNSW vector index. Validate the exact indexed expression,
+                # operator class, access method and validity; a substring match can
+                # accept an unusable subvector/partial index.
+                if not self._hnsw_index_is_compatible(cur):
                     cur.execute("DROP INDEX IF EXISTS idx_memories_hnsw;")
-                    existing_index = None
-                if not existing_index:
                     cur.execute(self._hnsw_index_sql())
 
                 # 5. Relational and tenant indexes
@@ -631,8 +794,10 @@ class PGVectorMemoryStore:
                 except Exception as fts_err:
                     logger.warning(f"Full-Text Search column initialization deferred: {fts_err}")
 
-                # 6. Database Row-Level Security (RLS)
-                self._apply_rls_policy(cur)
+                # 6. Private tenant-context HMAC key store. The forward
+                # migration v13 installs the SECURITY DEFINER verifier and
+                # replaces every legacy GUC-only RLS policy before startup.
+                self._ensure_tenant_context_key_store(cur)
                 conn.commit()
         except Exception as e:
             conn.rollback()
@@ -734,16 +899,120 @@ class PGVectorMemoryStore:
             except Exception:
                 pass
 
+    @staticmethod
+    def _tenant_context_hmac_key() -> bytes:
+        """Load the 256-bit application/database tenant-context key."""
+        raw = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+            raise RuntimeError(
+                "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must be exactly 64 hexadecimal characters "
+                "(32 random bytes); tenant-scoped PostgreSQL access is disabled without it."
+            )
+        return bytes.fromhex(raw)
+
+    def _ensure_tenant_context_key_store(self, cur: Any) -> None:
+        """Create the private key store on first bootstrap, never silently rotate it."""
+        key = self._tenant_context_hmac_key()
+        cur.execute("CREATE SCHEMA IF NOT EXISTS synapse_private")
+        cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM PUBLIC")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS synapse_private.tenant_context_keys (
+                singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton IS TRUE),
+                hmac_key BYTEA NOT NULL CHECK (octet_length(hmac_key) = 32),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        cur.execute("REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM PUBLIC")
+        cur.execute(
+            "INSERT INTO synapse_private.tenant_context_keys (singleton, hmac_key) "
+            "VALUES (TRUE, %s) ON CONFLICT (singleton) DO NOTHING",
+            (key,),
+        )
+        cur.execute(
+            "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE"
+        )
+        row = cur.fetchone()
+        if not row or bytes(row[0]) != key:
+            raise RuntimeError(
+                "configured tenant-context HMAC key does not match the database key store; "
+                "coordinate key rotation across all application instances and the database."
+            )
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (self.runtime_role,))
+        if cur.fetchone() and self.runtime_role != self._connection_login(cur):
+            runtime_ident = '"' + self.runtime_role.replace('"', '""') + '"'
+            cur.execute("REVOKE ALL ON SCHEMA synapse_private FROM " + runtime_ident)
+            cur.execute(
+                "REVOKE ALL ON TABLE synapse_private.tenant_context_keys FROM " + runtime_ident
+            )
+
+    @staticmethod
+    def _connection_login(cur: Any) -> str:
+        cur.execute("SELECT session_user")
+        row = cur.fetchone()
+        return str(row[0]) if row else ""
+
     def _set_tenant_context(self, cur: Any, tenant_id: Optional[str]) -> None:
-        # None / "*" means admin (unscoped) access: the RLS policy gates the
-        # admin bypass on current_user = <admin_role>, not on a settable GUC
-        # sentinel. Empty string means "no tenant" and must see zero rows
-        # (fail-closed isolation).
+        """Set tenant GUCs with a backend-bound HMAC assertion.
+
+        Custom PostgreSQL GUCs are caller-controlled. RLS therefore validates
+        this HMAC using a database-owned secret, binding it to the tenant,
+        database, authenticated login and current backend PID.
+        """
         if tenant_id is None or tenant_id == "*":
-            ctx = ""
+            cur.execute(
+                "SELECT set_config('app.current_tenant', '', true), "
+                "set_config('app.tenant_context_signature', '', true), "
+                "set_config('app.admin_bypass_rls', 'on', true)"
+            )
+            return
+        if not isinstance(tenant_id, str):
+            raise ValueError("tenant_id must be a string")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tenant_id):
+            raise ValueError(
+                "tenant_id must match [A-Za-z0-9_.-] and be 1–128 characters"
+            )
+        if tenant_id == "":
+            cur.execute(
+                "SELECT set_config('app.current_tenant', '', true), "
+                "set_config('app.tenant_context_signature', '', true), "
+                "set_config('app.admin_bypass_rls', 'off', true)"
+            )
+            return
+
+        key = self._tenant_context_hmac_key()
+        cur.execute(
+            "SELECT pg_backend_pid() AS backend_pid, "
+            "session_user AS session_user, "
+            "current_database() AS database_name, "
+            "pg_current_xact_id()::text AS transaction_id"
+        )
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("could not resolve PostgreSQL backend identity for tenant context")
+        if hasattr(row, "keys"):
+            backend_pid = row["backend_pid"]
+            session_user = row["session_user"]
+            database_name = row["database_name"]
+            transaction_id = row["transaction_id"]
         else:
-            ctx = tenant_id
-        cur.execute("SET LOCAL app.current_tenant = %s;", (ctx,))
+            backend_pid, session_user, database_name, transaction_id = row
+        message = "\n".join((
+            "synapse-memory-tenant-v2",
+            str(database_name),
+            str(session_user),
+            str(backend_pid),
+            str(transaction_id),
+            tenant_id,
+        )).encode("utf-8")
+        signature = hmac.new(key, message, hashlib.sha256).hexdigest()
+        cur.execute(
+            "SELECT set_config('app.current_tenant', %s, true), "
+            "set_config('app.tenant_context_signature', %s, true), "
+            "set_config('app.admin_bypass_rls', 'off', true)",
+            (tenant_id, signature),
+        )
 
     def _cache_fallback(self, memory: Dict[str, Any]) -> None:
         """Bounded insert into the offline fallback cache (F-15)."""
@@ -761,7 +1030,34 @@ class PGVectorMemoryStore:
         """
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
 
+        subject_ref = memory.get("subject_ref")
+        tombstone_ref = memory.get("tombstone_ref")
+        require_attribution = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if require_attribution and (subject_ref is None or tombstone_ref is None):
+            raise ValueError(
+                "subject_ref and tombstone_ref are required because subject attribution is enforced"
+            )
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if subject_ref is not None and (
+            not isinstance(subject_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", subject_ref) is None
+        ):
+            raise ValueError("subject_ref must be a versioned HMAC reference")
+        if tombstone_ref is not None and (
+            not isinstance(tombstone_ref, str)
+            or re.fullmatch(r"t1:[a-f0-9]{64}", tombstone_ref) is None
+        ):
+            raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
+
         if not self._connected or not HAS_PSYCOPG2:
+            if subject_ref is not None:
+                # A disconnected cache cannot authoritatively check the durable
+                # tombstone ledger. Never accept subject-attributed writes offline.
+                raise RuntimeError("subject_erasure_check_unavailable")
             # Offline/dev mode only: with no database the in-process cache IS the
             # store. Previously every insert was mirrored here even when
             # PostgreSQL was connected, keeping a second plaintext copy of the
@@ -775,6 +1071,27 @@ class PGVectorMemoryStore:
         try:
             with conn.cursor() as cur:
                 self._set_tenant_context(cur, tenant_id)
+                if tombstone_ref is not None:
+                    # Share the tenant-wide subject inventory barrier with
+                    # erasure. Subject erasure takes the exclusive transaction
+                    # lock before scanning all tenant subject-reference versions.
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))",
+                        (f"synapse-memory:subject-inventory:{tenant_id}",),
+                    )
+                    # Stable lock shared with erasure, independent of subject-ref rotation.
+                    lock_scope = json.dumps([tenant_id, tombstone_ref], separators=(",", ":"))
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"synapse-memory:tombstone:{lock_scope}",),
+                    )
+                    cur.execute(
+                        "SELECT 1 FROM subject_erasure_tombstones "
+                        "WHERE tenant_id = %s AND tombstone_ref = %s",
+                        (tenant_id, tombstone_ref),
+                    )
+                    if cur.fetchone() is not None:
+                        raise RuntimeError("subject_erased")
                 emb = memory.get("embedding", [])
                 if len(emb) != self.dimension:
                     raise RuntimeError(
@@ -791,15 +1108,17 @@ class PGVectorMemoryStore:
                 projection = searchable_projection(plaintext)
                 cur.execute("""
                     INSERT INTO memories (
-                        id, tenant_id, content, content_plain, category, confidence, created_at,
+                        id, tenant_id, subject_ref, tombstone_ref, content, content_plain, category, confidence, created_at,
                         last_accessed_at, access_count, token_cost,
                         feedback_multiplier, embedding, embedding_dimension, model_version,
                         supersedes, superseded_by, source_type, source_id, observed_at,
                         valid_from, valid_until, trust_level, supersession_reason,
                         retracted_at, retraction_reason
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE SET
                         tenant_id = EXCLUDED.tenant_id,
+                        subject_ref = EXCLUDED.subject_ref,
+                        tombstone_ref = EXCLUDED.tombstone_ref,
                         content = EXCLUDED.content,
                         content_plain = EXCLUDED.content_plain,
                         category = EXCLUDED.category,
@@ -825,6 +1144,8 @@ class PGVectorMemoryStore:
                 """, (
                     memory["id"],
                     tenant_id,
+                    subject_ref,
+                    tombstone_ref,
                     ciphertext,
                     projection,
                     memory["category"],
@@ -852,6 +1173,12 @@ class PGVectorMemoryStore:
                 conn.commit()
         except Exception as e:
             conn.rollback()
+            if tombstone_ref is not None:
+                if isinstance(e, RuntimeError) and str(e) == "subject_erased":
+                    raise
+                # Tombstone lookup/locking failures must never degrade into a
+                # successful-looking write when fail_closed is otherwise false.
+                raise RuntimeError("subject_erasure_check_unavailable") from e
             self._handle_db_error("insert_memory", e)
         finally:
             self._return_connection(conn)
@@ -1009,6 +1336,8 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Executes native pgvector cosine distance search using HNSW index:
@@ -1021,6 +1350,8 @@ class PGVectorMemoryStore:
                 if tenant_id and mem.get("tenant_id") != tenant_id:
                     continue
                 if category and mem.get("category") != category:
+                    continue
+                if subject_scoped and mem.get("subject_ref") not in (set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}):
                     continue
                 if not is_retrieval_eligible(mem, as_of):
                     continue
@@ -1059,13 +1390,25 @@ class PGVectorMemoryStore:
                 if category:
                     conditions.append("category = %s")
                     params.append(category)
+                if subject_scoped:
+                    if subject_ref is None:
+                        conditions.append("subject_ref IS NULL")
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        conditions.append("subject_ref = ANY(%s)")
+                        params.append(refs)
+                    else:
+                        conditions.append("subject_ref = %s")
+                        params.append(subject_ref)
 
                 where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
                 params.extend([emb_str, top_k])
 
                 distance_sql = self._vector_distance_sql("%s")
                 query = f"""
-                    SELECT id, tenant_id, content, category, confidence, created_at,
+                    SELECT id, tenant_id, subject_ref, content, category, confidence, created_at,
                            last_accessed_at, access_count, token_cost, feedback_multiplier,
                            supersedes, superseded_by, source_type, source_id, observed_at,
                            valid_from, valid_until, trust_level, supersession_reason,
@@ -1097,6 +1440,8 @@ class PGVectorMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Executes native PostgreSQL Full-Text Search ranking using GIN tsvector index:
@@ -1112,6 +1457,8 @@ class PGVectorMemoryStore:
                 if tenant_id and mem.get("tenant_id") != tenant_id:
                     continue
                 if category and mem.get("category") != category:
+                    continue
+                if subject_scoped and mem.get("subject_ref") not in (set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}):
                     continue
                 words = set(mem.get("content", "").lower().split())
                 overlap = len(query_terms.intersection(words))
@@ -1147,11 +1494,23 @@ class PGVectorMemoryStore:
                 if category:
                     conditions.append("category = %s")
                     params.append(category)
+                if subject_scoped:
+                    if subject_ref is None:
+                        conditions.append("subject_ref IS NULL")
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        conditions.append("subject_ref = ANY(%s)")
+                        params.append(refs)
+                    else:
+                        conditions.append("subject_ref = %s")
+                        params.append(subject_ref)
 
                 where_clause = "WHERE " + " AND ".join(conditions)
 
                 sql = f"""
-                    SELECT id, tenant_id, content, category, confidence, created_at,
+                    SELECT id, tenant_id, subject_ref, content, category, confidence, created_at,
                            last_accessed_at, access_count, token_cost, feedback_multiplier,
                            supersedes, superseded_by, source_type, source_id, observed_at,
                            valid_from, valid_until, trust_level, supersession_reason,
@@ -1186,6 +1545,8 @@ class PGVectorMemoryStore:
         tenant_id: Optional[str] = None,
         candidate_pool: int = 100,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """Single-query hybrid retrieval pushed down into PostgreSQL.
 
@@ -1220,10 +1581,25 @@ class PGVectorMemoryStore:
                 if category:
                     cat_clause = "AND category = %s"
                     params.append(category)
+                subject_clause = ""
+                if subject_scoped:
+                    if subject_ref is None:
+                        subject_clause = "AND subject_ref IS NULL"
+                    elif isinstance(subject_ref, (list, tuple, set)):
+                        refs = list(subject_ref)
+                        if not refs:
+                            return []
+                        subject_clause = "AND subject_ref = ANY(%s)"
+                        params.append(refs)
+                    else:
+                        subject_clause = "AND subject_ref = %s"
+                        params.append(subject_ref)
                 distance_sql = self._vector_distance_sql("%s")
                 params.extend([emb_str, candidate_pool, query, query, as_of, as_of, as_of])
                 if category:
                     params.append(category)
+                if subject_scoped and subject_ref is not None:
+                    params.append(list(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else subject_ref)
                 params.extend([query, candidate_pool, top_k])
 
                 sql = f"""
@@ -1235,6 +1611,7 @@ class PGVectorMemoryStore:
                       AND superseded_by IS NULL
                       {temporal_clause}
                       {cat_clause}
+                      {subject_clause}
                     ORDER BY {distance_sql}
                     LIMIT %s
                 ),
@@ -1247,6 +1624,7 @@ class PGVectorMemoryStore:
                       AND superseded_by IS NULL
                       {temporal_clause}
                       {cat_clause}
+                      {subject_clause}
                     ORDER BY ts_rank(search_vector, plainto_tsquery('english', %s)) DESC
                     LIMIT %s
                 ),
@@ -1458,6 +1836,59 @@ class PGVectorMemoryStore:
             conn.rollback()
             self._handle_db_error("retract_memory", e)
             raise
+        finally:
+            self._return_connection(conn)
+
+    def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
+        """Delete and verify subject-linked rows in one PostgreSQL transaction.
+
+        This compliance operation deliberately refuses the offline fallback
+        cache: an in-memory deletion is not evidence of durable database erasure.
+        Returns internal memory IDs for dependent trace-evidence cleanup only.
+        """
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        if not isinstance(tenant_id, str) or not tenant_id:
+            raise ValueError("tenant_id must be a non-empty string")
+        refs = tuple(dict.fromkeys(subject_refs or []))
+        if not refs or any(not SubjectReferenceKeyring.is_reference(ref) for ref in refs):
+            raise ValueError("subject_refs must contain valid versioned HMAC references")
+        if not self._connected or not HAS_PSYCOPG2:
+            raise RuntimeError("Persistent PostgreSQL storage is unavailable for subject deletion.")
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self._set_tenant_context(cur, tenant_id)
+                cur.execute(
+                    "SELECT id FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s) "
+                    "ORDER BY id FOR UPDATE",
+                    (tenant_id, list(refs)),
+                )
+                memory_ids = [str(row[0]) for row in cur.fetchall()]
+                cur.execute(
+                    "DELETE FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(refs)),
+                )
+                deleted_count = max(0, int(cur.rowcount))
+                cur.execute(
+                    "SELECT COUNT(*) FROM memories WHERE tenant_id = %s AND subject_ref = ANY(%s)",
+                    (tenant_id, list(refs)),
+                )
+                post_check_hits = int(cur.fetchone()[0])
+                if post_check_hits != 0 or deleted_count != len(memory_ids):
+                    raise RuntimeError("Subject deletion post-check failed.")
+            conn.commit()
+            return {
+                "deleted_count": deleted_count,
+                "post_check_hits": post_check_hits,
+                "memory_ids": memory_ids,
+            }
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise RuntimeError("Subject deletion transaction failed.") from exc
         finally:
             self._return_connection(conn)
 

@@ -31,11 +31,14 @@ class TestHNSWDimensionContract(unittest.TestCase):
         self.assertNotIn("halfvec_cosine_ops", store._hnsw_index_sql())
         self.assertEqual(store._vector_distance_sql(), "embedding <=> %s::vector")
 
-    def test_halfvec_expression_index_is_used_above_2000_dimensions(self) -> None:
+    def test_halfvec_column_index_is_used_above_2000_dimensions(self) -> None:
         store = _store_without_connection(3072)
         ddl = store._hnsw_index_sql()
-        self.assertIn("(embedding::halfvec(3072)) halfvec_cosine_ops", ddl)
-        self.assertIn("(embedding::halfvec(3072)) <=> (%s)::halfvec(3072)", store._vector_distance_sql())
+        self.assertIn("embedding halfvec_cosine_ops", ddl)
+        self.assertEqual(
+            store._vector_distance_sql(),
+            "embedding <=> %s::halfvec(3072)",
+        )
 
     def test_dimensions_above_halfvec_limit_are_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "1–4000 dimensions"):
@@ -92,9 +95,17 @@ class TestProductionDimension(unittest.TestCase):
                         "WHERE schemaname = 'public' AND indexname = 'idx_memories_hnsw';"
                     )
                     row = cur.fetchone()
+                    cur.execute(
+                        "SELECT format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "WHERE a.attrelid = 'public.memories'::regclass "
+                        "AND a.attname = 'embedding' AND NOT a.attisdropped;"
+                    )
+                    embedding_type = cur.fetchone()
             self.assertIsNotNone(row, "HNSW index was not created")
-            self.assertIn("halfvec_cosine_ops", row[0])
-            self.assertIn("halfvec(3072)", row[0])
+            self.assertIn("embedding halfvec_cosine_ops", row[0])
+            self.assertIsNotNone(embedding_type)
+            self.assertEqual(embedding_type[0], "halfvec(3072)")
 
             # The hybrid SQL path uses the same expression/operator, not just
             # the direct vector_search implementation.

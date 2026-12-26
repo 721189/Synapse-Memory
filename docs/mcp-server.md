@@ -68,20 +68,28 @@ and `uvx` runtime:
 
 | Tool | Required API scope | Behavior |
 |---|---|---|
-| `synapse_retrieve_memory` | `memories:read` | Hybrid retrieval and token-budgeted context packing; increments access counts for memories included in the returned context |
-| `synapse_create_memory` | `memories:write` | Store a memory; trust is fixed to `unverified` |
+| `synapse_retrieve_memory` | `memories:read` | Hybrid retrieval and token-budgeted context packing; accepts optional `subject_id`; increments access counts for memories included in the returned context |
+| `synapse_create_memory` | `memories:write` | Store a memory; trust is fixed to `unverified`; accepts optional `subject_id` |
+| `synapse_erase_subject` | `memories:delete` | Delete one subject's attributed memories and return a signed receipt |
 | `synapse_list_memories` | `memories:read` | List a bounded page of tenant memories |
 | `synapse_list_agent_runs` | `agent-runs:read` | List tenant-scoped run summaries |
 | `synapse_get_agent_run` | `agent-runs:read` | Read one run summary |
 | `synapse_list_agent_run_events` | `agent-runs:read` | Read chronological metadata-only events |
 
 No tool accepts a tenant override. The configured tenant header is passed to
-the engine, which validates it against the API key. Retrieval is read-oriented,
-but the engine increments access counts for memories included in the returned
-context to support temporal-decay ranking. Memory creation writes a new memory
-and always assigns the `unverified` trust level. The adapter intentionally omits
-hard-delete, retract, clear, API-key administration, and trust-elevation tools.
-Use the engine's normal authenticated API for those administrative workflows.
+the engine, which validates it against the API key. In generic deployments,
+`subject_id` is optional; when `SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true` is
+enabled on the engine, it is required for memory creation and should be supplied
+for subject-scoped retrieval. The engine derives and stores only tenant-scoped
+HMAC references, never the raw subject identifier. Memory creation always
+assigns the `unverified` trust level.
+
+`synapse_erase_subject` is a destructive, subject-scoped operation. It requires
+`memories:delete` and returns a signed receipt. It cannot clear a tenant,
+restore an erased subject, or erase backups, replicas, external processors,
+application logs, infrastructure snapshots, or model weights. Those exclusions
+remain explicit in the receipt. The adapter does not expose tenant-wide clear,
+retract, API-key administration, or trust-elevation tools.
 
 Run events are metadata-only by design. Raw prompts, memory contents, tool
 arguments, and tool results are not exposed by the run-event API. Retrieved
@@ -99,10 +107,14 @@ Support is best-effort and has no service-level agreement. The current response 
 
 1. Start a local Synapse engine and verify `/readiness`.
 2. Configure the MCP client with the same local URL and tenant.
-3. Call `synapse_create_memory` with a harmless test fact.
-4. Call `synapse_retrieve_memory` with a query that should match it.
-5. Confirm the result is scoped to the configured tenant.
-6. If run-trace tools are needed, use an API key with `agent-runs:read`
+3. Call `synapse_create_memory` with a harmless test fact and a disposable
+   `subject_id` when testing a strict-attribution deployment.
+4. Call `synapse_retrieve_memory` with the same `subject_id` and a query that
+   should match the test fact.
+5. Confirm the result is scoped to the configured tenant and subject.
+6. For a deletion smoke test, call `synapse_erase_subject` only with the
+   disposable test subject, then verify the returned receipt offline.
+7. If run-trace tools are needed, use an API key with `agent-runs:read`
    and test against a run created in that same tenant.
 
 This is a stdio integration, not a hosted remote MCP service. Registry

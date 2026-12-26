@@ -57,13 +57,33 @@ RUNTIME_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE")
 # Privileges the runtime role must NOT hold (they escape tenant row policies).
 FORBIDDEN_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
-# Auth tables owned by the admin migration role; runtime needs only
-# key lookup (SELECT), last-used update (UPDATE), and audit insert (INSERT).
-RUNTIME_AUTH_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE")
-FORBIDDEN_AUTH_TABLE_PRIVILEGES = ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+# Auth tables owned by the migration role. API-key state is readable,
+# insertable and updateable; audit rows are readable/appendable and can be
+# deleted only through the explicitly authorized retention operation.
+AUTH_TABLE_PRIVILEGES = {
+    # API-key rows need UPDATE for last_used_at and INSERT for key creation.
+    "api_keys": {
+        "required": ("SELECT", "INSERT", "UPDATE"),
+        "forbidden": ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
+    # Audit rows need DELETE only for the explicit, admin-scoped retention API;
+    # ordinary runtime code must never be able to rewrite historical events.
+    "auth_audit_logs": {
+        "required": ("SELECT", "INSERT", "DELETE"),
+        "forbidden": ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"),
+    },
+}
+RUNTIME_APPEND_ONLY_PRIVILEGES = ("SELECT", "INSERT")
+FORBIDDEN_APPEND_ONLY_PRIVILEGES = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
 AUTH_TABLES = ("api_keys", "auth_audit_logs")
 TRACE_TABLES = ("agent_runs", "agent_run_events")
+# Receipt-chain heads are advanced by a SECURITY DEFINER trigger after receipt
+# insertion, so the runtime role needs only SELECT/INSERT, not direct UPDATE.
+MUTABLE_STATE_TABLES = ()
+APPEND_ONLY_TABLES = (
+    "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"
+)
 
 VERIFY_ROLE_ATTRS_SQL = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin "
@@ -85,6 +105,21 @@ VERIFY_TABLE_PRIVS_SQL = (
 )
 VERIFY_SCHEMA_PRIVS_SQL = "SELECT has_schema_privilege(%s, 'public', 'CREATE')"
 VERIFY_MEMBERSHIP_SQL = "SELECT pg_has_role(%s, %s, 'member')"
+VERIFY_RUNTIME_MEMBERSHIPS_SQL = (
+    "SELECT granted.rolname FROM pg_auth_members membership "
+    "JOIN pg_roles member ON member.oid = membership.member "
+    "JOIN pg_roles granted ON granted.oid = membership.roleid "
+    "WHERE member.rolname = %s ORDER BY granted.rolname"
+)
+VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL = (
+    "SELECT owner.rolname "
+    "FROM pg_proc p "
+    "JOIN pg_namespace n ON n.oid = p.pronamespace "
+    "JOIN pg_roles owner ON owner.oid = p.proowner "
+    "WHERE n.nspname = 'public' "
+    "AND p.proname = 'advance_erasure_receipt_head' "
+    "AND pg_get_function_identity_arguments(p.oid) = ''"
+)
 
 
 class IdentifierError(ValueError):
@@ -128,8 +163,24 @@ def role_statements(role, password, exists):
              (password,))]
 
 
+def membership_revocation_statements(runtime_role, memberships):
+    """Build safe REVOKE statements for every direct role membership."""
+    rt = quote_ident(runtime_role)
+    statements = []
+    for granted_role in sorted(set(memberships)):
+        if granted_role == runtime_role:
+            continue
+        statements.append((
+            "runtime: revoke unexpected membership in " + granted_role,
+            "REVOKE " + quote_ident(granted_role) + " FROM " + rt,
+            (),
+        ))
+    return statements
+
+
 def privilege_statements(runtime_role, admin_role, has_memories_table,
-                         auth_tables=None, trace_tables=()):
+                         auth_tables=None, trace_tables=(), append_only_tables=(),
+                         database_name=None):
     """Least-privilege grants for the runtime role.
 
     Runtime gets schema USAGE, DML on ``memories``, and nothing else: no schema
@@ -160,6 +211,20 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
         ("runtime: ensure it is NOT a member of the admin role",
          "REVOKE " + adm + " FROM " + rt, ()),
     ]
+    if database_name:
+        database_ident = quote_ident(database_name)
+        stmts.extend((
+            (
+                "admin: database CREATE for private tenant-context schema",
+                "GRANT CREATE ON DATABASE " + database_ident + " TO " + adm,
+                (),
+            ),
+            (
+                "runtime: revoke database CREATE",
+                "REVOKE CREATE ON DATABASE " + database_ident + " FROM " + rt,
+                (),
+            ),
+        ))
     if has_memories_table:
         stmts += [
             ("runtime: strip every existing table privilege",
@@ -170,18 +235,24 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
             ("runtime: revoke TRUNCATE",
              "REVOKE TRUNCATE ON TABLE public.memories FROM " + rt, ()),
         ]
-    # Auth tables: runtime needs SELECT (key lookup), UPDATE (last_used_at),
-    # INSERT (audit log). No DELETE/TRUNCATE/REFERENCES/TRIGGER. Only tables
+    # Auth tables: per-table policies below grant only the operations used
+    # by key management, audit insertion, and explicit audit-retention pruning.
+    # Only tables
     # that exist are touched (see ``auth_tables`` in the docstring).
     for table in auth_tables:
+        table_policy = AUTH_TABLE_PRIVILEGES.get(table)
+        if table_policy is None:
+            raise ValueError("no explicit runtime privilege policy for auth/state table " + table)
+        required = table_policy["required"]
+        forbidden = table_policy["forbidden"]
         stmts += [
             (f"runtime: strip every existing privilege on {table}",
              f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
-            (f"runtime: grant scoped DML on {table}",
-             "GRANT " + ", ".join(RUNTIME_AUTH_TABLE_PRIVILEGES)
+            (f"runtime: grant scoped privileges on {table}",
+             "GRANT " + ", ".join(required)
              + f" ON TABLE public.{table} TO " + rt, ()),
             (f"runtime: revoke forbidden privileges on {table}",
-             "REVOKE " + ", ".join(FORBIDDEN_AUTH_TABLE_PRIVILEGES)
+             "REVOKE " + ", ".join(forbidden)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
     # Trace tables are created by schema migration v6, after first provisioning.
@@ -198,27 +269,64 @@ def privilege_statements(runtime_role, admin_role, has_memories_table,
              "REVOKE " + ", ".join(FORBIDDEN_TABLE_PRIVILEGES)
              + f" ON TABLE public.{table} FROM " + rt, ()),
         ]
+    for table in append_only_tables:
+        stmts += [
+            (f"runtime: strip every existing privilege on append-only {table}",
+             f"REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM " + rt, ()),
+            (f"runtime: grant read/append only on {table}",
+             "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES)
+             + f" ON TABLE public.{table} TO " + rt, ()),
+            (f"runtime: revoke mutation privileges on {table}",
+             "REVOKE " + ", ".join(FORBIDDEN_APPEND_ONLY_PRIVILEGES)
+             + f" ON TABLE public.{table} FROM " + rt, ()),
+        ]
     stmts.append(
-        ("future tables created by the migration role: DML only",
+        ("future tables created by the migration role: read/append only by default",
          "ALTER DEFAULT PRIVILEGES FOR ROLE " + adm + " IN SCHEMA public "
-         "GRANT " + ", ".join(RUNTIME_TABLE_PRIVILEGES) + " ON TABLES TO " + rt,
+         "GRANT " + ", ".join(RUNTIME_APPEND_ONLY_PRIVILEGES) + " ON TABLES TO " + rt,
          ())
     )
     return stmts
 
 
-def ownership_statements(runtime_role, admin_role, current_owner):
-    """Move table ownership off the runtime role (owners bypass RLS).
+def ownership_statements(runtime_role, admin_role, current_owner, table_owners=None,
+                         function_owners=None):
+    """Move security-sensitive tables and SECURITY DEFINER functions to admin.
 
-    Best-effort: requires the executing role to be the owner or a superuser.
+    Table/function owners can alter schemas, triggers and protected data even
+    when ordinary GRANTs deny mutation. The executing bootstrap role must own
+    each object or be a superuser to transfer its ownership.
     """
-    if not current_owner or current_owner == admin_role:
-        return []
     validate_identifier(runtime_role, "runtime role")
-    if current_owner == runtime_role:
-        return [("transfer memories ownership to the migration role",
-                 "ALTER TABLE public.memories OWNER TO " + quote_ident(admin_role), ())]
-    return []
+    validate_identifier(admin_role, "admin role")
+    statements = []
+    if current_owner == runtime_role and current_owner != admin_role:
+        statements.append((
+            "transfer memories ownership to the migration role",
+            "ALTER TABLE public.memories OWNER TO " + quote_ident(admin_role),
+            (),
+        ))
+    if table_owners:
+        for table, owner in sorted(table_owners.items()):
+            validate_identifier(table, "table")
+            if owner and owner != admin_role:
+                statements.append((
+                    f"transfer public.{table} ownership to the migration role",
+                    "ALTER TABLE public." + quote_ident(table)
+                    + " OWNER TO " + quote_ident(admin_role),
+                    (),
+                ))
+    if function_owners:
+        for function, owner in sorted(function_owners.items()):
+            validate_identifier(function, "function")
+            if owner and owner != admin_role:
+                statements.append((
+                    f"transfer public.{function}() ownership to the migration role",
+                    "ALTER FUNCTION public." + quote_ident(function)
+                    + "() OWNER TO " + quote_ident(admin_role),
+                    (),
+                ))
+    return statements
 
 
 def evaluate_role_row(role, row):
@@ -245,7 +353,8 @@ def evaluate_role_row(role, row):
 
 def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                         runtime_in_admin, owner, admin_role,
-                        auth_table_privs=None, trace_table_privs=None):
+                        auth_table_privs=None, trace_table_privs=None,
+                        append_only_table_privs=None):
     """Return ``(failures, advisories)`` for the runtime role's privileges.
 
     ``table_privs`` is the 7-tuple from VERIFY_TABLE_PRIVS_SQL, or None when the
@@ -284,11 +393,15 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
     # no auth tables, and absent ones must not be reported as missing.
     if auth_table_privs is not None:
         for table, perms in auth_table_privs.items():
-            for priv in RUNTIME_AUTH_TABLE_PRIVILEGES:
+            policy = AUTH_TABLE_PRIVILEGES.get(table)
+            if policy is None:
+                failures.append(runtime_role + ": no explicit privilege policy for public." + table)
+                continue
+            for priv in policy["required"]:
                 if not perms.get(priv):
                     failures.append(runtime_role + ": missing required " + priv
                                     + " on public." + table)
-            for priv in FORBIDDEN_AUTH_TABLE_PRIVILEGES:
+            for priv in policy["forbidden"]:
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
@@ -302,12 +415,23 @@ def evaluate_privileges(runtime_role, table_privs, can_create_schema,
                 if perms.get(priv):
                     failures.append(runtime_role + ": must NOT hold " + priv
                                     + " on public." + table)
+    if append_only_table_privs is not None:
+        for table, perms in append_only_table_privs.items():
+            for priv in RUNTIME_APPEND_ONLY_PRIVILEGES:
+                if not perms.get(priv):
+                    failures.append(runtime_role + ": missing required " + priv
+                                    + " on public." + table)
+            for priv in FORBIDDEN_APPEND_ONLY_PRIVILEGES:
+                if perms.get(priv):
+                    failures.append(runtime_role + ": must NOT hold " + priv
+                                    + " on public." + table)
     return failures, advisories
 
 
 def build_plan(runtime_role, admin_role, runtime_password, admin_password,
                runtime_exists, admin_exists, has_memories_table, current_owner=None,
-               auth_tables=None, trace_tables=()):
+               auth_tables=None, trace_tables=(), append_only_tables=(),
+               table_owners=None, function_owners=None, database_name=None):
     """Ordered (label, sql, params) plan. No plaintext password ever enters SQL."""
     validate_identifier(runtime_role, "runtime role")
     validate_identifier(admin_role, "admin role")
@@ -316,8 +440,13 @@ def build_plan(runtime_role, admin_role, runtime_password, admin_password,
     plan = role_statements(admin_role, admin_password, admin_exists)
     plan += role_statements(runtime_role, runtime_password, runtime_exists)
     plan += privilege_statements(runtime_role, admin_role, has_memories_table,
-                                 auth_tables=auth_tables, trace_tables=trace_tables)
-    plan += ownership_statements(runtime_role, admin_role, current_owner)
+                                 auth_tables=auth_tables, trace_tables=trace_tables,
+                                 append_only_tables=append_only_tables,
+                                 database_name=database_name)
+    plan += ownership_statements(
+        runtime_role, admin_role, current_owner, table_owners=table_owners,
+        function_owners=function_owners,
+    )
     return plan
 
 
@@ -393,7 +522,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 (),
             )
             caller_is_superuser = bool(role_row[0]) if role_row else False
-            for extension in ("vector", "pg_trgm"):
+            for extension in ("vector", "pg_trgm", "pgcrypto"):
                 installed = _fetchone(
                     cur, "SELECT 1 FROM pg_extension WHERE extname = %s;", (extension,)
                 )
@@ -421,7 +550,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
         # GRANT/REVOKE/has_table_privilege on a missing table is an error, and
         # the first provisioning run happens BEFORE the migration creates them.
         existing_auth_tables = tuple(
-            table for table in AUTH_TABLES
+            table for table in AUTH_TABLES + MUTABLE_STATE_TABLES
             if _fetchone(
                 cur,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
@@ -433,10 +562,56 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                 "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
                 (table,)))
 
+        existing_append_only_tables = tuple(
+            table for table in APPEND_ONLY_TABLES
+            if _fetchone(
+                cur,
+                "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                (table,)))
+
+        security_tables = (
+            set(existing_auth_tables)
+            | set(existing_trace_tables)
+            | set(existing_append_only_tables)
+        )
+        security_table_owners = {}
+        for table in sorted(security_tables):
+            owner_row = _fetchone(
+                cur,
+                "SELECT tableowner FROM pg_tables "
+                "WHERE schemaname = 'public' AND tablename = %s;",
+                (table,),
+            )
+            if owner_row:
+                security_table_owners[table] = owner_row[0]
+
+        receipt_function_owner_row = _fetchone(
+            cur, VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL, ()
+        )
+        receipt_function_owners = (
+            {"advance_erasure_receipt_head": receipt_function_owner_row[0]}
+            if receipt_function_owner_row else {}
+        )
+
+        database_row = _fetchone(cur, "SELECT current_database()", ())
+        database_name = database_row[0] if database_row else None
+        if not isinstance(database_name, str) or not database_name:
+            failures.append("could not resolve current PostgreSQL database name")
+            return failures, advisories
+
         plan = build_plan(runtime_role, admin_role, runtime_password, admin_password,
                           runtime_exists, admin_exists, has_table, current_owner,
                           auth_tables=existing_auth_tables,
-                          trace_tables=existing_trace_tables)
+                          trace_tables=existing_trace_tables,
+                          append_only_tables=existing_append_only_tables,
+                          table_owners=security_table_owners,
+                          function_owners=receipt_function_owners,
+                          database_name=database_name)
+        # NOINHERIT does not block SET ROLE. Remove every direct membership,
+        # not merely the configured migration-role membership.
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
+        memberships = [row[0] for row in cur.fetchall()]
+        plan += membership_revocation_statements(runtime_role, memberships)
 
         if not verify_only:
             for label, sql, params in plan:
@@ -452,12 +627,125 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                         continue
                     failures.append(label + ": " + str(exc).strip())
 
+        if receipt_function_owners:
+            receipt_function_owner_row = _fetchone(
+                cur, VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL, ()
+            )
+            actual_function_owner = (
+                receipt_function_owner_row[0] if receipt_function_owner_row else None
+            )
+            if actual_function_owner != admin_role:
+                failures.append(
+                    "public.advance_erasure_receipt_head() owner is "
+                    + str(actual_function_owner)
+                    + ", expected migration role " + admin_role
+                )
+
+        # Once migration v13 has created the private HMAC key store, verify
+        # that the application secret matches and the runtime role cannot read it.
+        # The first provisioning pass intentionally runs before migrations, so
+        # absence is allowed there but never in verify-only mode.
+        key_store = _fetchone(
+            cur,
+            "SELECT pg_get_userbyid(c.relowner) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
+            "AND c.relkind = 'r'",
+            (),
+        )
+        if key_store:
+            raw_context_key = os.environ.get("SYNAPSE_TENANT_CONTEXT_HMAC_KEY", "").strip()
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
+                failures.append(
+                    "SYNAPSE_TENANT_CONTEXT_HMAC_KEY must be configured as 64 hex characters"
+                )
+            else:
+                context_key = bytes.fromhex(raw_context_key)
+                actual_owner = key_store[0]
+                if actual_owner != admin_role:
+                    failures.append(
+                        "synapse_private.tenant_context_keys owner is "
+                        + str(actual_owner) + ", expected migration role " + admin_role
+                    )
+                stored = _fetchone(
+                    cur,
+                    "SELECT hmac_key FROM synapse_private.tenant_context_keys WHERE singleton = TRUE",
+                    (),
+                )
+                if not stored or bytes(stored[0]) != context_key:
+                    failures.append("database tenant-context HMAC key does not match configured secret")
+                for privilege, object_name in (
+                    ("USAGE", "synapse_private"),
+                    ("CREATE", "synapse_private"),
+                ):
+                    granted = _fetchone(
+                        cur,
+                        "SELECT has_schema_privilege(%s, %s, %s)",
+                        (runtime_role, object_name, privilege),
+                    )
+                    if granted and bool(granted[0]):
+                        failures.append("runtime role must not hold " + privilege + " on " + object_name)
+                key_read = _fetchone(
+                    cur,
+                    "SELECT has_table_privilege(%s, %s, 'SELECT')",
+                    (runtime_role, "synapse_private.tenant_context_keys"),
+                )
+                if key_read and bool(key_read[0]):
+                    failures.append("runtime role must not read synapse_private.tenant_context_keys")
+                verifier = _fetchone(
+                    cur,
+                    "SELECT p.prosecdef, pg_get_userbyid(p.proowner), "
+                    "has_function_privilege(%s, 'public.synapse_tenant_context_valid(text)', 'EXECUTE') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' AND p.proname = 'synapse_tenant_context_valid' "
+                    "AND pg_get_function_identity_arguments(p.oid) = 'p_tenant_id text'",
+                    (runtime_role,),
+                )
+                if (
+                    not verifier or not bool(verifier[0])
+                    or verifier[1] != admin_role or not bool(verifier[2])
+                ):
+                    failures.append(
+                        "public.synapse_tenant_context_valid(text) must be SECURITY DEFINER "
+                        "and owned by migration role " + admin_role
+                    )
+        elif verify_only:
+            failures.append(
+                "signed tenant-context key store is missing; apply schema migration v13 before verification"
+            )
+
+        admin_create_database = _fetchone(
+            cur,
+            "SELECT has_database_privilege(%s, %s, 'CREATE')",
+            (admin_role, database_name),
+        )
+        if not admin_create_database or not bool(admin_create_database[0]):
+            failures.append(
+                "migration role " + admin_role + " must have CREATE on database "
+                + database_name + " to provision the private tenant-context schema"
+            )
+        runtime_create_database = _fetchone(
+            cur,
+            "SELECT has_database_privilege(%s, %s, 'CREATE')",
+            (runtime_role, database_name),
+        )
+        if runtime_create_database and bool(runtime_create_database[0]):
+            failures.append(
+                "runtime role " + runtime_role + " must NOT have CREATE on database "
+                + database_name
+            )
+
         if skip_verify:
             return failures, advisories
 
         for role in (runtime_role, admin_role):
             failures += evaluate_role_row(
                 role, _fetchone(cur, VERIFY_ROLE_ATTRS_SQL, (role,)))
+
+        cur.execute(VERIFY_RUNTIME_MEMBERSHIPS_SQL, (runtime_role,))
+        remaining_memberships = [row[0] for row in cur.fetchall()]
+        for granted_role in remaining_memberships:
+            failures.append(runtime_role + ": retains unexpected membership in " + granted_role)
 
         if has_table:
             privs = _fetchone(cur, VERIFY_TABLE_PRIVS_SQL, tuple([runtime_role] * 7))
@@ -469,9 +757,15 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
             # tables that exist (a pre-migration run has none to check).
             auth_table_privs = {}
             for table in existing_auth_tables:
-                # has_table_privilege(role, table, priv) returns boolean for each priv.
+                # Verify per-table privileges and keep ownership with the
+                # migration role. Ownership can bypass ordinary GRANT
+                # restrictions and permit rewriting API-key/audit controls.
+                policy = AUTH_TABLE_PRIVILEGES.get(table)
+                if policy is None:
+                    failures.append(runtime_role + ": no explicit privilege policy for public." + table)
+                    continue
                 auth_privs = {}
-                for priv in RUNTIME_AUTH_TABLE_PRIVILEGES + FORBIDDEN_AUTH_TABLE_PRIVILEGES:
+                for priv in policy["required"] + policy["forbidden"]:
                     row = _fetchone(
                         cur,
                         "SELECT has_table_privilege(%s, %s, %s)",
@@ -479,6 +773,18 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     )
                     auth_privs[priv] = bool(row[0]) if row else False
                 auth_table_privs[table] = auth_privs
+                owner_row = _fetchone(
+                    cur,
+                    "SELECT tableowner FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename = %s;",
+                    (table,),
+                )
+                auth_owner = owner_row[0] if owner_row else None
+                if auth_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(auth_owner)
+                        + ", expected migration role " + admin_role
+                    )
             trace_table_privs = {}
             for table in existing_trace_tables:
                 trace_privs = {}
@@ -496,15 +802,38 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     (table,),
                 )
                 trace_owner = owner_row[0] if owner_row else None
-                if trace_owner == runtime_role:
-                    failures.append(runtime_role + ": OWNS public." + table + " (may alter tenant RLS policies)")
-                elif trace_owner and trace_owner != admin_role:
-                    advisories.append("public." + table + " owner is " + str(trace_owner)
-                                      + ", expected " + admin_role + " (FORCE RLS must stay enabled)")
+                if trace_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(trace_owner)
+                        + ", expected migration role " + admin_role
+                    )
+            append_only_table_privs = {}
+            for table in existing_append_only_tables:
+                append_privs = {}
+                for priv in RUNTIME_APPEND_ONLY_PRIVILEGES + FORBIDDEN_APPEND_ONLY_PRIVILEGES:
+                    row = _fetchone(
+                        cur,
+                        "SELECT has_table_privilege(%s, %s, %s)",
+                        (runtime_role, f"public.{table}", priv),
+                    )
+                    append_privs[priv] = bool(row[0]) if row else False
+                append_only_table_privs[table] = append_privs
+                owner_row = _fetchone(
+                    cur,
+                    "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = %s;",
+                    (table,),
+                )
+                append_owner = owner_row[0] if owner_row else None
+                if append_owner != admin_role:
+                    failures.append(
+                        "public." + table + " owner is " + str(append_owner)
+                        + ", expected migration role " + admin_role
+                    )
             priv_failures, priv_advisories = evaluate_privileges(
                 runtime_role, privs, can_create, in_admin, current_owner, admin_role,
                 auth_table_privs=auth_table_privs,
-                trace_table_privs=trace_table_privs)
+                trace_table_privs=trace_table_privs,
+                append_only_table_privs=append_only_table_privs)
             failures += priv_failures
             advisories += priv_advisories
     finally:
@@ -623,6 +952,24 @@ def _apply_migrations(dsn, runtime_role, admin_role):
     if not encryption_key:
         print("FAIL SYNAPSE_ENCRYPTION_KEY is required for schema provisioning.")
         return 2
+
+    configured_admin_role = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "").strip()
+    if configured_admin_role and configured_admin_role != admin_role:
+        print(
+            "FAIL SYNAPSE_DB_ADMIN_ROLE does not match the provisioned migration role "
+            + admin_role
+        )
+        return 2
+    os.environ["SYNAPSE_DB_ADMIN_ROLE"] = admin_role
+
+    configured_runtime_role = os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "").strip()
+    if configured_runtime_role and configured_runtime_role != runtime_role:
+        print(
+            "FAIL SYNAPSE_DB_RUNTIME_ROLE does not match the provisioned runtime role "
+            + runtime_role
+        )
+        return 2
+    os.environ["SYNAPSE_DB_RUNTIME_ROLE"] = runtime_role
 
     try:
         # Validate identity/privileges before connecting any schema initializer;

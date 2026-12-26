@@ -1,9 +1,10 @@
 import json
 import math
+import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.encryption import (
@@ -233,21 +234,56 @@ class SQLiteMemoryStore:
             json.dumps(memory.get("embedding", []))
         )
         tenant_id = memory.get("tenant_id") or memory.get("tenantId") or "default"
+        subject_ref = memory.get("subject_ref")
+        tombstone_ref = memory.get("tombstone_ref")
+        require_attribution = (
+            os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if require_attribution and (subject_ref is None or tombstone_ref is None):
+            raise ValueError(
+                "subject_ref and tombstone_ref are required because subject attribution is enforced"
+            )
+        if (subject_ref is None) != (tombstone_ref is None):
+            raise ValueError("subject_ref and tombstone_ref must be supplied together")
+        if subject_ref is not None and (
+            not isinstance(subject_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,32}:[a-f0-9]{64}", subject_ref) is None
+        ):
+            raise ValueError("subject_ref must be a versioned HMAC reference")
+        if tombstone_ref is not None and (
+            not isinstance(tombstone_ref, str)
+            or re.fullmatch(r"t1:[a-f0-9]{64}", tombstone_ref) is None
+        ):
+            raise ValueError("tombstone_ref must be a stable HMAC erasure reference")
 
         with self._get_connection() as conn:
+            # Acquire SQLite's write reservation before the insert. Erasure uses
+            # the same BEGIN IMMEDIATE boundary, so an insert cannot slip between
+            # its subject lookup, delete, and post-check.
+            conn.execute("BEGIN IMMEDIATE;")
             cursor = conn.cursor()
+            if tombstone_ref is not None:
+                cursor.execute(
+                    "SELECT 1 FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
+                    (tenant_id, tombstone_ref),
+                )
+                if cursor.fetchone() is not None:
+                    raise RuntimeError("subject_erased")
             cursor.execute("""
                 INSERT OR REPLACE INTO memories (
-                    id, tenant_id, content, category, confidence, created_at,
+                    id, tenant_id, subject_ref, tombstone_ref, content, category, confidence, created_at,
                     last_accessed_at, access_count, token_cost,
                     embedding, feedback_multiplier, embedding_dimension, model_version,
                     supersedes, superseded_by, source_type, source_id, observed_at,
                     valid_from, valid_until, trust_level, supersession_reason,
                     retracted_at, retraction_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 memory["id"],
                 tenant_id,
+                subject_ref,
+                tombstone_ref,
                 content,
                 memory["category"],
                 memory["confidence"],
@@ -420,6 +456,46 @@ class SQLiteMemoryStore:
             conn.commit()
             return changed
 
+    def delete_subject_memories(self, tenant_id: str, subject_refs: List[str]) -> Dict[str, Any]:
+        """Delete all rows for one subject within one tenant and verify the result.
+
+        Returns internal memory IDs for dependent trace-evidence cleanup. The
+        caller must not expose those IDs in a receipt or public response.
+        """
+        from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+
+        if not isinstance(tenant_id, str) or not tenant_id:
+            raise ValueError("tenant_id must be a non-empty string")
+        refs = tuple(dict.fromkeys(subject_refs or []))
+        if not refs or any(not SubjectReferenceKeyring.is_reference(ref) for ref in refs):
+            raise ValueError("subject_refs must contain valid versioned HMAC references")
+        placeholders = ", ".join("?" for _ in refs)
+        with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT id FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            memory_ids = [str(row[0]) for row in cursor.fetchall()]
+            cursor.execute(
+                f"DELETE FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            deleted_count = max(0, int(cursor.rowcount))
+            cursor.execute(
+                f"SELECT COUNT(*) FROM memories WHERE tenant_id = ? AND subject_ref IN ({placeholders})",
+                (tenant_id, *refs),
+            )
+            post_check_hits = int(cursor.fetchone()[0])
+            if post_check_hits != 0 or deleted_count != len(memory_ids):
+                raise RuntimeError("Subject deletion post-check failed.")
+            return {
+                "deleted_count": deleted_count,
+                "post_check_hits": post_check_hits,
+                "memory_ids": memory_ids,
+            }
+
     def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -480,6 +556,8 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Dense retrieval over the SQLite corpus using cosine similarity.
@@ -496,7 +574,12 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
-        memories = [m for m in memories if is_retrieval_eligible(m, as_of)]
+        subject_refs = set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}
+        memories = [
+            m for m in memories
+            if is_retrieval_eligible(m, as_of)
+            and (not subject_scoped or m.get("subject_ref") in subject_refs)
+        ]
 
         mag_q = sum(a * a for a in query_vec) ** 0.5
         results: List[Dict[str, Any]] = []
@@ -523,6 +606,8 @@ class SQLiteMemoryStore:
         category: Optional[str] = None,
         tenant_id: Optional[str] = None,
         temporal_as_of: Optional[float] = None,
+        subject_ref: Optional[Union[str, Sequence[str]]] = None,
+        subject_scoped: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Sparse (lexical) retrieval over the SQLite corpus using token-overlap
@@ -536,7 +621,12 @@ class SQLiteMemoryStore:
             if category
             else self.get_all_memories(tenant_id=tenant_id)
         )
-        memories = [m for m in memories if is_retrieval_eligible(m, as_of)]
+        subject_refs = set(subject_ref) if isinstance(subject_ref, (list, tuple, set)) else {subject_ref}
+        memories = [
+            m for m in memories
+            if is_retrieval_eligible(m, as_of)
+            and (not subject_scoped or m.get("subject_ref") in subject_refs)
+        ]
 
         query_terms = set(query.lower().split())
         if not query_terms:

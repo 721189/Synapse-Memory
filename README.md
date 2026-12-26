@@ -55,7 +55,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (v1.5.2) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** (v1.5.3) is a persistent, encrypted, multi-tenant memory layer that solves the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
@@ -63,8 +63,8 @@ truncation.
 
 | | |
 |---|---|
-| **Status** | SDK 1.5.2 was published to PyPI on 2026-12-07, and the official MCP Registry publisher workflow completed successfully for `io.github.721189/synapse-memory` version 1.5.2. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
-| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
+| **Status** | Published SDK remains 1.5.2 on PyPI (2026-12-07). Source branch `feat/dpdp-erasure-receipt` is preparing the 1.5.3 candidate with subject-scoped erasure and signed receipts; it is not yet published. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK source candidate 1.5.3 (published PyPI remains 1.5.2) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
 | **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
@@ -83,7 +83,7 @@ and applications that bolt on naive "chat history" hit five hard failure modes:
 | 1 | **Retrieve relevant context at scale** | Brute-force similarity scan degrades linearly; keyword-only search misses semantic matches | Hybrid search: BM25 (PostgreSQL FTS) + HNSW vector index in parallel, fused with Reciprocal Rank Fusion (k=60) |
 | 2 | **Fit context into a finite window** | Naive truncation drops the most valuable facts for the current prompt | 0/1 Knapsack DP packs memories by `value = relevance Ã— 1000`, `weight = token_cost` â€” O(nÂ·budget) |
 | 3 | **Manage memory lifecycle** | Stale facts never die; duplicates accumulate; confidence never evolves | Ebbinghaus decay `S = R Ã— D` composition, RLAIF feedback multipliers, dual-stage dedup (Jaccard + cosine â‰¥ 0.85) |
-| 4 | **Isolate tenants** | API-level `WHERE tenant_id = ?` is one bug away from a cross-tenant data leak | PostgreSQL `FORCE ROW LEVEL SECURITY` keyed on `app.current_tenant` **plus** explicit SQL predicates â€” proven by live least-privilege role tests |
+| 4 | **Isolate tenants** | API-level `WHERE tenant_id = ?` is one bug away from a cross-tenant data leak | PostgreSQL `FORCE ROW LEVEL SECURITY` using transaction-bound HMAC tenant assertions **plus** explicit SQL predicates â€” proven by raw-SQL forgery/replay tests |
 | 5 | **Protect data at rest** | TLS protects transit only; a DB dump or leaked backup exposes everything | Fernet (AES-128-CBC + HMAC-SHA256) field-level encryption on `content`, fail-safe on key loss, keys from env/file/KMS. **Scope:** the `content_plain` search projection (and the tsvector/embedding derivatives built from it) is stored in plaintext so lexical/FTS search works â€” a DB dump or backup therefore still exposes memory text. Rely on DB access controls + volume/backup encryption for that surface, or disable the projection (`SYNAPSE_STORE_SEARCHABLE_PLAINTEXT=false`, lexical search unavailable). Details and residual-risk treatment: [SECURITY.md](SECURITY.md). |
 
 ---

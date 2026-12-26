@@ -102,6 +102,31 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("REVOKE CREATE ON SCHEMA public", joined)
         self.assertIn("GRANT USAGE ON SCHEMA public", joined)
 
+    def test_auth_audit_logs_cannot_be_rewritten_but_can_be_retention_pruned(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("api_keys", "auth_audit_logs"),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT, DELETE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.auth_audit_logs FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_audit_logs TO "synapse_app"',
+            statements,
+        )
+
     def test_trace_tables_get_explicit_dml_grants_when_present(self):
         plan = self.mod.build_plan(
             RUNTIME, ADMIN, "runtime-pw", "admin-pw",
@@ -125,6 +150,73 @@ class TestProvisioningContract(unittest.TestCase):
                 statements,
             )
 
+    def test_future_tables_default_to_read_and_append_only(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=False, current_owner=None,
+            auth_tables=(), trace_tables=(), append_only_tables=(),
+        )
+        default_grants = [
+            sql for label, sql, _params in plan
+            if "ALTER DEFAULT PRIVILEGES" in sql
+        ]
+        self.assertEqual(len(default_grants), 1)
+        self.assertIn("GRANT SELECT, INSERT ON TABLES", default_grants[0])
+        self.assertNotIn("UPDATE", default_grants[0])
+        self.assertNotIn("DELETE", default_grants[0])
+
+    def test_receipt_tables_get_append_only_and_chain_head_grants(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=(),
+            append_only_tables=("erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"),
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.erasure_receipt_heads TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.erasure_receipt_heads FROM "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.erasure_receipts TO "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.erasure_receipts FROM "synapse_app"',
+            statements,
+        )
+        self.assertIn(
+            'GRANT SELECT, INSERT ON TABLE public.subject_erasure_tombstones TO "synapse_app"',
+            statements,
+        )
+
+    def test_database_create_for_private_schema_is_migration_role_only(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            database_name="synapse_test",
+        )
+        statements = [sql for _label, sql, _params in plan]
+        self.assertIn(
+            'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_admin"',
+            statements,
+        )
+        self.assertIn(
+            'REVOKE CREATE ON DATABASE "synapse_test" FROM "synapse_app"',
+            statements,
+        )
+        self.assertNotIn(
+            'GRANT CREATE ON DATABASE "synapse_test" TO "synapse_app"',
+            statements,
+        )
+
     def test_migration_role_may_create_objects_but_runtime_may_not(self):
         for label, sql, _p in self.plan:
             if "GRANT CREATE" in sql:
@@ -142,6 +234,82 @@ class TestProvisioningContract(unittest.TestCase):
             self.assertNotIn(other, joined)
         # Runtime must not be able to inherit the admin role.
         self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', joined)
+
+    def test_security_table_ownership_moves_auth_and_erasure_ledgers_to_admin(self):
+        statements = self.mod.ownership_statements(
+            RUNTIME,
+            ADMIN,
+            current_owner=None,
+            table_owners={
+                "api_keys": RUNTIME,
+                "auth_audit_logs": RUNTIME,
+                "erasure_receipt_heads": RUNTIME,
+                "erasure_receipts": "legacy_migration",
+                "subject_erasure_tombstones": ADMIN,
+                "agent_run_events": RUNTIME,
+            },
+            function_owners={"advance_erasure_receipt_head": "legacy_migration"},
+        )
+        sql = [statement[1] for statement in statements]
+        self.assertIn(
+            'ALTER TABLE public."api_keys" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."auth_audit_logs" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."erasure_receipt_heads" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER TABLE public."erasure_receipts" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertNotIn(
+            'ALTER TABLE public."subject_erasure_tombstones" OWNER TO "synapse_admin"',
+            sql,
+        )
+        self.assertIn(
+            'ALTER FUNCTION public."advance_erasure_receipt_head"() OWNER TO "synapse_admin"',
+            sql,
+        )
+
+    def test_build_plan_accepts_security_table_owner_inventory(self):
+        plan = self.mod.build_plan(
+            RUNTIME, ADMIN, "runtime-pw", "admin-pw",
+            runtime_exists=True, admin_exists=True,
+            has_memories_table=True, current_owner=ADMIN,
+            auth_tables=("api_keys", "auth_audit_logs"),
+            trace_tables=("agent_runs", "agent_run_events"),
+            append_only_tables=(
+                "erasure_receipt_heads", "erasure_receipts", "subject_erasure_tombstones"
+            ),
+            table_owners={
+                "auth_audit_logs": RUNTIME,
+                "erasure_receipt_heads": RUNTIME,
+                "agent_run_events": RUNTIME,
+                "erasure_receipts": RUNTIME,
+            },
+            function_owners={"advance_erasure_receipt_head": "legacy_migration"},
+        )
+        ownership = [sql for _label, sql, _params in plan if " OWNER TO " in sql]
+        self.assertEqual(len(ownership), 5)
+        self.assertTrue(all('"synapse_admin"' in sql for sql in ownership))
+
+    def test_runtime_membership_revocation_covers_non_admin_roles(self):
+        statements = self.mod.membership_revocation_statements(
+            RUNTIME, ("synapse_admin", "reporting_reader", "ops_operator")
+        )
+        sql = [item[1] for item in statements]
+        self.assertIn('REVOKE "reporting_reader" FROM "synapse_app"', sql)
+        self.assertIn('REVOKE "ops_operator" FROM "synapse_app"', sql)
+        self.assertIn('REVOKE "synapse_admin" FROM "synapse_app"', sql)
+
+    def test_membership_verification_checks_all_direct_grants(self):
+        self.assertIn("pg_auth_members", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
+        self.assertIn("WHERE member.rolname = %s", self.mod.VERIFY_RUNTIME_MEMBERSHIPS_SQL)
 
     def test_passwords_never_appear_in_sql_text(self):
         for label, sql, params in self.plan:
@@ -161,6 +329,11 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIn("has_table_privilege", self.mod.VERIFY_TABLE_PRIVS_SQL)
         self.assertIn("has_schema_privilege", self.mod.VERIFY_SCHEMA_PRIVS_SQL)
         self.assertIn("pg_has_role", self.mod.VERIFY_MEMBERSHIP_SQL)
+        self.assertIn("pg_proc", self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL)
+        self.assertIn(
+            "advance_erasure_receipt_head",
+            self.mod.VERIFY_RECEIPT_TRIGGER_FUNCTION_OWNER_SQL,
+        )
         # 7 privilege slots: 4 required + 3 forbidden.
         self.assertEqual(self.mod.VERIFY_TABLE_PRIVS_SQL.count("%s"), 7)
 
@@ -231,6 +404,24 @@ class TestVerificationLogic(unittest.TestCase):
         joined = " | ".join(failures)
         self.assertIn("missing required INSERT on public.agent_runs", joined)
         self.assertIn("must NOT hold TRUNCATE on public.agent_run_events", joined)
+
+    def test_evaluate_privileges_rejects_mutation_of_append_only_receipts(self):
+        receipt_privs = {
+            "erasure_receipts": {
+                "SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": False,
+            },
+            "subject_erasure_tombstones": {
+                "SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": False,
+                "TRUNCATE": False, "REFERENCES": False, "TRIGGER": False,
+            }
+        }
+        failures, _ = self.mod.evaluate_privileges(
+            RUNTIME, (True, True, True, True, False, False, False),
+            can_create_schema=False, runtime_in_admin=False,
+            owner=ADMIN, admin_role=ADMIN,
+            append_only_table_privs=receipt_privs,
+        )
+        self.assertIn("must NOT hold UPDATE on public.erasure_receipts", " | ".join(failures))
 
     def test_evaluate_privileges_is_clean_for_a_compliant_role(self):
         failures, advisories = self.mod.evaluate_privileges(

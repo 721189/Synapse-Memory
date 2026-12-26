@@ -76,7 +76,7 @@ The Node/React dashboard exposes a metadata-only run inspector through the gatew
 
 Event sequence numbers are assigned transactionally per run. Duplicate event IDs are accepted only when the persisted event fields match; conflicting reuse returns HTTP 409. Missing runs return 404; invalid payloads return 422; database failures return 503. Event listing defaults to 100 and caps at 500; run listing defaults to 50 and caps at 100. The API rate limiter uses a normalized run-route bucket so arbitrary run IDs do not create unlimited rate-limit entries.
 
-On PostgreSQL, agent_runs and agent_run_events have ENABLE/FORCE RLS policies tied to app.current_tenant; every SQL operation also includes an explicit tenant predicate. SQLite uses tenant predicates in every operation. Schema migration v6 creates these tables. Apply migrations before booting a least-privilege PostgreSQL runtime role.
+On PostgreSQL, memories, agent_runs, agent_run_events, erasure receipt tables, and subject-erasure tombstones have ENABLE/FORCE RLS policies that call the transaction-bound HMAC verifier. The app.current_tenant GUC alone is not trusted; the signed assertion is bound to the database, session login, backend PID, transaction ID, and tenant. SQLite uses tenant predicates in every operation. Apply schema migration v13 and configure SYNAPSE_TENANT_CONTEXT_HMAC_KEY before enabling a least-privilege PostgreSQL runtime role.
 
 ## Telemetry (no auth)
 

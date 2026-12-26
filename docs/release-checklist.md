@@ -1,8 +1,9 @@
 # Release checklist
 
 `main` is protected: changes land through a pull request with review and green
-CI. A commit on `main` is **not** a release — a release exists only when all of
-the artifacts below carry the same version and the tests for that commit passed.
+CI. A commit on `main` is **not** a release. The Python SDK is published
+independently from the Node gateway and container images; each version group
+must be internally consistent, and the tests for the exact release commit must pass.
 
 ## Version map (must match)
 
@@ -26,11 +27,14 @@ the artifacts below carry the same version and the tests for that commit passed.
    integration test, `Split Docker Images + Compose Smoke`, and a fresh-database
    deployment smoke from empty volumes.
    A red run means no release, regardless of what the README says.
-2. **Version bump** in every row of the table above; add a dated `CHANGELOG.md`
-   section describing user-visible changes and any migration notes.
+2. **Version bump** all Python SDK surfaces together (including the workspace
+   manifest, README source-version summary, and changelog). Do not bump gateway,
+   Helm, or image versions for an SDK-only PyPI release. Add a dated changelog
+   section with user-visible changes and migration notes.
 3. **Tag** `vX.Y.Z` and push the tag (`git tag -s vX.Y.Z && git push origin vX.Y.Z`).
-4. **Publish** the SDK via the `publish-pypi.yml` workflow (trusted publishing),
-   and build/push the engine + gateway images with matching `vX.Y.Z` tags.
+4. **Publish** the SDK via the `publish-pypi.yml` workflow (trusted publishing).
+   Build/push engine and gateway images only when their independently versioned
+   code or deployment artifacts are intentionally being released.
 5. **Verify the published artifact**, not the working tree:
    `pip install synapse-memory-engine==X.Y.Z` in a clean venv and run
    `python -c "import synapse_memory; print(synapse_memory.__version__)"`.

@@ -29,6 +29,7 @@ def test_distribution_name_exposes_mcp_launcher_alias():
 
 class FakeResponse:
     ok = True
+    status_code = 200
 
     def json(self):
         return {"success": True, "data": {"status": "ok"}}
@@ -141,6 +142,7 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
             assert names == {
                 "synapse_retrieve_memory",
                 "synapse_create_memory",
+                "synapse_erase_subject",
                 "synapse_list_memories",
                 "synapse_list_agent_runs",
                 "synapse_get_agent_run",
@@ -163,6 +165,12 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
             )
             assert create_tool.annotations.read_only_hint is False
             assert create_tool.annotations.destructive_hint is False
+            erase_tool = next(
+                tool for tool in listing.tools if tool.name == "synapse_erase_subject"
+            )
+            assert erase_tool.annotations.read_only_hint is False
+            assert erase_tool.annotations.destructive_hint is True
+            assert erase_tool.annotations.idempotent_hint is False
             for read_tool_name in {
                 "synapse_list_memories",
                 "synapse_list_agent_runs",
@@ -173,8 +181,15 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 assert read_tool.annotations.read_only_hint is True
                 assert read_tool.annotations.idempotent_hint is True
             calls = [
-                ("synapse_retrieve_memory", {"query": "project preference", "max_tokens": 100}),
-                ("synapse_create_memory", {"content": "harmless test memory"}),
+                ("synapse_retrieve_memory", {
+                    "query": "project preference", "max_tokens": 100,
+                    "subject_id": "customer-opaque-001",
+                }),
+                ("synapse_create_memory", {
+                    "content": "harmless test memory",
+                    "subject_id": "customer-opaque-001",
+                }),
+                ("synapse_erase_subject", {"subject_id": "customer-opaque-001"}),
                 ("synapse_list_memories", {"limit": 10, "offset": 0}),
                 ("synapse_list_agent_runs", {"limit": 10, "offset": 0}),
                 ("synapse_get_agent_run", {"run_id": "run-1"}),
@@ -185,7 +200,7 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
                 assert not result.is_error
 
     asyncio.run(exercise())
-    assert len(api.session.calls) == 6
+    assert len(api.session.calls) == 7
     for _, kwargs in api.session.calls:
         assert kwargs["headers"]["X-Synapse-API-Key"] == "test-key"
         assert kwargs["headers"]["X-Tenant-ID"] == "tenant-a"
@@ -196,4 +211,42 @@ def test_mcp_server_registers_tools_and_routes_retrieval():
     assert api.session.calls[0][1]["json"] == {
         "prompt": "project preference",
         "maxTokens": 100,
+        "subject_id": "customer-opaque-001",
     }
+    assert api.session.calls[1][0][1] == "https://synapse.example.com/ingest"
+    assert api.session.calls[1][1]["json"]["subject_id"] == "customer-opaque-001"
+    assert api.session.calls[2][0][1] == "https://synapse.example.com/api/memories/erase-subject"
+    assert api.session.calls[2][1]["json"] == {"subject_id": "customer-opaque-001"}
+
+
+def test_mcp_subject_id_validation_rejects_invalid_identifiers():
+    from synapse_memory.integrations.mcp import _validated_subject_id
+
+    for value in ("", "x" * 1025, "contains\x00nul"):
+        with pytest.raises(ValueError, match="subject_id"):
+            _validated_subject_id(value)
+
+
+
+def test_mcp_api_refuses_redirects_without_following_them():
+    class RedirectResponse:
+        status_code = 307
+        ok = True
+
+        def json(self):
+            return {"success": True, "data": {"unexpected": "redirected"}}
+
+    class RedirectSession:
+        def __init__(self):
+            self.kwargs = None
+
+        def request(self, *args, **kwargs):
+            self.kwargs = kwargs
+            return RedirectResponse()
+
+    api = SynapseAPI("https://synapse.example.com", "secret-test-key", "tenant-a")
+    session = RedirectSession()
+    api.session = session
+    with pytest.raises(RuntimeError, match="redirect refused"):
+        api.request("POST", "/api/memories/erase-subject", json={"subject_id": "opaque"})
+    assert session.kwargs["allow_redirects"] is False

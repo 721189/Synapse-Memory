@@ -32,6 +32,9 @@ from synapse_memory.core.observability import log_exception_summary
 from synapse_memory.core.run_trace_store import (
     RunTraceStore, RunTraceError, RunNotFoundError, RunConflictError,
 )
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+from synapse_memory.compliance.erasure_service import SubjectErasureService, ErasureOperationError
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
@@ -43,6 +46,79 @@ from synapse_memory.core.auth import (
 
 logger = logging.getLogger("SynapseGateway")
 logging.basicConfig(level=logging.INFO)
+
+
+def _validate_subject_identifier(value: str) -> str:
+    """Reject identifiers that cannot be safely and consistently HMAC-derived."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    try:
+        encoded = value.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("subject_id must be valid UTF-8 text") from exc
+    if len(encoded) > 1024 or b"\x00" in encoded:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    return value
+
+
+# Subject-level association is opt-in and requires durable, explicitly managed
+# HMAC key material. A partial/invalid configuration aborts startup rather than
+# silently disabling subject tracking.
+_subject_ref_configured = bool(
+    os.environ.get("SYNAPSE_SUBJECT_REF_KEYS")
+    or os.environ.get("SYNAPSE_SUBJECT_REF_CURRENT_VERSION")
+)
+subject_ref_keyring: Optional[SubjectReferenceKeyring] = None
+if _subject_ref_configured:
+    try:
+        subject_ref_keyring = SubjectReferenceKeyring.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid subject-reference key configuration.") from exc
+
+# Strict attribution is an explicit deployment boundary. Generic Synapse
+# deployments remain backward-compatible; DPDP-covered deployments reject
+# unclassified API ingestion and must have durable subject/tombstone keys.
+REQUIRE_SUBJECT_ATTRIBUTION = (
+    os.environ.get("SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+# Receipt signing is separately configured and uses a distinct Ed25519 key.
+_signing_configured = bool(
+    os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY_ID")
+    or os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY")
+)
+erasure_receipt_signer: Optional[ErasureReceiptSigner] = None
+if _signing_configured:
+    try:
+        erasure_receipt_signer = ErasureReceiptSigner.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid erasure receipt signing-key configuration.") from exc
+
+
+def _validate_subject_attribution_configuration(
+    required: bool,
+    keyring: Optional[SubjectReferenceKeyring],
+    signer: Optional[ErasureReceiptSigner],
+) -> None:
+    """Fail startup rather than run a strict-attribution deployment incompletely."""
+    if not required:
+        return
+    if keyring is None:
+        raise RuntimeError(
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+            "SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_REF_CURRENT_VERSION, "
+            "and SYNAPSE_SUBJECT_TOMBSTONE_KEY."
+        )
+    if signer is None:
+        raise RuntimeError(
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY."
+        )
+
+
+_validate_subject_attribution_configuration(
+    REQUIRE_SUBJECT_ATTRIBUTION, subject_ref_keyring, erasure_receipt_signer
+)
 
 # Detect Canonical Database Storage Backend
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
@@ -117,8 +193,47 @@ else:
     store = SQLiteMemoryStore(SQLITE_DB_PATH)
     ACTIVE_BACKEND = "sqlite"
 
-manager = MemoryManager(store=store, embedder=embedder, max_record_limit=DEFAULT_MAX_RECORD_LIMIT)
-run_trace_store = RunTraceStore(store)
+erasure_service = (
+    SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
+    if subject_ref_keyring is not None and erasure_receipt_signer is not None
+    else None
+)
+manager = MemoryManager(
+    store=store,
+    embedder=embedder,
+    max_record_limit=DEFAULT_MAX_RECORD_LIMIT,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+    subject_erasure_service=erasure_service,
+)
+
+
+def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
+    """Reject subject-attributed API operations if stable key history changed."""
+    if erasure_service is None:
+        return
+    try:
+        manager.verify_subject_key_binding(tenant_id)
+    except ErasureOperationError as exc:
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before accepting "
+                    "subject-attributed operations."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The durable subject-erasure key check is unavailable.",
+        ) from exc
+
+
+run_trace_store = RunTraceStore(
+    store,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+    validate_retrieval_evidence=erasure_service is not None,
+)
 logger.info(
     f"MemoryManager capacity limit: {manager.max_record_limit} records "
     f"(override with SYNAPSE_MAX_RECORD_LIMIT; historical default is 50)"
@@ -246,7 +361,7 @@ def _rate_limit_principal(request: Request) -> str:
 app = FastAPI(
     title="SynapseMemory Enterprise Cognitive Gateway",
     description="Sovereign Active Long-Term Memory & Context Budgeting REST API with Multi-Tenancy and Database-Level RLS.",
-    version="1.5.2"
+    version="1.5.3"
 )
 
 
@@ -452,12 +567,35 @@ class IngestRequest(SynapseAPIModel):
     valid_from: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     valid_until: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     trust_level: Literal["unverified", "low", "medium", "high", "authoritative"] = "unverified"
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier; never persisted")
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
 
     @model_validator(mode="after")
     def validate_provenance_window(self):
         if self.valid_from is not None and self.valid_until is not None and self.valid_until <= self.valid_from:
             raise ValueError("valid_until must be later than valid_from")
         return self
+
+
+class SubjectErasureRequest(SynapseAPIModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    subject_id: str = Field(
+        ..., min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; processed transiently and never persisted",
+    )
+    tenant_id: Optional[str] = Field(
+        None, alias="tenantId", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_\-\.]+$",
+    )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: str) -> str:
+        return _validate_subject_identifier(value)
 
 
 class IngestResponse(SynapseAPIModel):
@@ -490,6 +628,13 @@ class QueryRequest(SynapseAPIModel):
     max_token_budget: int = Field(1500, ge=50, le=8000, description="Max token window allowed for context packing", alias="maxTokens")
     category: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$", description="Optional category filter")
     tenant_id: Optional[str] = Field(None, alias="tenantId", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$", description="Target tenant ID")
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier for retrieval isolation")
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
+
     as_of: Optional[float] = Field(None, ge=0, allow_inf_nan=False, alias="asOf", description="Evaluate temporal validity at this Unix timestamp")
     run_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$", description="Optionally attach this retrieval to an active tenant-scoped agent run")
     protected_constraints: List[ProtectedConstraint] = Field(
@@ -773,7 +918,10 @@ def list_memories(
         if total is None:
             total = len(mems)
 
-    page = mems[offset : offset + limit]
+    page = [
+        {key: value for key, value in memory.items() if key not in {"subject_ref", "tombstone_ref"}}
+        for memory in mems[offset : offset + limit]
+    ]
 
     return envelope(
         {
@@ -804,11 +952,32 @@ def ingest_memory(
         raise HTTPException(status_code=400, detail="Content string cannot be empty.")
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if payload.subject_id is not None:
+        _verify_subject_erasure_key_binding(effective_tenant)
+    if REQUIRE_SUBJECT_ATTRIBUTION and payload.subject_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "subject_id is required because subject attribution is enforced "
+                "for this deployment."
+            ),
+        )
     if not can_assign_memory_trust(principal, payload.trust_level):
         raise HTTPException(
             status_code=403,
             detail="Elevated memory trust requires the explicit memories:trust scope.",
         )
+
+    subject_ref = None
+    tombstone_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level association is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+        tombstone_ref = subject_ref_keyring.derive_tombstone_ref(effective_tenant, payload.subject_id)
 
     global _ingest_success, _ingest_errors
     try:
@@ -823,7 +992,23 @@ def ingest_memory(
             valid_from=payload.valid_from,
             valid_until=payload.valid_until,
             trust_level=payload.trust_level,
+            subject_ref=subject_ref,
+            tombstone_ref=tombstone_ref,
         )
+    except RuntimeError as exc:
+        with _metrics_lock:
+            _ingest_errors += 1
+        if str(exc) == "subject_erased":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This subject has an active erasure block; ingestion is not permitted.",
+            ) from exc
+        if str(exc) == "subject_erasure_check_unavailable":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The durable subject-erasure check is unavailable; ingestion was rejected.",
+            ) from exc
+        raise
     except Exception:
         with _metrics_lock:
             _ingest_errors += 1
@@ -840,6 +1025,62 @@ def ingest_memory(
         },
         request,
     )
+
+
+@app.post("/api/memories/erase-subject", tags=["Compliance"])
+def erase_subject_memories(
+    request: Request,
+    payload: SubjectErasureRequest,
+    principal: APIKeyRecord = Depends(require_scope("memories:delete")),
+):
+    """Delete one authenticated-tenant subject and return its signed evidence receipt."""
+    effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if erasure_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure is not configured with durable HMAC and signing keys.",
+        )
+    try:
+        result = erasure_service.erase_subject(effective_tenant, payload.subject_id)
+    except ErasureOperationError as exc:
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before retrying."
+                ),
+            ) from exc
+        if exc.code == "receipt_persistence_failed":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Erasure outcome could not be durably recorded.",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure could not be completed or verified.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    # Record the durable operation outcome separately from the authentication
+    # audit entry. Do not include the caller's raw subject identifier.
+    receipt_payload = result.get("receipt", {}).get("payload", {})
+    audit_persisted = security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=effective_tenant,
+        action="SUBJECT_ERASURE",
+        resource=receipt_payload.get("receipt_id", "receipt_unavailable"),
+        status=result["status"],
+        route=request.url.path if request is not None else "/api/memories/erase-subject",
+        client_ip=request.client.host if request is not None and request.client else None,
+        metadata={"receipt_hash": result.get("receipt_hash")},
+        force_flush=True,
+    )
+    # This is supplementary audit logging, not part of the signed erasure
+    # transaction. Expose its commit outcome without changing a verified
+    # erasure result if the independent auth-audit store is unavailable.
+    result["operation_audit_persisted"] = bool(audit_persisted)
+    return envelope(result, request)
 
 
 @app.post("/query", tags=["Retrieval"])
@@ -874,6 +1115,17 @@ def query_memory(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    subject_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level retrieval is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive_candidates(effective_tenant, payload.subject_id)
+    # API retrieval never mixes subject-associated rows. Without a subject_id,
+    # only unclassified legacy/shared rows are eligible.
+    subject_scoped = True
     retrieval_id: Optional[str] = None
     if payload.run_id and "agent-runs:write" not in principal.scopes:
         raise HTTPException(
@@ -939,6 +1191,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
     if not candidates:
@@ -949,6 +1203,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
         lexical_candidates = store.lexical_search(
             query=query_text,
@@ -956,6 +1212,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
         candidate_map = {m["id"]: m for m in dense_candidates}
@@ -969,6 +1227,7 @@ def query_memory(
         candidate_docs = [
             memory for memory in candidate_docs
             if is_retrieval_eligible(memory, retrieval_as_of)
+            and memory.get("subject_ref") in (set(subject_ref) if subject_ref is not None else {None})
         ]
 
         # Empty candidate sets still pass through packing and trace correlation.
@@ -1039,6 +1298,7 @@ def query_memory(
                     scores[key] = float(value)
             item: Dict[str, Any] = {
                 "memory_id": node["id"],
+                "subject_ref": node.get("subject_ref"),
                 "rank": rank,
                 "score_components": scores,
                 "token_cost": max(0, int(node.get("token_cost", 0) or 0)),
@@ -1127,11 +1387,16 @@ def query_memory(
     ]
     fused_context_block = "\n\n---\n\n".join(context_sections)
 
+    public_packed_nodes = [
+        {key: value for key, value in node.items() if key not in {"subject_ref", "tombstone_ref"}}
+        for node in packed_nodes
+    ]
+
     return envelope(
         {
             "fused_context": fused_context_block,
             "injected_nodes_count": len(packed_nodes),
-            "injected_nodes": packed_nodes,
+            "injected_nodes": public_packed_nodes,
             "active_storage_backend": ACTIVE_BACKEND,
             "retrieval_as_of": retrieval_as_of,
             "retrieval_id": retrieval_id,
@@ -1270,7 +1535,13 @@ def delete_agent_run(
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return envelope({"run_id": run_id, "status": "DELETED" if deleted else "NOT_FOUND"}, request)
+    return envelope({
+        "run_id": run_id,
+        "status": "DELETED" if deleted else "NOT_FOUND",
+        "scope": "agent_run_trace_only",
+        "subject_erasure_completed": False,
+        "signed_receipt_issued": False,
+    }, request)
 
 
 @app.post("/feedback", tags=["Reinforcement"])
@@ -1311,7 +1582,25 @@ def delete_memory(
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     store.delete_memory(memory_id, tenant_id=effective_tenant)
-    return envelope({"status": "DELETED", "id": memory_id}, request)
+    security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=effective_tenant,
+        action="MEMORY_ROW_DELETE",
+        resource=memory_id,
+        status="SUCCESS",
+    )
+    return envelope(
+        {
+            "status": "DELETED",
+            "id": memory_id,
+            "scope": "memory_row_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
+        },
+        request,
+    )
 
 
 @app.post("/api/memories/{memory_id}/retract", tags=["Memory Operations"])
@@ -1373,7 +1662,7 @@ def clear_memories(
         tenant_id=effective_tenant or "all",
         action="MEMORIES_CLEAR",
         resource="memories",
-        status="SUCCESS",
+        status="MEMORY_STORE_ONLY",
         metadata={"deleted_count": deleted_count}
     )
     return envelope(
@@ -1381,6 +1670,11 @@ def clear_memories(
             "status": "CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
+            "scope": "tenant_memory_store_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
@@ -1393,8 +1687,12 @@ def gdpr_delete(
     principal: APIKeyRecord = Depends(require_scope("memories:delete"))
 ):
     """
-    Executes an authenticated GDPR Right to be Forgotten deletion path.
-    Performs PostgreSQL transaction DELETE on tenant memories and returns actual deleted row count.
+    Legacy tenant-wide memory-store clear retained for compatibility.
+
+    This operation is NOT subject-scoped erasure: it does not scrub trace
+    evidence, create per-subject tombstones, block re-ingestion, or issue a
+    signed subject-erasure receipt. New subject-erasure integrations must use
+    POST /api/memories/erase-subject.
     """
     requested_tenant = payload.get("tenant_id") or payload.get("tenantId")
     effective_tenant = resolve_tenant(principal, requested_tenant)
@@ -1402,18 +1700,23 @@ def gdpr_delete(
     security_manager.log_audit_action(
         actor_key_id=principal.key_id,
         tenant_id=effective_tenant or "all",
-        action="GDPR_RIGHT_TO_BE_FORGOTTEN_DELETE",
+        action="LEGACY_TENANT_MEMORY_CLEAR",
         resource="memories",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted_count}
+        status="COMPLETED_MEMORY_STORE_ONLY",
+        metadata={"deleted_count": deleted_count},
+        route=request.url.path if request is not None else "/api/security/gdpr-delete",
+        client_ip=request.client.host if request is not None and request.client else None,
     )
     return envelope(
         {
-            "status": "SUCCESS",
+            "status": "MEMORIES_CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "audit_logged": True,
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
@@ -1676,6 +1979,15 @@ class BulkIngestItem(SynapseAPIModel):
     content: str = Field(..., min_length=1, max_length=32000)
     category: str = Field("interaction", min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$")
     confidence: float = Field(0.95, ge=0.0, le=1.0)
+    subject_id: Optional[str] = Field(
+        None, min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; never persisted",
+    )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
 
 
 class BulkIngestRequest(SynapseAPIModel):
@@ -1694,16 +2006,54 @@ def bulk_ingest(
     if total_chars > 500_000:
         raise HTTPException(status_code=413, detail="Bulk payload too large (500KB text limit).")
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
-    results = []
-    for item in payload.items:
-        if not item.content.strip():
-            continue
-        mid, action, cost = manager.ingest_with_deduplication(
-            content=item.content,
-            category=item.category,
-            confidence=max(0.0, min(1.0, item.confidence)),
-            tenant_id=effective_tenant,
+    nonempty_items = [item for item in payload.items if item.content.strip()]
+    # Validate the complete batch before writing any item. Otherwise a missing
+    # subject_id late in the request could leave earlier items partially ingested
+    # while the caller receives only a 422 response.
+    if REQUIRE_SUBJECT_ATTRIBUTION and any(item.subject_id is None for item in nonempty_items):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="subject_id is required for every bulk item because subject attribution is enforced.",
         )
+    keyring = subject_ref_keyring
+    if any(item.subject_id is not None for item in nonempty_items) and keyring is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject-level association is not configured.",
+        )
+    if any(item.subject_id is not None for item in nonempty_items):
+        _verify_subject_erasure_key_binding(effective_tenant)
+    results = []
+    for item in nonempty_items:
+        subject_ref = None
+        tombstone_ref = None
+        if item.subject_id is not None:
+            assert keyring is not None  # narrowed by the complete-batch preflight above
+            subject_ref = keyring.derive(effective_tenant, item.subject_id)
+            tombstone_ref = keyring.derive_tombstone_ref(
+                effective_tenant, item.subject_id
+            )
+        try:
+            mid, action, cost = manager.ingest_with_deduplication(
+                content=item.content,
+                category=item.category,
+                confidence=max(0.0, min(1.0, item.confidence)),
+                tenant_id=effective_tenant,
+                subject_ref=subject_ref,
+                tombstone_ref=tombstone_ref,
+            )
+        except RuntimeError as exc:
+            if str(exc) == "subject_erased":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A bulk item belongs to a subject with an active erasure block.",
+                ) from exc
+            if str(exc) == "subject_erasure_check_unavailable":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="The durable subject-erasure check is unavailable; bulk ingestion was rejected.",
+                ) from exc
+            raise
         results.append({"id": mid, "status": action, "token_cost": cost})
     return envelope({"tenant_id": effective_tenant, "ingested": len(results), "results": results}, request)
 

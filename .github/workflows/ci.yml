@@ -4,28 +4,37 @@ on:
   push:
     branches: [main, master, develop, 'production-*']
   pull_request:
-    branches: [main, master]
+    # Include the DPDP feature branch so its stacked assurance PR receives CI.
+    branches: [main, master, 'feat/dpdp-erasure-receipt']
+  schedule:
+    # Expensive retrieval and deployment validation runs once daily, not on every commit.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      full_validation:
+        description: 'Run extended benchmarks and full deployment smoke tests'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.label || github.ref }}
   cancel-in-progress: true
 
 jobs:
   python-lint-and-type:
-    name: Python ${{ matrix.python-version }} Lint & Type Check
+    # Static analysis is interpreter-independent; run it once. Runtime compatibility
+    # remains covered by the full Python 3.10/3.11/3.12 test matrix below.
+    name: Python 3.11 Lint & Type Check
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.10', '3.11', '3.12']
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.11
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.11'
           cache: 'pip'
 
       - name: Install System Dependencies
@@ -146,6 +155,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure ephemeral CI tenant-context HMAC key
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          key = hashlib.sha256(b"SynapseMemory ephemeral CI tenant-context key").hexdigest()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write("SYNAPSE_TENANT_CONTEXT_HMAC_KEY=" + key + "\n")
+          PY
+
 
       - name: Set up Python 3.11
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -290,6 +309,7 @@ jobs:
         env:
           SYNAPSE_API_KEY: ci-dummy-key
           SYNAPSE_ENCRYPTION_KEY: 2N53Wk7u2V5bK1wU_1F5Y9mZ7zN53Wk7u2V5bK1wU_0=
+          SYNAPSE_TENANT_CONTEXT_HMAC_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           POSTGRES_PASSWORD: ci-dummy-postgres
           SYNAPSE_ADMIN_DB_PASSWORD: ci-dummy-admin-password
           SYNAPSE_APP_DB_PASSWORD: ci-dummy-app-password
@@ -395,6 +415,7 @@ jobs:
         env:
           SYNAPSE_API_KEY: ci-placeholder
           SYNAPSE_ENCRYPTION_KEY: ci-placeholder
+          SYNAPSE_TENANT_CONTEXT_HMAC_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           SYNAPSE_APP_DB_PASSWORD: ci-placeholder
           SYNAPSE_ADMIN_DB_PASSWORD: ci-placeholder
           POSTGRES_PASSWORD: ci-placeholder
@@ -418,6 +439,8 @@ jobs:
           echo "OK: helm refuses deterministic, renders with the default provider"
 
   deployment-smoke:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Deployment Smoke (Compose)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -495,6 +518,8 @@ jobs:
           retention-days: 30
 
   retrieval-benchmark:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Reproducible Retrieval Benchmark (measured)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -545,6 +570,8 @@ jobs:
           retention-days: 30
 
   semantic-retrieval-benchmark:
+    # Scheduled/manual extended tier; keep commit feedback focused on correctness gates.
+    if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full_validation)
     name: Semantic Retrieval + Packing Evaluation
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -791,3 +818,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  python-wheel-install-smoke:
+    name: Python Wheel Install + Erasure CLI Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build distributable wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist sdk/python
+
+      - name: Install wheel into a clean environment and verify erasure CLI
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/synapse-wheel-smoke
+          /tmp/synapse-wheel-smoke/bin/python -m pip install --upgrade pip
+          /tmp/synapse-wheel-smoke/bin/python -m pip install dist/*.whl
+          VERIFIER="/tmp/synapse-wheel-smoke/bin/synapse-memory-verify-erasure-receipt"
+          test -x "$VERIFIER" || {
+            echo "::error::Erasure receipt verifier is missing from the built wheel."
+            exit 1
+          }
+          "$VERIFIER" --help
+          /tmp/synapse-wheel-smoke/bin/python - <<'PY'
+          import importlib.metadata as metadata
+          import synapse_memory
+
+          installed = metadata.version("synapse-memory-engine")
+          assert installed == synapse_memory.__version__, (
+              f"wheel metadata {installed} != package version {synapse_memory.__version__}"
+          )
+          print(f"Verified clean wheel install: synapse-memory-engine=={installed}")
+          PY
+          echo "OK: erasure verifier is installed and starts from the built wheel."
