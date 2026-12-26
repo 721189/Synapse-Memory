@@ -292,15 +292,23 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_runtime_drill_dsn_uses_separate_credentials_and_same_source(self):
         with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
             admin_source, _admin_target, admin_env = drill._postgres_drill_dsns(
-                _credentialed_postgres_uri("synapse_test", "admin:secret", host="db.example:5432")
-                "?sslmode=require",
+                _credentialed_postgres_uri(
+                    "synapse_test",
+                    "admin:secret",
+                    host="db.example:5432",
+                    query="?sslmode=require",
+                ),
                 "synapse_drill_restore_abcdef123456",
                 workdir,
             )
             runtime_source, runtime_target, runtime_env = (
                 drill._postgres_runtime_drill_dsns(
-                    _credentialed_postgres_uri("synapse_app", "runtime:secret", host="db.example:5432")
-                    "?sslmode=require",
+                    _credentialed_postgres_uri(
+                        "synapse_app",
+                        "runtime:secret",
+                        host="db.example:5432",
+                        query="?sslmode=require",
+                    ),
                     "synapse_drill_restore_abcdef123456",
                     os.path.join(workdir, "runtime"),
                     admin_source,
