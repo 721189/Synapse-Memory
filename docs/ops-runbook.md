@@ -51,7 +51,8 @@ Envelope: successes `{success: true, data, request_id}`; failures
    `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
    (`GEMINI_API_KEY` for gemini or `OPENAI_API_KEY` for openai). In Kubernetes,
    the runtime Secret contains the API key, encryption key, runtime DB password,
-   tenant-context HMAC key, optional DPDP subject/tombstone/receipt-signing keys,
+   tenant-context HMAC key, API-key recovery key (required before key create/rotate
+   endpoints are used), optional DPDP subject/tombstone/receipt-signing keys,
    optional Redis password, and selected provider key. Never put bootstrap or
    migration database credentials in the runtime Secret.
 2. **Database.** Provision pgvector PostgreSQL (managed service or `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose uses `POSTGRES_USER=postgres` as bootstrap, `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
