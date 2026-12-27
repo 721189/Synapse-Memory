@@ -371,7 +371,17 @@ class SecurityManager:
         # periodic revalidation that bounds cross-replica revocation delay (F-10).
         self._key_cache: Dict[str, Tuple[float, APIKeyRecord, float]] = {}
         self._audit_buffer: List[
-            Tuple[str, float, Optional[str], Optional[str], str, str, str, Optional[str]]
+            Tuple[
+                str,
+                float,
+                Optional[str],
+                Optional[str],
+                str,
+                str,
+                str,
+                Optional[str],
+                str,
+            ]
         ] = []
         self._auth_lock = threading.Lock()
         self._last_audit_flush = 0.0
@@ -1135,11 +1145,19 @@ class SecurityManager:
         route: str,
         action: str,
         outcome: str,
-        client_ip: Optional[str]
-    ) -> None:
-        """Buffer an audit row. Rows are flushed in batches (one connection,
-        one transaction) so the auth hot path never opens a dedicated
-        connection per audit event. Never raises."""
+        client_ip: Optional[str],
+        metadata_json: str = "{}",
+        force_flush: bool = False,
+    ) -> Optional[bool]:
+        """Buffer an audit row and optionally wait for its transaction to commit.
+
+        Rows are flushed in batches so ordinary authentication events do not
+        open a dedicated connection each time. force_flush is reserved for
+        operations whose caller needs a durable persistence result before it
+        can report completion (for example, subject-erasure receipts).
+
+        Returns the flush result when a flush is attempted, otherwise None.
+        """
         record = (
             f"audit_{secrets.token_hex(8)}",
             time.time(),
@@ -1149,41 +1167,64 @@ class SecurityManager:
             action,
             outcome,
             client_ip,
+            metadata_json,
         )
-        with self._auth_lock:
-            self._audit_buffer.append(record)
-            if (
-                len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
-                or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
-            ):
-                self._flush_audit_buffer_locked()
+        try:
+            with self._auth_lock:
+                self._audit_buffer.append(record)
+                if (
+                    force_flush
+                    or len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
+                    or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
+                ):
+                    return self._flush_audit_buffer_locked()
+        except Exception as e:
+            logger.warning(f"Failed to buffer audit action {action}: {e}")
+            return False if force_flush else None
+        return None
 
-    def _flush_audit_buffer_locked(self) -> None:
-        """Write all buffered audit rows in a single connection/transaction.
+    def _flush_audit_buffer_locked(self) -> bool:
+        """Persist the complete buffered batch in one transaction.
 
-        Must be called with self._auth_lock held. On failure the batch is put
-        back at the head of the buffer so a later flush retries it (audit
-        evidence is never silently dropped).
+        Must be called with self._auth_lock held. Failed connection acquisition,
+        insert, or commit restores the whole batch at the head of the buffer.
+        The method returns True only after commit succeeds.
         """
         if not self._audit_buffer:
-            return
+            return True
+
         batch = self._audit_buffer
         self._audit_buffer = []
         self._last_audit_flush = time.time()
-        conn = self._get_connection()
+        conn = None
         try:
+            conn = self._get_connection()
             cur = conn.cursor()
             sql = self._format_sql(
-                "INSERT INTO auth_audit_logs (id, timestamp, key_id, tenant_id, route, action, outcome, client_ip) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO auth_audit_logs "
+                "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             cur.executemany(sql, batch)
             conn.commit()
+            return True
         except Exception as e:
             self._audit_buffer = batch + self._audit_buffer
-            logger.warning(f"Failed to flush auth audit batch ({len(batch)} rows): {e}")
+            logger.warning(
+                f"Failed to flush auth audit batch ({len(batch)} rows): {e}"
+            )
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return False
         finally:
-            self._return_connection(conn)
+            if conn is not None:
+                try:
+                    self._return_connection(conn)
+                except Exception as e:
+                    logger.warning(f"Failed to return auth audit connection: {e}")
 
     def log_audit_action(
         self,
@@ -1195,23 +1236,54 @@ class SecurityManager:
         metadata: Optional[Dict[str, Any]] = None,
         route: str = "/",
         client_ip: Optional[str] = None,
-    ) -> None:
-        """Public action-level audit writer for gateway data-plane events.
+        force_flush: bool = False,
+    ) -> Optional[bool]:
+        """Record an action-level audit event without persisting subject data.
 
-        Wraps the internal _log_audit record with resource/status context so
-        destructive operations (bulk clears, GDPR deletes, retention prunes)
-        leave a queryable compliance trail. Never raises — audit must not
-        break the data path it observes.
+        Only a validated SHA-256 receipt digest is retained for subject-erasure
+        events. Other caller-supplied metadata (including subject identifiers
+        and free-form values) is intentionally excluded. With force_flush=True,
+        True means the database transaction committed; False means the event
+        remains buffered for a later retry.
         """
-        outcome = f"{action}:{status}" if resource == "memories" else f"{action}:{status}:{resource}"
+        if action == "SUBJECT_ERASURE":
+            # resource may contain the erased subject identifier; never persist it.
+            outcome = f"{action}:{status}:subject"
+        elif resource == "memories":
+            outcome = f"{action}:{status}"
+        else:
+            outcome = f"{action}:{status}:{resource}"
+
+        safe_metadata: Dict[str, str] = {}
+        if action == "SUBJECT_ERASURE" and isinstance(metadata, dict):
+            receipt_hash = metadata.get("receipt_hash")
+            if (
+                isinstance(receipt_hash, str)
+                and len(receipt_hash) == 64
+                and all(char in "0123456789abcdefABCDEF" for char in receipt_hash)
+            ):
+                safe_metadata["receipt_hash"] = receipt_hash.lower()
+
+        metadata_json = json.dumps(
+            safe_metadata,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
         try:
-            self._log_audit(
-                actor_key_id, tenant_id, route, action, outcome, client_ip,
+            return self._log_audit(
+                actor_key_id,
+                tenant_id,
+                route,
+                action,
+                outcome,
+                client_ip,
+                metadata_json=metadata_json,
+                force_flush=force_flush,
             )
-            if metadata:
-                logger.info("audit action=%s actor=%s tenant=%s meta=%s", action, actor_key_id, tenant_id, metadata)
         except Exception as e:
             logger.warning(f"Failed to record audit action {action}: {e}")
+            return False if force_flush else None
 
     def get_audit_logs(self, limit: int = 100, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         conn = self._get_connection()

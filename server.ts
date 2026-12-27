@@ -1,7 +1,6 @@
 import express from "express";
 import path from "path";
 import crypto from "crypto";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import httpProxy from "http-proxy";
 import { spawn } from "child_process";
@@ -1566,6 +1565,10 @@ async function startServer() {
   startPythonBackend();
 
   if (process.env.NODE_ENV !== "production") {
+    // Keep Vite out of the production runtime dependency graph. Docker prunes
+    // devDependencies after building the dashboard, so load the dev server only
+    // when the process is actually running in development mode.
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
