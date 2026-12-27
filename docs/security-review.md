@@ -123,8 +123,7 @@ compliance. Each item maps to the actual control in this repo. This review descr
   revocation. Auth failures return generic `"Authentication failed."` (403) —
   no reason leakage; detail goes to the audit log. `X-Synapse-API-Key` or
   `Authorization: Bearer` accepted; secrets never in URLs or logs.
-- **Lifecycle:** create → migrate → revoke (immediate) → rotate (revoke +
-  reissue, same metadata). TTL 1–3650 days.
+- **Lifecycle:** create, revoke and rotate require a caller-stable `Idempotency-Key`; successful mutations persist an operation record and linked audit row in the same transaction. Exact retries replay the committed result; reusing a key with a different request is rejected. Rotation is two-phase: the old key remains active until the exact replacement credential proves possession, then confirmation revokes the old key atomically. TTL 1–3650 days.
 - **Database isolation (schema migration v14):** the PostgreSQL runtime role has
   no direct or column-level privileges on `api_keys`; exact-hash authentication
   and scoped key lifecycle operations use migration-owned, fixed-search-path
