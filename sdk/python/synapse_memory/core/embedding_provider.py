@@ -5,7 +5,6 @@ import math
 import re
 import urllib.request
 from abc import ABC, abstractmethod
-from functools import lru_cache
 from typing import List, Optional
 
 from synapse_memory.core.observability import instrument_operation
@@ -249,12 +248,16 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 
 class EmbeddingManager:
     """
-    Manages embedding provider operations with caching and observability.
+    Manage embedding operations without retaining submitted text in a cache.
+
+    Cache keys would retain original prompts and memory content after use, making
+    subject erasure incomplete within the process. Embeddings are therefore
+    computed directly; deployments that need caching must provide a separately
+    scoped cache with a verified subject-erasure invalidation path.
     """
     def __init__(self, provider: EmbeddingProvider):
         self.provider = provider
 
-    @lru_cache(maxsize=1024)
     def get_embedding(self, text: str) -> List[float]:
         return self.provider.embed(text)
 
