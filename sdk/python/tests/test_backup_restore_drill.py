@@ -80,12 +80,12 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
     def test_postgres_restore_dsn_preserves_query_options(self):
         dsn = drill._postgres_restore_dsn(
-            "postgresql://user:secret@db.example/source?sslmode=require&connect_timeout=5",
+            "postgresql://db.example/source?sslmode=require&connect_timeout=5",
             "synapse_drill_restore_0123456789ab",
         )
         self.assertEqual(
             dsn,
-            "postgresql://user:secret@db.example/synapse_drill_restore_0123456789ab"
+            "postgresql://db.example/synapse_drill_restore_0123456789ab"
             "?sslmode=require&connect_timeout=5",
         )
 
@@ -97,7 +97,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
     def test_postgres_restore_dsn_removes_query_dbname_overrides(self):
         dsn = drill._postgres_restore_dsn(
-            "postgresql://user:secret@db.example/source?sslmode=require&dbname=source"
+            "postgresql://db.example/source?sslmode=require&dbname=source"
             "&connect_timeout=5&DBNAME=another&db%6Eame=third",
             "synapse_drill_restore_0123456789ab",
         )
@@ -112,7 +112,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_drill_creates_and_drops_only_its_own_scratch_database(self):
         source_connection = FakeConnection()
         target_connection = FakeConnection()
-        source_dsn = "postgresql://user:secret@db.example/source?sslmode=require"
+        source_dsn = "postgresql://db.example/source?sslmode=require"
         fake_psycopg2 = types.SimpleNamespace(
             connect=lambda dsn: source_connection if dsn == source_dsn else target_connection
         )
@@ -144,7 +144,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         restore_call = next(args for args in calls if args[0] == "pg_restore")
         self.assertEqual(
             restore_call[2],
-            f"postgresql://user:secret@db.example/{created_name}?sslmode=require",
+            f"postgresql://db.example/{created_name}?sslmode=require",
         )
         self.assertTrue(source_connection.closed)
         self.assertTrue(target_connection.closed)
@@ -163,7 +163,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
             with self.assertRaisesRegex(RuntimeError, "PostgreSQL restore failed"):
-                drill.postgres_drill("postgresql://user:secret@db.example/source")
+                drill.postgres_drill("postgresql://db.example/source")
 
         create_sql = next(
             args[-1] for args in calls
@@ -185,7 +185,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 raise drill.subprocess.CalledProcessError(1, args)
             return types.SimpleNamespace(returncode=0)
 
-        dsn = "postgresql://operator:topsecret@db.example/source"
+        dsn = "postgresql://db.example/source"
         with patch.object(drill, "_pg_tools_available", return_value=True), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
@@ -202,7 +202,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.subprocess, "run") as run, \
              patch.dict(sys.modules, {"psycopg2": None}):
             self.assertFalse(
-                drill.postgres_drill("postgresql://user:secret@db.example/source")
+                drill.postgres_drill("postgresql://db.example/source")
             )
         run.assert_not_called()
 
@@ -227,7 +227,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace(connect=connect)}):
             with self.assertRaisesRegex(RuntimeError, "scratch connection failed"):
-                drill.postgres_drill("postgresql://user:secret@db.example/source")
+                drill.postgres_drill("postgresql://db.example/source")
 
         self.assertTrue(source_connection.closed)
         self.assertTrue(any(
@@ -255,7 +255,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              ), \
              patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
             with self.assertRaisesRegex(OSError, "target close failed"):
-                drill.postgres_drill("postgresql://user:secret@db.example/source")
+                drill.postgres_drill("postgresql://db.example/source")
 
         self.assertTrue(target.closed)
         self.assertTrue(source.closed)
@@ -281,7 +281,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaisesRegex(
                     RuntimeError, "could not remove temporary dump directory"
                 ):
-                    drill.postgres_drill("postgresql://user:secret@db.example/source")
+                    drill.postgres_drill("postgresql://db.example/source")
 
             self.assertTrue(source.closed)
             self.assertTrue(target.closed)
@@ -310,7 +310,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaisesRegex(
                     RuntimeError, "could not remove its own scratch database"
                 ):
-                    drill.postgres_drill("postgresql://user:secret@db.example/source")
+                    drill.postgres_drill("postgresql://db.example/source")
 
             self.assertFalse(os.path.exists(tempdir), "temporary dump directory leaked")
             self.assertTrue(source.closed)
