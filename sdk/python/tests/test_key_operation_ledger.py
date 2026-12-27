@@ -1091,12 +1091,10 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             self.manager.purge_expired_api_key_recovery_secrets(batch_size=3), 1
         )
         self.assertEqual(
-            sum(
-                self._rows(
-                    f"SELECT count(*) FROM auth_audit_logs WHERE operation_id IN ({placeholders})",
-                    operation_ids,
-                )[0][0:1]
-            ),
+            self._rows(
+                f"SELECT count(*) FROM auth_audit_logs WHERE operation_id IN ({placeholders})",
+                operation_ids,
+            )[0][0],
             4,
         )
     def test_periodic_purge_respects_one_total_batch_across_create_and_rotation(self):
