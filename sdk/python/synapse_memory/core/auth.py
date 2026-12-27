@@ -577,11 +577,33 @@ class SecurityManager:
                 # poisoned state (e.g. an aborted transaction) that breaks the
                 # next request that borrows it.
                 conn.rollback()
-            except Exception:
-                pass
+            except Exception as exc:
+                # A failed rollback means transaction-local tenant context and
+                # transaction state are no longer trustworthy. Never let this
+                # connection re-enter the pool for another request.
+                logger.warning(
+                    "Discarding PostgreSQL auth connection after rollback failure (error_type=%s).",
+                    type(exc).__name__,
+                )
+                try:
+                    self._pool.putconn(conn, close=True)
+                except Exception as discard_exc:
+                    logger.warning(
+                        "Failed to discard PostgreSQL auth connection (error_type=%s).",
+                        type(discard_exc).__name__,
+                    )
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                return
             try:
                 self._pool.putconn(conn)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Failed to return PostgreSQL auth connection (error_type=%s).",
+                    type(exc).__name__,
+                )
                 try:
                     conn.close()
                 except Exception:

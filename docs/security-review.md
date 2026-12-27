@@ -1,4 +1,4 @@
-# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v24)
+# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v25)
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
@@ -39,6 +39,23 @@ compliance. Each item maps to the actual control in this repo. This review descr
   covers its conflicting-ID path; the lost-commit-ack regression covers exact
   SQLite replay. These tests are engineering evidence, not independent security
   assurance.
+
+## Pooled PostgreSQL connection reset boundary
+
+- Both `PGVectorMemoryStore` and `SecurityManager` use a strict reset-before-
+  reuse rule for pooled PostgreSQL connections.
+- A successful rollback is required before a connection is returned to the
+  pool. If rollback fails, the connection is discarded with
+  `putconn(connection, close=True)`; if pool disposal fails, the code falls
+  back to closing the connection directly. It is never returned as a normal
+  reusable connection.
+- Cleanup logs include only the exception class, not raw driver messages or
+  connection details.
+- Dedicated unit tests cover rollback failure, successful rollback,
+  normal pool-return failure, and pool-discard fallback failure for
+  `SecurityManager`; the PGVector store has parallel regression coverage.
+  This prevents an aborted transaction or transaction-local signed tenant
+  context from crossing request boundaries through connection reuse.
 
 ## Schema v24 trace-metadata database guard
 
