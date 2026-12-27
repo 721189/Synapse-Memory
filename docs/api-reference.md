@@ -294,8 +294,13 @@ was synchronously committed to the database.
 - **Pagination** — list endpoints take `limit`/`offset` and return `total`;
   key/audit listings are bounded server-side (200 / 20000 caps).
 - **Rate limits** — mutating + heavy retrieval paths (`/ingest`,
-  `/api/memories*`, `/query`, `/api/retrieval*`): **120 req/min** per client
-  key + path (tunable via `RATE_LIMIT_PER_MIN` / `RATE_LIMIT_WINDOW_SECONDS`).
+  `/api/memories*`, `/query`, `/api/retrieval*`, `/api/agent-runs*`):
+  **120 req/min** per client IP + truncated `X-Synapse-API-Key` hash + route
+  bucket when that header is supplied. `Authorization: Bearer`-only and
+  anonymous callers use the client IP alone; all agent-run paths share one
+  bucket. Tune via `RATE_LIMIT_PER_MIN` / `RATE_LIMIT_WINDOW_SECONDS`.
+  `/api/auth/*` and `/api/security/gdpr-delete` are not covered by this
+  engine limiter; add upstream controls for those sensitive routes.
   Redis sorted-set window when `REDIS_URL` is set, per-process otherwise.
   429 envelope: `{"success": false, "error": "Rate limit exceeded. Retry after
   60s.", "request_id": "..."}`.
