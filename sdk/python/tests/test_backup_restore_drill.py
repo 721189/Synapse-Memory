@@ -160,6 +160,107 @@ class TestBackupRestoreDrill(unittest.TestCase):
             )
         run.assert_not_called()
 
+    def test_postgres_drill_closes_source_when_target_connection_fails(self):
+        class FakeConnection:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        source_connection = FakeConnection()
+        connection_attempts = []
+
+        def connect(dsn):
+            connection_attempts.append(dsn)
+            if len(connection_attempts) == 1:
+                return source_connection
+            raise ConnectionError("target connection unavailable")
+
+        fake_psycopg2 = types.SimpleNamespace(connect=connect)
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return types.SimpleNamespace(returncode=0)
+
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill.os.path, "getsize", return_value=128), \
+             patch.object(drill.subprocess, "run", side_effect=fake_run), \
+             patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
+            with self.assertRaises(ConnectionError):
+                drill.postgres_drill("postgresql://user:secret@db.example/source")
+
+        self.assertTrue(source_connection.closed)
+        drop_sql = next(
+            args[-1] for args in calls
+            if args[0] == "psql" and args[-1].startswith("DROP DATABASE")
+        )
+        self.assertRegex(drop_sql, r'^DROP DATABASE "synapse_drill_restore_[0-9a-f]{12}";    def test_main_returns_zero_for_sqlite_only(self):
+        self.assertEqual(drill.main([]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+)
+
+    def test_postgres_drill_removes_dump_tempdir_if_scratch_cleanup_fails(self):
+        tempdir = tempfile.mkdtemp(prefix="pgdrill-cleanup-test-")
+
+        class FakeCursor:
+            def __init__(self):
+                self.query = ""
+
+            def execute(self, query):
+                self.query = query
+
+            def fetchone(self):
+                if "count(*)" in self.query:
+                    return (1,)
+                if "max(version)" in self.query:
+                    return (CURRENT_SCHEMA_VERSION,)
+                raise AssertionError("unexpected query " + self.query)
+
+        class FakeConnection:
+            def __init__(self):
+                self.closed = False
+
+            def cursor(self):
+                return FakeCursor()
+
+            def close(self):
+                self.closed = True
+
+        source = FakeConnection()
+        target = FakeConnection()
+        fake_psycopg2 = types.SimpleNamespace(
+            connect=lambda dsn: source if dsn.endswith("/source") else target
+        )
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[0] == "psql" and args[-1].startswith("DROP DATABASE"):
+                raise drill.subprocess.CalledProcessError(1, args)
+            return types.SimpleNamespace(returncode=0)
+
+        try:
+            with patch.object(drill, "_pg_tools_available", return_value=True), \
+                 patch.object(drill.tempfile, "mkdtemp", return_value=tempdir), \
+                 patch.object(drill.os.path, "getsize", return_value=128), \
+                 patch.object(drill.subprocess, "run", side_effect=fake_run), \
+                 patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
+                with self.assertRaisesRegex(RuntimeError, "could not remove its own scratch database"):
+                    drill.postgres_drill("postgresql://user:secret@db.example/source")
+
+            self.assertFalse(os.path.exists(tempdir), "temporary dump directory leaked on cleanup failure")
+            self.assertTrue(source.closed)
+            self.assertTrue(target.closed)
+        finally:
+            if os.path.exists(tempdir):
+                import shutil
+                shutil.rmtree(tempdir, ignore_errors=True)
+
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
 
