@@ -480,6 +480,88 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             ["API_KEY_ROTATE:PENDING_CONFIRMATION", "API_KEY_ROTATE:ROTATED"],
         )
 
+    def test_rotation_confirmation_commit_acknowledgement_loss_is_replayable(self):
+        created = self._create("postgres-create-before-confirm-ack-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-confirm-ack-rotate-0001",
+            route="/api/auth/keys/rotate",
+        )
+        kwargs = {
+            "operation_id": pending["operation_id"],
+            "replacement_key_id": pending["result"]["key_id"],
+            "replacement_key_hash": SecurityManager.hash_secret(pending["api_key"]),
+            "organization_id": self.organization_id,
+            "tenant_id": self.tenant_id,
+            "route": "/api/auth/keys/operations/confirm",
+        }
+        original_get = self.manager._get_connection
+        original_return = self.manager._return_connection
+
+        class LostCommitAcknowledgement:
+            def __init__(self, connection):
+                self.connection = connection
+                self.raised = False
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def commit(self):
+                self.connection.commit()
+                if not self.raised:
+                    self.raised = True
+                    raise psycopg2.OperationalError(
+                        "simulated lost PostgreSQL rotation confirmation acknowledgement"
+                    )
+
+        def get_connection():
+            return LostCommitAcknowledgement(original_get())
+
+        def return_connection(connection):
+            if isinstance(connection, LostCommitAcknowledgement):
+                original_return(connection.connection)
+            else:
+                original_return(connection)
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection), \
+             patch.object(self.manager, "_return_connection", side_effect=return_connection):
+            with self.assertRaisesRegex(
+                psycopg2.OperationalError, "lost PostgreSQL rotation confirmation acknowledgement"
+            ):
+                self.manager.confirm_api_key_rotation_operation(**kwargs)
+
+        retried = self.manager.confirm_api_key_rotation_operation(**kwargs)
+        self.assertEqual(retried["status"], "ROTATED")
+        self.assertEqual(retried["operation_id"], pending["operation_id"])
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], pending["result"]["key_id"]),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {
+            old["key_id"]: 0, pending["result"]["key_id"]: 1,
+        })
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (pending["operation_id"],),
+            )[0][0],
+            2,
+        )
+
     def test_expired_create_recovery_envelope_is_purged_and_audited(self):
         idem = "postgres-create-recovery-expiry-0001"
         first = self._create(idem)
