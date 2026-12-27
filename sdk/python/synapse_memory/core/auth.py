@@ -1575,6 +1575,14 @@ class SecurityManager:
         return self._expire_pending_rotation_if_needed(cur, operation)
 
     def _record_key_operation(self, cur: Any, operation: Dict[str, Any]) -> Dict[str, Any]:
+        allowed_outcomes = {
+            "API_KEY_CREATE": {"CREATED"},
+            "API_KEY_REVOKE": {"REVOKED", "ALREADY_REVOKED"},
+            "API_KEY_ROTATE": {"PENDING_CONFIRMATION"},
+        }
+        action = operation.get("action")
+        if operation.get("outcome") not in allowed_outcomes.get(action, set()):
+            raise ValueError("Invalid action/outcome pair for durable API-key operation.")
         if self._is_postgres:
             cur.execute(
                 "SELECT public.synapse_auth_record_key_operation("
