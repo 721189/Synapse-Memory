@@ -211,6 +211,49 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 2)
         self.assertEqual(self._count("auth_audit_logs"), 2)
 
+    def test_revoke_commit_acknowledgement_loss_recovers_committed_result(self):
+        created = self._create(idem="create-before-revoke-ack-loss-0001")
+        key_id = created["result"]["key_id"]
+
+        class CommitThenRaise:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def commit(self):
+                self.connection.commit()
+                raise sqlite3.OperationalError("simulated lost revoke commit acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        real_get_connection = self.manager._get_connection
+        calls = {"value": 0}
+
+        def get_connection():
+            calls["value"] += 1
+            connection = real_get_connection()
+            if calls["value"] == 1:
+                return CommitThenRaise(connection)
+            return connection
+
+        kwargs = dict(
+            key_id=key_id, organization_id="org_alpha", tenant_id="tenant_alpha",
+            actor_key_id="key_actor",
+            idempotency_key="revoke-commit-ack-loss-0001",
+            route="/api/auth/keys/revoke",
+        )
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection):
+            result = self.manager.revoke_api_key_operation(**kwargs)
+
+        self.assertEqual(result["status"], "REVOKED")
+        self.assertTrue(result["replayed"])
+        self.assertEqual(self._rows("SELECT is_active FROM api_keys WHERE key_id = ?", (key_id,))[0][0], 0)
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+        retry = self.manager.revoke_api_key_operation(**kwargs)
+        self.assertEqual(retry["operation_id"], result["operation_id"])
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+
     def test_rotation_prepare_retry_and_confirm_are_two_phase_and_idempotent(self):
         created = self._create(idem="create-before-rotate-0001")
         original = {
@@ -426,6 +469,62 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             1,
         )
 
+    def test_rotation_prepare_commit_acknowledgement_loss_recovers_same_secret(self):
+        created = self._create(idem="create-before-rotate-ack-loss-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read", "memories:write"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+
+        class CommitThenRaise:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def commit(self):
+                self.connection.commit()
+                raise sqlite3.OperationalError("simulated lost rotation commit acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        real_get_connection = self.manager._get_connection
+        calls = {"value": 0}
+
+        def get_connection():
+            calls["value"] += 1
+            connection = real_get_connection()
+            # Rotation preflight is connection one; the mutation is connection two.
+            if calls["value"] == 2:
+                return CommitThenRaise(connection)
+            return connection
+
+        kwargs = dict(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-commit-ack-loss-0001",
+            route="/api/auth/keys/rotate",
+        )
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection):
+            result = self.manager.rotate_api_key_operation(**kwargs)
+
+        self.assertEqual(result["status"], "PENDING_CONFIRMATION")
+        self.assertTrue(result["replayed"])
+        self.assertTrue(result["api_key"].startswith("syn_live_key_"))
+        self.assertEqual(self._count("api_keys"), 2)
+        self.assertEqual(self._count("auth_key_operations"), 2)
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+        retry = self.manager.rotate_api_key_operation(**kwargs)
+        self.assertEqual(retry["operation_id"], result["operation_id"])
+        self.assertEqual(retry["api_key"], result["api_key"])
+        self.assertEqual(self._count("auth_audit_logs"), 2)
+
     def test_rotation_confirmation_requires_exact_replacement_key_hash(self):
         created = self._create(idem="create-before-rotate-proof-0001")
         old = {
@@ -589,6 +688,75 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("api_keys"), 1)
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_rotation_confirmation_commit_acknowledgement_loss_is_retryable(self):
+        created = self._create(idem="create-before-confirm-ack-loss-0001")
+        old = {
+            "key_id": created["result"]["key_id"],
+            "organization_id": "org_alpha",
+            "project_id": "project_alpha",
+            "tenant_id": "tenant_alpha",
+            "name": "test-key",
+            "scopes": ["memories:read", "memories:write"],
+            "role": "developer",
+            "is_active": True,
+            "expires_at": created["result"]["expires_at"],
+            "owner_id": "key_actor",
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old, actor_key_id="key_actor",
+            idempotency_key="rotate-before-confirm-ack-loss-0001",
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+        confirm_kwargs = dict(
+            operation_id=pending["operation_id"],
+            replacement_key_id=replacement_id,
+            replacement_key_hash=SecurityManager.hash_secret(pending["api_key"]),
+            organization_id="org_alpha", tenant_id="tenant_alpha",
+            route="/api/auth/keys/operations/confirm",
+        )
+
+        class CommitThenRaise:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def commit(self):
+                self.connection.commit()
+                raise sqlite3.OperationalError("simulated lost confirmation commit acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        real_get_connection = self.manager._get_connection
+        calls = {"value": 0}
+
+        def get_connection():
+            calls["value"] += 1
+            connection = real_get_connection()
+            if calls["value"] == 1:
+                return CommitThenRaise(connection)
+            return connection
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "lost confirmation commit acknowledgement"):
+                self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+
+        result = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        self.assertEqual(result["status"], "ROTATED")
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {old["key_id"]: 0, replacement_id: 1})
+        self.assertEqual(
+            self._rows("SELECT outcome FROM auth_key_operations WHERE operation_id = ?", (pending["operation_id"],))[0][0],
+            "ROTATED",
+        )
+        self.assertEqual(
+            self._rows("SELECT count(*) FROM auth_audit_logs WHERE operation_id = ?", (pending["operation_id"],))[0][0],
+            2,
+        )
 
     def test_fail_closed_audit_pruning_requires_actor_and_event(self):
         self._create(idem="create-before-prune-guard-0001")
