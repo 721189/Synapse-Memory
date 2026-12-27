@@ -63,7 +63,7 @@ truncation.
 
 | | |
 |---|---|
-| **Status** | Published SDK remains 1.5.2 on PyPI (2026-12-07). Source branch `feat/dpdp-erasure-receipt` is preparing the 1.5.3 candidate with subject-scoped erasure and signed receipts; it is not yet published. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| **Status** | Published SDK remains 1.5.2 on PyPI (2026-12-07). Unpublished 1.5.3 integration candidate is tracked in draft PR #155; it includes subject-scoped erasure, signed receipts and transactional API-key lifecycle operations with idempotent recovery. No 1.5.3 tag or publication has been made. Independent security review and workload-specific validation remain outstanding. The older 1.4.0 artifact retains its original proprietary terms. |
 | **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK source candidate 1.5.3 (published PyPI remains 1.5.2) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
