@@ -3142,7 +3142,8 @@ class SecurityManager:
                 insert_sql = (
                     "INSERT INTO auth_audit_logs "
                     "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING"
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (id) DO NOTHING RETURNING id"
                 )
                 for record in batch:
                     record_id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json = record
@@ -3171,6 +3172,28 @@ class SecurityManager:
                             record_id, timestamp, key_id, tenant_id, route, action,
                             outcome, client_ip, metadata_json,
                         ))
+                        inserted = cur.fetchone()
+                        if inserted is None:
+                            # A replay is successful only when the row protected
+                            # by the current signed tenant/system scope is exactly
+                            # the event being retried. A collision in another
+                            # tenant is invisible under RLS and therefore fails
+                            # closed here as well.
+                            cur.execute(
+                                "SELECT timestamp, key_id, tenant_id, route, action, "
+                                "outcome, client_ip, metadata_json "
+                                "FROM public.auth_audit_logs WHERE id = %s",
+                                (record_id,),
+                            )
+                            existing = cur.fetchone()
+                            expected = (
+                                timestamp, key_id, tenant_id, route, action,
+                                outcome, client_ip, metadata_json,
+                            )
+                            if existing is None or tuple(existing) != expected:
+                                raise RuntimeError(
+                                    "database audit ID conflict does not match buffered event"
+                                )
             else:
                 sql = self._format_sql(
                     "INSERT INTO auth_audit_logs "
