@@ -40,15 +40,12 @@ class TestUnattributedAuditRetryMigration(unittest.TestCase):
             ),
         ])
 
-    def test_v25_is_registered_as_forward_only_schema_migration(self):
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 25)
-        self.assertEqual(MIGRATIONS[-1].version, 25)
-        self.assertEqual(
-            MIGRATIONS[-1].name,
-            "idempotent_unattributed_audit_retry",
-        )
-        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-1].postgres)
+    def test_v25_remains_registered_as_forward_only_schema_migration(self):
+        migration = next(item for item in MIGRATIONS if item.version == 25)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 26)
+        self.assertEqual(migration.name, "idempotent_unattributed_audit_retry")
+        self.assertIsNotNone(migration.sqlite)
+        self.assertIsNotNone(migration.postgres)
 
     def test_v25_replaces_function_with_exact_event_replay_validation(self):
         cursor = self._cursor()
