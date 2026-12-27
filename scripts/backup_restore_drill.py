@@ -324,7 +324,7 @@ def postgres_drill(database_url):
         cleanup_errors = []
         if creation_ambiguous:
             cleanup_errors.append(
-                "could not verify whether scratch database "
+                "scratch database creation outcome is ambiguous: could not verify whether "
                 + target_db
                 + " exists after a lost CREATE acknowledgement; inspect and remove it manually if present"
             )
