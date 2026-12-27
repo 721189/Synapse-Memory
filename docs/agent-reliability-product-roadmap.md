@@ -214,7 +214,7 @@ Tasks:
 - Run data can be exported/deleted; retention is configurable and tested; tenant boundaries are tested.
 - Release notes, migration/rollback instructions, limitations, support path, and usage/licensing terms are clear.
 
-## 6. GitHub backlog: proposed ticket order
+## 6. Delivery status and remaining backlog
 
 Create tickets in this dependency order. A ticket is not “done” because code exists: it needs tests, docs, and evidence.
 
