@@ -642,7 +642,7 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated `X-Synapse-API-Key` hash + route bucket on mutating/heavy-retrieval routes; bearer-only/anonymous callers use IP alone |
+| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated `X-Synapse-API-Key` hash + route bucket on memory mutation/heavy-retrieval and all agent-run routes; bearer-only/anonymous callers use IP alone |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
 | `REDIS_URL` | â€” | When set: distributed Redis sorted-set window across ALL replicas; unset: in-process per replica. Redis outage never fails requests |
 | `TOKEN_BUDGET_MAX` | `1500` | Default knapsack budget cap (hard limit 8000) |
