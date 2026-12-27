@@ -88,13 +88,12 @@ def m26_expired_key_recovery_cleanup_postgres(
             v_target_exists boolean;
             v_create_batch_size integer;
             v_rotation_batch_size integer;
+            v_now double precision;
         BEGIN
             IF NOT public.synapse_auth_context_valid('*') THEN
                 RAISE EXCEPTION 'signed system auth context is required'
                     USING ERRCODE = '42501';
             END IF;
-            v_create_batch_size := (p_batch_size + 1) / 2;
-
             IF p_now IS NULL
                OR p_now::text IN ('NaN', 'Infinity', '-Infinity')
                OR p_batch_size IS NULL
@@ -102,6 +101,11 @@ def m26_expired_key_recovery_cleanup_postgres(
                 RAISE EXCEPTION 'invalid recovery cleanup parameters'
                     USING ERRCODE = '22023';
             END IF;
+
+            -- The database clock is authoritative; do not let a runtime caller
+            -- advance expiry by supplying a future timestamp parameter.
+            v_create_batch_size := (p_batch_size + 1) / 2;
+            v_now := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp());
 
             -- Create envelopes are independently expirable. Lock operation rows
             -- with SKIP LOCKED so several engine replicas can run this sweep.
@@ -111,7 +115,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                  WHERE action = 'API_KEY_CREATE'
                    AND outcome = 'CREATED'
                    AND secret_ciphertext IS NOT NULL
-                   AND secret_expires_at <= p_now
+                   AND secret_expires_at <= v_now
                  ORDER BY secret_expires_at, created_at, operation_id
                  LIMIT v_create_batch_size
                  FOR UPDATE SKIP LOCKED
@@ -121,12 +125,12 @@ def m26_expired_key_recovery_cleanup_postgres(
                        secret_nonce = NULL,
                        secret_ciphertext = NULL,
                        secret_expires_at = NULL,
-                       updated_at = p_now
+                       updated_at = v_now
                  WHERE operation_id = v_operation.operation_id
                    AND action = 'API_KEY_CREATE'
                    AND outcome = 'CREATED'
                    AND secret_ciphertext IS NOT NULL
-                   AND secret_expires_at <= p_now
+                   AND secret_expires_at <= v_now
                 RETURNING * INTO v_operation;
                 IF FOUND THEN
                     INSERT INTO public.auth_audit_logs (
@@ -134,7 +138,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                         outcome, client_ip, metadata_json, operation_id
                     ) VALUES (
                         'audit_' || v_operation.operation_id || '_recovery_expired',
-                        p_now, v_operation.actor_key_id, v_operation.tenant_id,
+                        v_now, v_operation.actor_key_id, v_operation.tenant_id,
                         '/api/auth/keys/recovery-expire',
                         'API_KEY_CREATE', 'API_KEY_CREATE:RECOVERY_EXPIRED',
                         NULL,
@@ -162,7 +166,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                  WHERE action = 'API_KEY_ROTATE'
                    AND outcome = 'PENDING_CONFIRMATION'
                    AND secret_ciphertext IS NOT NULL
-                   AND secret_expires_at <= p_now
+                   AND secret_expires_at <= v_now
                  ORDER BY secret_expires_at, created_at, operation_id
                  LIMIT v_rotation_batch_size
             LOOP
@@ -193,7 +197,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                    AND action = 'API_KEY_ROTATE'
                    AND outcome = 'PENDING_CONFIRMATION'
                    AND secret_ciphertext IS NOT NULL
-                   AND secret_expires_at <= p_now
+                   AND secret_expires_at <= v_now
                  FOR UPDATE SKIP LOCKED;
                 IF NOT FOUND THEN
                     CONTINUE;
@@ -212,10 +216,10 @@ def m26_expired_key_recovery_cleanup_postgres(
                        secret_nonce = NULL,
                        secret_ciphertext = NULL,
                        secret_expires_at = NULL,
-                       updated_at = p_now
+                       updated_at = v_now
                  WHERE operation_id = v_operation.operation_id
                    AND outcome = 'PENDING_CONFIRMATION'
-                   AND secret_expires_at <= p_now
+                   AND secret_expires_at <= v_now
                 RETURNING * INTO v_operation;
                 IF FOUND THEN
                     INSERT INTO public.auth_audit_logs (
@@ -223,7 +227,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                         outcome, client_ip, metadata_json, operation_id
                     ) VALUES (
                         'audit_' || v_operation.operation_id || '_expired',
-                        p_now, v_operation.actor_key_id, v_operation.tenant_id,
+                        v_now, v_operation.actor_key_id, v_operation.tenant_id,
                         '/api/auth/keys/rotate/expire',
                         'API_KEY_ROTATE', 'API_KEY_ROTATE:EXPIRED',
                         NULL,
