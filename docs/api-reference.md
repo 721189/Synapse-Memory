@@ -38,7 +38,7 @@ compatibility shims returning identical envelopes.
 | `DELETE /api/memories/{memory_id}` | `memories:delete` | Ownership enforced |
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
-| `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
+| `POST /api/security/scrub` (+ alias) | `memories:read` | Best-effort regex-v2 pattern masking (not full DLP) |
 | `POST /api/auth/keys/create` | `admin` | Secret returned once |
 | `GET /api/auth/keys` | `admin` | Never exposes secrets |
 | `POST /api/auth/keys/revoke` | `admin` | Immediate effect |
