@@ -4,6 +4,34 @@ Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
 compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v26. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements; v26 adds scheduled physical cleanup of expired API-key recovery envelopes.
 
+## Schema v26 scheduled recovery-envelope purge
+
+- **Purpose:** schema v26 installs a bounded maintenance function that physically
+  clears expired API-key create/rotation recovery ciphertext even when callers
+  never retry the original idempotency key.
+- **Execution boundary:** the function requires the transaction-bound signed
+  system scope (`synapse_auth_context_valid('*')`), has a batch size capped at
+  1,000, and is migration-owned `SECURITY DEFINER` with
+  `search_path=pg_catalog`. Only the configured runtime role receives EXECUTE;
+  PUBLIC does not.
+- **Atomic evidence:** expired CREATE envelopes have the key ID, nonce, ciphertext
+  and recovery expiry cleared with one `API_KEY_CREATE:RECOVERY_EXPIRED` audit
+  row in the same transaction. Expired pending rotations also deactivate the
+  replacement key, transition the operation to `EXPIRED`, clear the envelope,
+  and insert `API_KEY_ROTATE:EXPIRED` atomically. The original key stays active.
+- **Concurrency:** create rows use `FOR UPDATE SKIP LOCKED`; rotation cleanup locks
+  the original key before the operation row, matching prepare/confirm lock order.
+  Multiple engine replicas can run the bounded sweep without duplicating audit
+  events or racing confirmation.
+- **Schedule and limitation:** the engine starts a bounded purge at startup and
+  repeats every five minutes, processing up to ten batches of 100 per cycle.
+  When the engine is offline or the backlog exceeds the cap, expired ciphertext
+  may persist until a later successful pass. API recovery is denied at expiry;
+  physical deletion is eventual, not guaranteed at the exact 24-hour mark.
+- **Evidence:** SQLite and live PostgreSQL tests cover abandoned CREATE envelope
+  cleanup, expired pending rotation cleanup, audit linkage, idempotent reruns,
+  and rejection of a non-system PostgreSQL context. This is engineering
+  evidence, not independent security assurance.
 ## Schema v25 durable authentication-audit replay
 
 - **Purpose:** schema v25 is a forward-only repair for the PostgreSQL
