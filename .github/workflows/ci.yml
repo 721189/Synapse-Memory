@@ -431,6 +431,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Boot the real stack, verify auth write/read, tear down
         run: python3 scripts/deploy_smoke.py
+      - name: Validate observability Compose config and required secret
+        env:
+          GRAFANA_ADMIN_PASSWORD: ci-only-not-a-real-secret
+        run: |
+          docker compose --env-file deploy/.env.example -f deploy/observability/docker-compose.yml config --quiet
 
   agent-reliability-fault-injection:
     name: Deterministic Agent Reliability Fault Injection
