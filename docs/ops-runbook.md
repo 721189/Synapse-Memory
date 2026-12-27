@@ -157,6 +157,14 @@ same request with the same idempotency key to recover the same replacement
 secret for up to 24 hours. An unconfirmed replacement is short-lived and is
 revoked after its recovery deadline; the old key remains active.
 
+Keep `SYNAPSE_API_KEY_RECOVERY_KEY` and its ID stable while any recovery
+envelope may still be retried. The current implementation accepts one active
+key ID, not a historical key ring; changing either value before the 24-hour
+recovery window expires makes an older pending envelope unrecoverable (the
+API fails closed rather than generating a different credential). Rotate this
+secret only after all outstanding recovery windows have expired, then update
+the key and ID together across every engine replica.
+
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
 ### 4b. Encryption key rotation (no silent re-encryption)
