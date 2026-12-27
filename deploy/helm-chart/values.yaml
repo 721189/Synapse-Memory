@@ -48,6 +48,7 @@ autoscaling:
 secrets:
   # Name of an existing Secret containing sensitive credentials
   # Expected keys: SYNAPSE_API_KEY, SYNAPSE_ENCRYPTION_KEY,
+  # SYNAPSE_API_KEY_RECOVERY_KEY (required to enable lifecycle recovery),
   # SYNAPSE_TENANT_CONTEXT_HMAC_KEY, SYNAPSE_APP_DB_PASSWORD,
   # REDIS_PASSWORD, GEMINI_API_KEY and/or OPENAI_API_KEY. Optional DPDP keys:
   # SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_TOMBSTONE_KEY,
@@ -62,6 +63,7 @@ secrets:
   encryptionKey: ""
   tenantContextHmacKey: ""
   apiKey: ""
+  apiKeyRecoveryKey: ""
   # Optional subject-erasure secrets. Keep old signing public keys in
   # erasureVerifyKeys while their receipts may still be retried or verified.
   subjectRefKeys: ""
@@ -105,6 +107,8 @@ engine:
 config:
   nodeEnv: "production"
   tokenBudgetMax: "1500"
+  # Nonsecret key version; must match the recovery key configured in the Secret.
+  apiKeyRecoveryKeyId: "v1"
   hybridDecayRate: "0.08"
   dbHost: "synapse-postgresql.default.svc.cluster.local"
   dbPort: "5432"
