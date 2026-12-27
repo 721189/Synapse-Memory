@@ -131,6 +131,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_API_KEY
+            # Optional secret: when absent, lifecycle recovery fails closed.
+            - name: SYNAPSE_API_KEY_RECOVERY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_API_KEY_RECOVERY_KEY
+                  optional: true
+            - name: SYNAPSE_API_KEY_RECOVERY_KEY_ID
+              value: {{ .Values.config.apiKeyRecoveryKeyId | quote }}
             - name: SYNAPSE_ALLOW_DB_FALLBACK
               value: "false"
             - name: TOKEN_BUDGET_MAX
