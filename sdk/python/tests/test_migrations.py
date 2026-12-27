@@ -132,8 +132,8 @@ class TestMigrations(unittest.TestCase):
     def test_v18_database_subject_attribution_policy_remains_registered(self):
         self.assertEqual(MIGRATIONS[-8].version, 18)
         self.assertEqual(MIGRATIONS[-8].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-6].postgres)
+        self.assertIsNotNone(MIGRATIONS[-8].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-8].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
@@ -675,7 +675,7 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (25, "future_schema", 1.0),
+                (26, "future_schema", 1.0),
             )
             conn.commit()
         finally:
