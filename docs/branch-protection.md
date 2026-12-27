@@ -1,13 +1,16 @@
-# Main branch protection and required checks
+# Main branch protection and intended release checks
 
-This document records the repository's protected-main release gate and the
-settings that maintainers must verify in GitHub. A green workflow badge alone
-does not prove that GitHub blocks a merge when a required check is missing.
+This document describes the checks maintainers should require for `main` and
+the policy settings to verify in GitHub. The checked-in workflow does not by
+itself prove that GitHub blocks a merge when a check is missing. The live
+branch-protection/ruleset configuration has not been verified from this
+repository connection; do not describe the list below as currently enforced.
 
-## Required status checks
+## Intended required status checks
 
-The `main` branch protection rule was observed to require these exact check
-contexts (verify them again in GitHub Settings before changing the workflow):
+The following check contexts are the proposed release gate. A maintainer with
+repository administration access must confirm the exact required contexts in
+GitHub Settings and record the verification date before relying on enforcement:
 
 - `Python 3.10 Tests`
 - `Python 3.11 Tests`
@@ -23,10 +26,11 @@ contexts (verify them again in GitHub Settings before changing the workflow):
 - `Split Docker Images + Compose Smoke`
 - `Secret Scan`
 
-These are the required contexts; the workflow also runs additional jobs
-including version consistency, production startup guard, deployment smoke,
-fault injection, and retrieval/semantic evaluation. Review all outcomes even
-where a job is not listed as a required status context.
+These are the intended check contexts, not verified active rules. The workflow
+also runs version consistency, production startup guard, deployment smoke,
+fault injection, and retrieval/semantic evaluation. Review every outcome even
+where a job is not configured as a required status context. If a workflow job
+is renamed or removed, update the intended list and re-verify the live policy.
 
 ## Settings to verify in GitHub
 
@@ -58,5 +62,4 @@ historical instructions for the retired `production-hardening` branch.
 5. Record the effective rule and its date in the repository's operational
    notes.
 
-GitHub policy settings are mutable. Re-check the live repository settings
-rather than assuming this document is permanently current.
+The connected repository integration may not have permission to read branch protection. A maintainer with repository administration access must verify the live rule/ruleset directly in GitHub, confirm required checks block a test PR when pending/failing, and record the effective policy and date here. GitHub policy settings are mutable; re-check after changes.
