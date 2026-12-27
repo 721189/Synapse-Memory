@@ -1,8 +1,9 @@
-# OWASP API Security Review — Synapse Memory 1.2.0
+# OWASP API Security Review — Synapse Memory source (2026-12-27)
 
-Assessment baseline against the OWASP API Security Top 10 (2023). This is a
-threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo.
+Assessment of the repository source as of 2026-12-27 against the OWASP API
+Security Top 10 (2023). This is a maintainer-authored source review, not an
+independent penetration test, certification, deployment audit, or compliance
+assessment. Validate the exact deployed commit and configuration separately.
 
 ## API1 Broken Object-Level Authorization (BOLA)
 
@@ -31,28 +32,35 @@ compliance. Each item maps to the actual control in this repo.
   revocation. Auth failures return generic `"Authentication failed."` (403) —
   no reason leakage; detail goes to the audit log. `X-Synapse-API-Key` or
   `Authorization: Bearer` accepted; secrets never in URLs or logs.
-- **Lifecycle:** create → migrate → revoke (immediate) → rotate (revoke +
-  reissue, same metadata). TTL 1–3650 days.
+- **Lifecycle:** for staged key rollout, create a replacement, distribute and
+  verify it with consumers, then revoke the old key. The `/api/auth/keys/rotate`
+  convenience endpoint creates a replacement and immediately revokes the old
+  key; it is not a staged zero-downtime operation. TTL is bounded 1–3650 days.
 - **Evidence:** auth contract tests (missing/invalid/expired/revoked/
   insufficient-scope/tenant-mismatch); `/metrics`
   `synapse_auth_failures_total`.
 
 ## API3 Broken Object Property-Level Authorization
 
-- **Control:** Pydantic schemas whitelist every field; `tenant_id` is resolved
-  server-side from the principal, never trusted from the body for non-admins.
+- **Control:** `tenant_id` is resolved server-side from the authenticated
+  principal and cannot be selected by ordinary callers through request bodies.
   Admin-only fields (key creation metadata, audit export) sit behind the
-  `admin` scope. `ttl_days`, `role`, `scopes` are range/pattern-bounded.
-- **Mass-assignment:** extra body fields are ignored by Pydantic defaults;
-  no endpoint merges raw request dicts into privileged records.
+  `admin` scope. `ttl_days`, `role`, and `scopes` have explicit bounds/allowlists.
+- **Mass-assignment:** Pydantic's extra-field policy is model-specific. Models
+  using the default configuration may ignore unknown fields, while the
+  agent-run event/request models configured with `extra=forbid` reject them.
+  Do not infer that every API model rejects unexpected fields.
 
 ## API4 Unrestricted Resource Consumption
 
 - **Control:** content ≤32000 chars; query ≤8000; bulk ≤100 items + 500KB
   total (413); `max_token_budget` capped 1–8000 (packer hard cap 8000); list
-  `limit` clamped 1–200; audit export ≤20000; rate limit 120 req/min per
-  key+path (Redis-distributed when `REDIS_URL` set, in-process otherwise,
-  429 + metric).
+  `limit` clamped 1–200; audit export ≤20000; rate limit defaults to 120
+  requests per 60 seconds. Buckets use client IP plus a truncated SHA-256 of
+  the API key (or IP alone for anonymous requests) and the request path; all
+  `/api/agent-runs` paths share one bucket. Redis is shared across replicas
+  when `REDIS_URL` is reachable; otherwise each process falls back to an
+  in-process limiter. Rejections return 429 and increment a metric.
 - **Evidence:** `test_load_resilience.py` (1000-row corpus, 100-item bulk,
   HTTP read/write bursts); contract tests for oversize payloads.
 
@@ -71,12 +79,15 @@ compliance. Each item maps to the actual control in this repo.
 
 ## API6 Unrestricted Access to Sensitive Business Flows
 
-- **Assessment:** bulk ingest, key rotation, GDPR delete, audit prune are the
-  sensitive flows. Each is scope-gated, rate-limited, and audited
-  (`MEMORIES_CLEAR`, `GDPR_RIGHT_TO_BE_FORGOTTEN_DELETE`,
-  `AUDIT_RETENTION_PRUNE`). GDPR delete returns the real `deleted_count`.
-- **Note:** no CAPTCHA/step-up auth ships — operator should front
-  destructive admin flows with their IdP/MFA at the gateway layer.
+- **Assessment:** destructive memory operations, bulk ingestion, key
+  management, GDPR deletion, and audit retention are sensitive flows and are
+  scope-gated. The HTTP rate limiter covers mutating/heavy memory and agent-run
+  paths; it does **not** apply to the `/api/auth/*` key-management/audit routes
+  or `/api/security/gdpr-delete` unless an upstream gateway adds a limit.
+  Audit logging is buffered by default, so a response is not a durable audit
+  commit receipt. GDPR deletion returns the affected memory count.
+- **Note:** no CAPTCHA or step-up auth ships. Front destructive/admin flows
+  with IdP/MFA and upstream rate controls where the deployment requires them.
 
 ## API7 Server-Side Request Forgery (SSRF)
 
@@ -106,8 +117,9 @@ compliance. Each item maps to the actual control in this repo.
   from a line-by-line audit of `fastapi_server.py`. Gateway exposes
   `/api/health` (liveness) vs `/api/ready` (engine-backed readiness) so
   probes never confuse the inventory.
-- **Action:** re-audit the doc on every release that adds a route; CI does
-  not yet diff routes against the doc (recommended follow-up job).
+- **Action:** re-audit the inventory whenever a route is added or changed. CI
+  does not yet automatically diff FastAPI routes against the Markdown contract;
+  this remains a recommended documentation-drift check.
 
 ## API10 Unsafe Consumption of APIs
 
@@ -124,5 +136,5 @@ compliance. Each item maps to the actual control in this repo.
 - Independent penetration test before storing regulated data (recommended,
   not yet commissioned).
 - Route-vs-doc drift detection in CI (recommended job).
-- Role-gated RLS admin path (implementing v1.3.0 fix recorded in `SECURITY.md`).
+- Independent security/penetration test and deployment-specific review before storing regulated data.
 - Step-up auth / MFA for destructive admin flows (operator IdP concern).
