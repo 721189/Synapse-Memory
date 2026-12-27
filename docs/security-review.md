@@ -85,7 +85,12 @@ assessment. Validate the exact deployed commit and configuration separately.
   paths; it does **not** apply to the `/api/auth/*` key-management/audit routes
   or `/api/security/gdpr-delete` unless an upstream gateway adds a limit.
   Audit logging is buffered by default, so a response is not a durable audit
-  commit receipt. GDPR deletion returns the affected memory count.
+  commit receipt. The elapsed 2-second flush threshold is evaluated only when
+  another event is appended; there is no independent timer, and a process crash
+  can lose an idle pending buffer. PR #158 hardens retries after a flush is
+  attempted, but does not close the pre-flush loss window. P1 issue [#150](https://github.com/721189/Synapse-Memory/issues/150)
+  tracks the required transactionally coherent API-key lifecycle evidence and
+  retry-safe recovery protocol. GDPR deletion returns the affected memory count.
 - **Note:** no CAPTCHA or step-up auth ships. Front destructive/admin flows
   with IdP/MFA and upstream rate controls where the deployment requires them.
 
