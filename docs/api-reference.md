@@ -304,10 +304,14 @@ was synchronously committed to the database.
   Redis sorted-set window when `REDIS_URL` is set, per-process otherwise.
   429 envelope: `{"success": false, "error": "Rate limit exceeded. Retry after
   60s.", "request_id": "..."}`.
-- **Idempotency** — `DELETE` is idempotent; agent-run event uploads use stable
-  event IDs for deduplication. `POST /query` updates access metadata and should
-  not be blindly retried after an ambiguous failure. Key rotation is
-  non-idempotent: it issues a new secret and immediately revokes the old key.
+- **Idempotency (published 1.5.2 / current `main`)** — `DELETE` is idempotent;
+  agent-run event uploads use stable event IDs for deduplication. `POST /query`
+  updates access metadata and should not be blindly retried after an ambiguous
+  failure. Key rotation on this release line is non-idempotent: it issues a new
+  secret and immediately revokes the old key. The unreleased 1.5.3 candidate in
+  PR #155 proposes `Idempotency-Key` recovery and prepare/confirm rotation; do
+  not rely on that protocol until it is merged, independently reviewed and
+  published.
 - **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
   blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
   gateway → engine.
@@ -318,7 +322,7 @@ was synchronously committed to the database.
 ## Security notes
 
 - `SYNAPSE_ENCRYPTION_KEY` never logged or returned. Keep the exact key stable for existing encrypted data; no supported in-place data-key rotation utility currently ships.
-- **Audit durability:** ordinary security audit calls are buffered in process memory. A flush is attempted when the batch reaches 50 entries or when the 2-second flush interval has elapsed and another audit event is appended; there is no periodic timer for an otherwise idle buffer. Graceful shutdown attempts a final flush. Abrupt termination can lose the pending batch. The library has a `force_flush=True` option for callers that need a commit result, but the HTTP route handlers currently use the default buffered path; an HTTP response is not a durable-commit receipt.
+- **Audit durability on published 1.5.2 / current `main`:** ordinary security audit calls are buffered in process memory. A flush is attempted when the batch reaches 50 entries or when the 2-second flush interval has elapsed and another audit event is appended; there is no periodic timer for an otherwise idle buffer. Graceful shutdown attempts a final flush. Abrupt termination can lose the pending batch. The library has a `force_flush=True` option for callers that need a commit result, but the HTTP route handlers on this release line use the default buffered path; an HTTP response is not a durable-commit receipt. PR #155 contains an unreleased transactional API-key lifecycle candidate; it does not change the published 1.5.2 behavior.
 - Tenant isolation via PostgreSQL RLS (pgvector) + `resolve_tenant()`.
   Cross-tenant resource-ID access is rejected (403).
 - Fail-closed: engine refuses to start with missing schema
