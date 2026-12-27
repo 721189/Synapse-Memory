@@ -1,55 +1,87 @@
 # Release checklist
 
-`main` is protected: changes land through a pull request with review and green
-CI. A commit on `main` is **not** a release — a release exists only when all of
-the artifacts below carry the same version and the tests for that commit passed.
+A merge to `main` is a source-code change, not a product release. A release
+must identify the exact source commit and independently verify the SDK,
+container images, Helm chart, and registry metadata that are actually
+distributed.
 
-## Version map (must match)
+## Version tracks (do not force them to share one number)
 
-| Artifact | File |
-|---|---|
-| Python SDK | `sdk/python/pyproject.toml` → `version` |
-| Runtime string | `sdk/python/synapse_memory/__init__.py` → `__version__` |
-| SDK client/API strings | `client.py` → `SDK_VERSION`; FastAPI `version` in `api/fastapi_server.py`; `sdk/python/setup.py` |
-| Workspace manifest | `pyproject.toml` (root) → `version` |
-| Gateway package | `package.json` → `version` |
-| Engine/gateway images | `deploy/docker-compose.yml` → `GATEWAY_VERSION` default |
-| Helm chart | `deploy/helm-chart/Chart.yaml` → `version` (chart) and `appVersion` (code) |
-| Documentation | `README.md` version badge and compatibility table |
-| Changelog | `CHANGELOG.md` — a dated `## x.y.z` section |
+| Surface | Current published/default value | Source of truth | Release rule |
+|---|---|---|---|
+| Python SDK / PyPI distribution `synapse-memory-engine` | **1.5.2**, published 2026-12-07 | `sdk/python/pyproject.toml` plus runtime/client/OpenAPI version fields | The `vX.Y.Z` SDK release tag must match the SDK version exactly. |
+| HTTP API compatibility | **v1** | FastAPI/OpenAPI contract | Bump only for a breaking API contract change. |
+| Gateway Node package | **1.3.1** | `package.json` | Independent Node package/image track. |
+| Engine and gateway container defaults | **v1.3.1** | `deploy/docker-compose.yml`, Helm image defaults | Publish and verify image digests/tags separately; PyPI publishing does not build or publish images. |
+| Helm chart | **0.3.0** (appVersion **1.3.1**) | `deploy/helm-chart/Chart.yaml` | Chart version tracks chart changes; appVersion tracks the deployed application tag. |
+| Database schema | **v7** | `sdk/python/synapse_memory/core/migrations.py` | Forward-only migrations; test upgrade from the oldest supported schema and fresh install. |
+| Changelog | Latest released SDK entry **1.5.2** | `CHANGELOG.md` | Add an Unreleased section for merged, not-yet-published changes. |
+
+The 1.5.2 PyPI artifact predates changes subsequently merged to `main`.
+Do not claim those later source changes are in the published wheel. The image
+defaults also lag the SDK version; don't imply that a PyPI release retags
+container images.
 
 ## Steps
 
-1. **CI green on the exact commit.** Every job in *Synapse CI/CD Matrix
-   Pipeline* must pass, including `Python PGVector Integration Tests` (live
-   Postgres + non-owner runtime role), the synthetic 3,072-dimensional halfvec HNSW
-   integration test, `Split Docker Images + Compose Smoke`, and a fresh-database
-   deployment smoke from empty volumes.
-   A red run means no release, regardless of what the README says.
-2. **Version bump** in every row of the table above; add a dated `CHANGELOG.md`
-   section describing user-visible changes and any migration notes.
-3. **Tag** `vX.Y.Z` and push the tag (`git tag -s vX.Y.Z && git push origin vX.Y.Z`).
-4. **Publish** the SDK via the `publish-pypi.yml` workflow (trusted publishing),
-   and build/push the engine + gateway images with matching `vX.Y.Z` tags.
-5. **Verify the published artifact**, not the working tree:
-   `pip install synapse-memory-engine==X.Y.Z` in a clean venv and run
-   `python -c "import synapse_memory; print(synapse_memory.__version__)"`.
-   Confirm the release workflow's built-wheel MCP stdio smoke passed before
-   publication. Then set `SYNAPSE_MCP_EXPECTED_VERSION` in
-   `.github/workflows/mcp-package-smoke.yml` to `X.Y.Z` and run the published
-   package smoke workflow; it must verify both console-script aliases and all
-   six tool names/input schemas from the PyPI artifact.
-6. **Verify official MCP Registry publication.** Confirm the tag-triggered
-   `publish-mcp-registry.yml` run succeeds and the registry entry reports
-   `X.Y.Z` with the matching `synapse-memory-engine[mcp]==X.Y.Z` runtime pin.
-7. **Create the GitHub release** referencing the changelog section, then confirm
-   the release page lists the tag and the assets.
-8. **Only then** update README, website and docs to call the version released.
+1. **Audit the exact source commit.** Check the diff, migration compatibility,
+   API contract, security boundaries, documentation, and release notes. Confirm
+   no secret, local database, or generated customer data is included.
+2. **Pass the protected-branch checks on the exact commit.** The current main
+   rule requires the Python 3.10/3.11/3.12 test and lint jobs, Python PGVector
+   integration, Node 20/22 builds, Docker validation, split-image build and
+   scans, Helm validation, and secret scan. The CI workflow also runs
+   production-startup, Compose deployment, deterministic fault-injection,
+   and retrieval/semantic benchmark jobs; review their outcomes too.
+   A pending, cancelled, skipped-required, or red required check is not green.
+3. **Review migration and recovery paths.** Test a fresh schema-v7 install and
+   upgrade from each supported prior schema. Verify RLS/runtime-role
+   invariants, backup/restore, and the exact encryption-key recovery procedure.
+   No in-place data-encryption-key rotation command currently ships.
+4. **Bump only the version tracks being released.** Update the SDK version
+   fields together when publishing a Python package; independently update
+   Node package/image and Helm chart versions when publishing those artifacts.
+   Add dated changelog notes and explicit migration/deployment warnings.
+5. **Tag the SDK release only after main CI succeeds on that exact SHA.**
+
+   ```bash
+   VERSION=X.Y.Z
+   git tag -s "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
+   git push origin "v${VERSION}"
+   ```
+
+   `publish-pypi.yml` verifies that the tag equals the SDK package version,
+   points to the exact current `main` commit, and has a successful CI run for
+   that SHA. It builds/tests the SDK and publishes through PyPI trusted
+   publishing (GitHub OIDC).
+6. **Verify the published wheel, not the checkout.** Install
+   `synapse-memory-engine==X.Y.Z` in a clean venv, check
+   `synapse_memory.__version__`, and run the published-package MCP stdio
+   smoke. Verify the matching PyPI files and metadata.
+7. **Publish and verify MCP Registry metadata.** The tag-triggered
+   `publish-mcp-registry.yml` workflow waits for the exact PyPI version,
+   validates `server.json`, then publishes the metadata with OIDC. The MCP
+   Registry stores server metadata; it does not host the wheel.
+8. **Container release is separate.** The repository CI builds and scans
+   engine/gateway images but does not contain a container-image publishing
+   workflow. Use the approved image release process, record immutable digests,
+   verify both images, and update Compose/Helm defaults deliberately.
+9. **Create the GitHub release** referencing the changelog entry and exact
+   commit. Verify the release page and published artifacts.
+10. **Update documentation only with evidence.** Distinguish source-main
+    behavior from published package/image behavior. Document known limitations,
+    upgrade steps, rollback constraints, supported schema levels, and
+    independently verified performance/security results.
 
 ## Documentation honesty rules
 
-- Do not claim "CI green", "P0–P2 complete" or "production hardened" for a
-  commit whose pipeline is red.
-- Do not describe a fix as released before the tag and artifacts exist.
-- Capacity and performance claims must cite `docs/capacity.md` or a benchmark
-  artifact committed to the repository, never an assumption.
+- Do not claim "CI green", "production hardened", "compliant", or "P0–P2
+  complete" based only on source inspection or a partial/cancelled pipeline.
+- Do not describe a source fix as released before the corresponding artifact
+  contains it.
+- Do not imply the PyPI workflow also publishes Docker images.
+- Do not advertise encryption-key rotation, complete PII/DLP coverage,
+  automatic retention, framework-wide tracing, or verified agent outcomes
+  unless the implementation and tests actually provide them.
+- Capacity/performance claims must cite a committed benchmark artifact and
+  state its hardware, data shape, settings, and limitations.
