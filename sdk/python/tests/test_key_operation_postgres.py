@@ -378,6 +378,74 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_revoke_commit_acknowledgement_loss_recovers_original_result(self):
+        created = self._create("postgres-create-before-revoke-ack-0001")
+        key_id = created["result"]["key_id"]
+        original_get = self.manager._get_connection
+        original_return = self.manager._return_connection
+        acknowledgement_lost = False
+
+        class LostCommitAcknowledgement:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def commit(self):
+                nonlocal acknowledgement_lost
+                self.connection.commit()
+                if not acknowledgement_lost:
+                    acknowledgement_lost = True
+                    raise psycopg2.OperationalError(
+                        "simulated lost PostgreSQL revoke commit acknowledgement"
+                    )
+
+        def get_connection():
+            return LostCommitAcknowledgement(original_get())
+
+        def return_connection(connection):
+            if isinstance(connection, LostCommitAcknowledgement):
+                original_return(connection.connection)
+            else:
+                original_return(connection)
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection), \
+             patch.object(self.manager, "_return_connection", side_effect=return_connection):
+            result = self.manager.revoke_api_key_operation(
+                key_id=key_id,
+                organization_id=self.organization_id,
+                tenant_id=self.tenant_id,
+                actor_key_id=self.actor_key_id,
+                idempotency_key="postgres-revoke-commit-ack-lost-0001",
+                route="/api/auth/keys/revoke",
+            )
+
+        self.assertTrue(acknowledgement_lost)
+        self.assertTrue(result["replayed"])
+        self.assertEqual(result["status"], "REVOKED")
+        key_state = self._admin_rows(
+            "SELECT is_active FROM public.api_keys WHERE key_id = %s", (key_id,)
+        )[0][0]
+        self.assertEqual(key_state, 0)
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations "
+                "WHERE actor_key_id = %s AND idempotency_hash = %s",
+                (self.actor_key_id, SecurityManager._idempotency_digest(
+                    "postgres-revoke-commit-ack-lost-0001"
+                )),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE action = 'API_KEY_REVOKE' AND key_id = %s", (self.actor_key_id,)
+            )[0][0],
+            1,
+        )
+
     def test_revoke_and_audit_commit_in_one_transaction(self):
         created = self._create("postgres-create-before-revoke-0001")
         key_id = created["result"]["key_id"]
