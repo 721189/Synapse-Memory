@@ -178,8 +178,9 @@ accept a new create/rotate request. Update the Secret's key and ID together,
 roll out all engine replicas, and verify every replica reports the new key ID.
 Do not reopen create/rotate traffic until the rollout is complete and no old-key
 replica remains. Keep the old key available in a secure recovery backup until
-all old-key recovery windows have expired; the current single-key-ID runtime
-cannot decrypt envelopes after the active key ID changes.
+all envelopes encrypted under it have been physically purged and the cleanup
+worker has drained its backlog. The current single-key-ID runtime cannot
+decrypt envelopes after the active key ID changes.
 
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
