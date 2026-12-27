@@ -819,7 +819,7 @@ flowchart TD
         SHA["Actions pinned to full commit SHAs"]
         BANDIT["bandit + Trivy (CRITICAL,HIGH)"]
         SECRET["TruffleHog secret scan (base/head)"]
-        BP["Branch protection: required checks + CODEOWNERS"]
+        BP["Branch protection: required checks + configured review policy"]
     end
     L1 --> L2 --> L3 --> L4
 ```
@@ -835,7 +835,7 @@ flowchart TD
 | Least privilege | `provision_db_roles.py`: DML-only runtime role, invariant fails the build | `test_db_role_provisioning.py` |
 | Encryption at rest | Fernet field-level on `content` (+ `content_plain` search projection) | `test_encryption.py` |
 | PII | Best-effort regex-v2 pattern masking: emails, phones, SSNs, cards, `sk-*`, Aadhaar, PAN; not full DLP | `test_p0_safety_regressions.py` |
-| GDPR | `POST /api/security/gdpr-delete` â€” per-tenant hard delete, audited count | contract tests |
+| GDPR | `POST /api/security/gdpr-delete` â€” per-tenant hard delete; audit event is buffered by default | contract tests |
 | Abuse control | Redis distributed sliding-window limiter; 429s metricized | `test_rate_limit.py` |
 | Secrets hygiene | TruffleHog on push/PR (base..head), SHA-pinned actions | CI `secret-scan` job |
 | Vulnerabilities | bandit (Python), Trivy CRITICAL+HIGH (images), mypy strict typing | CI matrix |
@@ -901,7 +901,7 @@ Reproducible Retrieval Benchmark, and Semantic Retrieval + Packing Evaluation.
 Matrix expansion and optional workflows can change the total job count; use
 the Actions run for the exact commit as the source of truth.
 
-### Local gates (mirror CI exactly)
+### Local gates (core subset; CI remains authoritative)
 
 ```bash
 pip install -r requirements-dev.txt && pip install -e "sdk/python[all,dev]"
@@ -910,7 +910,11 @@ PYTHONPATH=sdk/python pytest sdk/python/tests -v      # unit + integration tests
 flake8 sdk/python/synapse_memory scripts --config=setup.cfg
 mypy sdk/python/synapse_memory --config-file=setup.cfg
 bandit -r sdk/python/synapse_memory scripts -s B101,B104,B105,B110,B310,B311,B608
+python scripts/check_version_consistency.py
+python scripts/validate_docs.py
 npm ci && npm run lint && npm run build
+
+# PostgreSQL, Docker, Helm, secret scans and benchmark gates run in GitHub Actions.
 ```
 
 ### Test suite map
