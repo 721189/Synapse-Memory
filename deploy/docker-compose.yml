@@ -22,6 +22,9 @@ services:
       - SYNAPSE_REQUIRE_REDIS_TLS=${SYNAPSE_REQUIRE_REDIS_TLS:-false}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
       - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
+      # Optional until durable one-time API-key recovery is enabled.
+      - SYNAPSE_API_KEY_RECOVERY_KEY=${SYNAPSE_API_KEY_RECOVERY_KEY:-}
+      - SYNAPSE_API_KEY_RECOVERY_KEY_ID=${SYNAPSE_API_KEY_RECOVERY_KEY_ID:-v1}
       - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
       # Optional subject-erasure controls. The signing private key remains in
       # the engine process; verification keys are public and keyed by signing ID.
