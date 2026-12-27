@@ -1715,6 +1715,7 @@ class SecurityManager:
             raise
         finally:
             self._return_connection(conn)
+
     def _record_key_operation(self, cur: Any, operation: Dict[str, Any]) -> Dict[str, Any]:
         allowed_outcomes = {
             "API_KEY_CREATE": {"CREATED"},
