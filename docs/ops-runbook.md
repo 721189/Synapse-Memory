@@ -126,7 +126,7 @@ windows are operator policy.
 ### 4d. Rate limiting
 
 `RATE_LIMIT_PER_MIN` (default 120, window `RATE_LIMIT_WINDOW_SECONDS` default
-60s) covers mutating + heavy retrieval paths (`/ingest`, `/api/memories*`,
+60s) covers memory mutation/heavy retrieval paths and all agent-run methods (`/ingest`, `/api/memories*`,
 `/query`, `/api/retrieval*`, `/api/agent-runs*`); rejections are HTTP 429 and increment
 `synapse_rate_limit_rejections_total`. With reachable `REDIS_URL`, a Redis
 sorted-set Lua sliding window enforces limits across ALL replicas; on Redis
