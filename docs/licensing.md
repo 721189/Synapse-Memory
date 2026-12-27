@@ -48,8 +48,8 @@ This is a dated historical snapshot, not an inventory of the current 2026-12-27
 main branch. Re-run the resolved inventory workflow for the exact commit and
 review the attached artifact before making current distribution claims.
 
-The checked-in `package-lock.json` currently contains 275 package entries with
-a populated `license` field. Its raw metadata groups as follows:
+At the 2026-10-30 snapshot, `package-lock.json` contained 275 package entries
+with a populated `license` field. Its raw metadata groups as follows:
 
 | License expression | Package entries |
 |---|---:|
