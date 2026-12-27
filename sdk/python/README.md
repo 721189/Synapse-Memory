@@ -107,7 +107,7 @@ Use `call_tool_with_retry(..., retry_safe=True)` only when the operation is idem
 
 Trace persistence is an explicit opt-in operation. The event contract is versioned (schema_version=1) and records only run lifecycle metadata, tool name/status, a per-run keyed argument fingerprint, typed failure reasons, and retrieval evidence. It does not record prompts, raw tool arguments, tool results, memory content, or the retrieval query. Retrieval evidence must be supplied by the application from its own retrieval/packing pipeline; Synapse does not silently instrument arbitrary framework calls or automatically attach every /query response to a run.
 
-To persist a completed SynapseRun, use a key with agent-runs:read and agent-runs:write scopes, plus agent-runs:delete only when deletion is needed:
+To upload a completed SynapseRun, use a key with the `agent-runs:write` scope. Listing/reading traces requires `agent-runs:read`; deletion requires `agent-runs:delete`.
 
 ~~~python
 from synapse_memory import RunPolicy, SynapseClient, SynapseRun
