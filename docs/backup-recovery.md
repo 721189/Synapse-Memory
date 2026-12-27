@@ -122,7 +122,7 @@ URI user-info or a password query parameter because pg_dump and psql receive
 DSNs in process arguments. Use a mode-0600 libpq password file instead.
 The wildcard database field in .pgpass is needed because the drill restores
 into a newly generated scratch database name.
-In \`.pgpass\`, escape a colon as \`\\:\` and a backslash as \`\\\\\`.
+In `.pgpass`, escape a colon as `\:` and a backslash as `\\`.
 Keep the file owner-readable only.
 
 - The **SQLite drill** creates synthetic records, backs up and restores a
