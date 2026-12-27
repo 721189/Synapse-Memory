@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **MCP server hardening and marketplace readiness:** fail startup when `SYNAPSE_API_KEY` is missing or blank; declare explicit MCP read/write annotations for all six tools; disclose that retrieval increments access metadata and memory creation writes with `unverified` trust; add authorization, configuration, schema, and published-package smoke coverage. No destructive or trust-elevation tools are exposed.
+
+- **Open-core licensing:** license the current Synapse Memory developer repository and Python SDK source under Apache License 2.0; include the license in SDK distributions and define separate terms for future managed-cloud/enterprise services. This change applies only to repository revisions and package artifacts that include it; previously published versions and tagged releases retain their existing license terms.
+
+- **Agent run trace inspector:** add a tenant-scoped dashboard view for run status/duration, chronological tool/retrieval/verification events, memory provenance and packing evidence, partial trace pagination, and metadata-allowlisted redacted JSON export. Gateway proxy forwards caller credentials to the engine; raw content remains unavailable by design.
+- **Agent fault-injection runtime:** add explicit idempotent-only bounded transient retries, retry-blocked trace events for ambiguous writes, independent tool postcondition verification, interruption-state regressions, and a deterministic ten-scenario report harness.
+- **Memory trust boundary:** require the explicit `memories:trust` scope to assign medium/high/authoritative provenance; broad memory-admin scope does not imply trust elevation.
+- **Temporal retrieval and retraction:** filter future-observed, not-yet-valid, expired, superseded, and retracted memories before ranking/packing; add as-of retrieval and tenant-scoped audited retraction.
+- **Automatic retrieval evidence correlation:** optionally attach `/query` to an active run via `run_id`, requiring `agent-runs:write`; persist ranked IDs, score components, token costs, packing outcomes, safe provenance, and the as-of boundary without query or memory text.
+- **Protected run constraints:** preserve bounded caller-supplied goals, authorization, safety, and invariant context in a separate required section; reserve its estimated token cost before packing optional memories, reject over-budget requests with HTTP 422, and record only constraint count/token cost in run traces.
+
+- **Memory provenance foundation:** add schema v7 source, observation-time, validity-window, trust-classification, supersession-reason, and retraction metadata for SQLite and PostgreSQL; temporal filtering and tenant-scoped soft retraction are now enforced by retrieval APIs.
+- **Audit and erasure hardening (unreleased source changes):** persist allow-listed audit metadata, provide an explicit force-flush result for direct library callers, redact erased subject identifiers from audit outcomes, and add commit-failure/redaction regressions. Normal HTTP audit calls remain buffered; this is not a compliance certification or proof that every response waits for an audit commit.
+- **Gateway runtime and supply-chain hardening:** update Vite to 8.4.6, keep build tools out of the production dependency set, and dynamically import Vite only in development so the pruned production gateway starts correctly.
+- **Operational safety:** make the PostgreSQL backup/restore drill use a unique scratch database, never drop a fixed/shared database, and report skipped verification honestly.
+- **Documentation maintenance:** align the API/security/operations/release docs with SDK 1.5.2 publication, schema v7, independent container version tracks, and current security/PII/audit limitations.
+
 ## 1.5.2 — MCP server hardening and marketplace readiness
 
 - Fail closed before starting the MCP stdio server when `SYNAPSE_API_KEY` is missing or blank.
@@ -21,25 +40,6 @@
 
 - **MCP server integration:** add an optional Python 3.11+ stdio MCP server backed by the authenticated Synapse HTTP API, with tenant-bound memory tools and metadata-only agent-run inspection. The `synapse-mcp` entry point and `mcp` extra are included in the SDK distribution; trust elevation and destructive operations are intentionally excluded.
 - **Distribution metadata:** align SDK, legacy setup, client, OpenAPI, and workspace versions at 1.5.0. The package README carries the official MCP Registry ownership marker. Registry publication remains a separate step after the PyPI artifact is released.
-
-## Unreleased
-
-- **MCP server hardening and marketplace readiness:** fail startup when `SYNAPSE_API_KEY` is missing or blank; declare explicit MCP read/write annotations for all six tools; disclose that retrieval increments access metadata and memory creation writes with `unverified` trust; add authorization, configuration, schema, and published-package smoke coverage. No destructive or trust-elevation tools are exposed.
-
-- **Open-core licensing:** license the current Synapse Memory developer repository and Python SDK source under Apache License 2.0; include the license in SDK distributions and define separate terms for future managed-cloud/enterprise services. This change applies only to repository revisions and package artifacts that include it; previously published versions and tagged releases retain their existing license terms.
-
-- **Agent run trace inspector:** add a tenant-scoped dashboard view for run status/duration, chronological tool/retrieval/verification events, memory provenance and packing evidence, partial trace pagination, and metadata-allowlisted redacted JSON export. Gateway proxy forwards caller credentials to the engine; raw content remains unavailable by design.
-- **Agent fault-injection runtime:** add explicit idempotent-only bounded transient retries, retry-blocked trace events for ambiguous writes, independent tool postcondition verification, interruption-state regressions, and a deterministic ten-scenario report harness.
-- **Memory trust boundary:** require the explicit `memories:trust` scope to assign medium/high/authoritative provenance; broad memory-admin scope does not imply trust elevation.
-- **Temporal retrieval and retraction:** filter future-observed, not-yet-valid, expired, superseded, and retracted memories before ranking/packing; add as-of retrieval and tenant-scoped audited retraction.
-- **Automatic retrieval evidence correlation:** optionally attach `/query` to an active run via `run_id`, requiring `agent-runs:write`; persist ranked IDs, score components, token costs, packing outcomes, safe provenance, and the as-of boundary without query or memory text.
-- **Protected run constraints:** preserve bounded caller-supplied goals, authorization, safety, and invariant context in a separate required section; reserve its estimated token cost before packing optional memories, reject over-budget requests with HTTP 422, and record only constraint count/token cost in run traces.
-
-- **Memory provenance foundation:** add schema v7 source, observation-time, validity-window, trust-classification, supersession-reason, and retraction metadata for SQLite and PostgreSQL; temporal filtering and tenant-scoped soft retraction are now enforced by retrieval APIs.
-- **Audit and erasure hardening (unreleased source changes):** persist allow-listed audit metadata, provide an explicit force-flush result for direct library callers, redact erased subject identifiers from audit outcomes, and add commit-failure/redaction regressions. Normal HTTP audit calls remain buffered; this is not a compliance certification or proof that every response waits for an audit commit.
-- **Gateway runtime and supply-chain hardening:** update Vite to 8.4.6, keep build tools out of the production dependency set, and dynamically import Vite only in development so the pruned production gateway starts correctly.
-- **Operational safety:** make the PostgreSQL backup/restore drill use a unique scratch database, never drop a fixed/shared database, and report skipped verification honestly.
-- **Documentation maintenance:** align the API/security/operations/release docs with SDK 1.5.2 publication, schema v7, independent container version tracks, and current security/PII/audit limitations.
 
 ## 1.4.0 — released 2026-10-30
 
