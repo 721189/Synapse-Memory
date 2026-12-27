@@ -186,6 +186,71 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 route="/api/auth/keys/create",
             )
 
+    def test_create_commit_acknowledgement_loss_recovers_same_secret(self):
+        original_get = self.manager._get_connection
+        original_return = self.manager._return_connection
+        calls = 0
+
+        class LostCommitAcknowledgement:
+            def __init__(self, connection):
+                self.connection = connection
+                self.raised = False
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def commit(self):
+                self.connection.commit()
+                if not self.raised:
+                    self.raised = True
+                    raise psycopg2.OperationalError(
+                        "simulated lost PostgreSQL commit acknowledgement"
+                    )
+
+        def get_connection():
+            nonlocal calls
+            calls += 1
+            connection = original_get()
+            # First connection is the idempotency preflight; wrap only the
+            # mutation transaction so its real COMMIT succeeds before the
+            # acknowledgement is deliberately lost.
+            if calls == 2:
+                return LostCommitAcknowledgement(connection)
+            return connection
+
+        def return_connection(connection):
+            if isinstance(connection, LostCommitAcknowledgement):
+                original_return(connection.connection)
+            else:
+                original_return(connection)
+
+        with patch.object(self.manager, "_get_connection", side_effect=get_connection), \
+             patch.object(self.manager, "_return_connection", side_effect=return_connection):
+            result = self._create("postgres-create-commit-ack-lost-000001")
+
+        self.assertTrue(result["replayed"])
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (result["operation_id"],),
+            )[0][0],
+            1,
+        )
+
     def test_create_retry_after_new_manager_instance_recovers_same_secret(self):
         idem = "postgres-restart-operation-000001"
         first = self._create(idem)
