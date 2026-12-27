@@ -269,7 +269,7 @@ flowchart TD
 | `DecayEngine` | Ebbinghaus forgetting curve Ã— usage strength | O(1) per node | `relevance Ã— e^(âˆ’t/S)` with **`S = R Ã— D` composition** (retention Ã— access); `S = 86400 Ã— (1 + access_count Ã— 0.45)`; floor at 0.10; RLAIF feedback adjusts confidence |
 | `Deduplicator` | Two-stage: lexical screen â†’ dense verify | O(n) per insert | Jaccard token overlap prefilter, cosine â‰¥ 0.85 confirms; merges confidence + supersede chain instead of discarding |
 | `SecurityManager` | SHA-256 key hashing + Fernet + scope RBAC | O(1) per request | Keys hashed at rest; scopes include `memories:read/write/delete/trust`, `agent-runs:read/write/delete`, and `admin`; tenant is resolved from the authenticated principal; a tenant-bound key may only assert its own tenant via `X-Tenant-ID`, while only `platform_admin` may explicitly select another tenant; security audit events are buffered (see `SECURITY.md` for durability limits) |
-| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per client IP + truncated API-key hash + route bucket (tunable); all agent-run paths share one bucket; Redis outage degrades to per-replica windows |
+| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per client IP + truncated `X-Synapse-API-Key` hash + route bucket (tunable); bearer-only/anonymous callers use IP alone; all agent-run paths share one bucket; Redis outage degrades to per-replica windows |
 | `ThreadedConnectionPool` | Thread-safe pool with acquire timeout | O(1) | Rollback-on-return (no transaction leakage); `pool_stats()` exported to `/metrics`; ThreadedConnectionPool for multi-worker safety |
 | `PGVectorMemoryStore` | pgvector + HNSW + `FORCE ROW LEVEL SECURITY` | index-assisted | Explicit `tenant_id` predicate **in addition to** RLS; fail-closed on errors; migrate-then-run aware (`apply_schema=False`) |
 | `SQLiteMemoryStore` | File-backed SQLite | O(n) | Single-node development only; app-level tenant scoping; same encryption and dedup contracts |
@@ -642,7 +642,7 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated API-key hash + route bucket on mutating/heavy-retrieval routes; all agent-run paths share one bucket |
+| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated `X-Synapse-API-Key` hash + route bucket on mutating/heavy-retrieval routes; bearer-only/anonymous callers use IP alone |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
 | `REDIS_URL` | â€” | When set: distributed Redis sorted-set window across ALL replicas; unset: in-process per replica. Redis outage never fails requests |
 | `TOKEN_BUDGET_MAX` | `1500` | Default knapsack budget cap (hard limit 8000) |
