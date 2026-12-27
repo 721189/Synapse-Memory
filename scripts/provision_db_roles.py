@@ -1284,6 +1284,7 @@ def provision(dsn, runtime_role, admin_role, runtime_password, admin_password,
                     "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
                     "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
                     "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
+                    "public.synapse_auth_purge_expired_key_recovery_secrets(double precision,integer)",
                 )
                 for signature in lifecycle_functions:
                     function_row = _fetchone(
