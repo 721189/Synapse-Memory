@@ -50,7 +50,7 @@ def test_subject_erasure_audit_is_committed_and_persists_only_receipt_digest():
         actor_key_id="key-1",
         tenant_id="tenant-a",
         action="SUBJECT_ERASURE",
-        resource="receipt-123",
+        resource="subject-12345",
         status="COMPLETED",
         route="/api/memories/erase-subject",
         client_ip="127.0.0.1",
@@ -68,7 +68,8 @@ def test_subject_erasure_audit_is_committed_and_persists_only_receipt_digest():
     row = connection.fake_cursor.rows[0]
     assert row[4] == "/api/memories/erase-subject"
     assert row[5] == "SUBJECT_ERASURE"
-    assert row[6] == "SUBJECT_ERASURE:COMPLETED:receipt-123"
+    assert row[6] == "SUBJECT_ERASURE:COMPLETED:subject"
+    assert all("subject-12345" not in str(value) for value in row)
     assert json.loads(row[8]) == {"receipt_hash": "a" * 64}
     assert "must-not-be-persisted" not in row[8]
 
