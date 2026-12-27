@@ -783,5 +783,74 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             conn.close()
 
 
+    def test_unattributed_audit_replay_is_idempotent_across_transactions(self):
+        """A lost commit acknowledgement must not wedge the global audit partition."""
+        event_id = "audit_unattributed_retry_" + uuid.uuid4().hex
+        timestamp = time.time()
+        event = (
+            event_id,
+            timestamp,
+            "/test/unattributed-audit-retry",
+            "AUTH_CHECK",
+            "DENIED_INVALID_KEY",
+            "127.0.0.1",
+        )
+
+        def append_with_runtime_role(record):
+            conn = psycopg2.connect(self.runtime_url)
+            try:
+                with conn.cursor() as cur:
+                    self.manager._set_auth_context(cur, None, system_scope=True)
+                    cur.execute(
+                        "SELECT public.synapse_auth_append_unattributed("
+                        "%s, %s, %s, %s, %s, %s)",
+                        record,
+                    )
+                    result = bool(cur.fetchone()[0])
+                conn.commit()
+                return result
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        try:
+            # The first call represents the transaction whose commit response
+            # may have been lost. The retry occurs in a new signed transaction.
+            self.assertTrue(append_with_runtime_role(event))
+            self.assertTrue(append_with_runtime_role(event))
+
+            # Reusing the event ID with different event content is not a valid
+            # replay and must not be acknowledged as success.
+            conflicting = (
+                event_id,
+                timestamp,
+                "/test/unattributed-audit-retry-tampered",
+                "AUTH_CHECK",
+                "DENIED_INVALID_KEY",
+                "127.0.0.1",
+            )
+            self.assertFalse(append_with_runtime_role(conflicting))
+
+            rows = self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE id = %s",
+                (event_id,),
+            )
+            self.assertEqual(rows[0][0], 1)
+        finally:
+            conn = psycopg2.connect(self.admin_url)
+            try:
+                with conn.cursor() as cur:
+                    self.manager._set_auth_context(cur, None, system_scope=True)
+                    cur.execute(
+                        "DELETE FROM public.auth_audit_logs WHERE id = %s",
+                        (event_id,),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()
