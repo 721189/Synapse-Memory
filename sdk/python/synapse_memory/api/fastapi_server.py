@@ -1,5 +1,6 @@
 import sys
 import os
+import asyncio
 import time
 import datetime
 import hashlib
@@ -496,15 +497,89 @@ app.add_middleware(
 )
 
 
-@app.on_event("shutdown")
-def _flush_audit_on_shutdown() -> None:
-    """Flush buffered audit rows on graceful shutdown (F-13).
+_RECOVERY_PURGE_INTERVAL_SECONDS = 300
+_RECOVERY_PURGE_BATCH_SIZE = 100
+_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE = 10
+_recovery_purge_task: Optional[asyncio.Task] = None
+_recovery_purge_stop: Optional[asyncio.Event] = None
 
-    Without this, a clean container stop still loses the pending audit batch;
-    abrupt SIGKILL remains a documented residual risk (see SECURITY.md).
+
+async def _run_recovery_envelope_purge() -> None:
+    """Periodically purge expired one-time credential envelopes.
+
+    The bounded database operation is idempotent and safe across replicas.
+    PostgreSQL uses its signed system-scope SECURITY DEFINER function; SQLite
+    uses a single immediate transaction. Failed cycles are logged by exception
+    type only and retried at the next interval.
     """
+    stop = _recovery_purge_stop
+    if stop is None:
+        return
+    while not stop.is_set():
+        for _ in range(_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE):
+            if stop.is_set():
+                break
+            try:
+                purged = await asyncio.to_thread(
+                    security_manager.purge_expired_api_key_recovery_secrets,
+                    batch_size=_RECOVERY_PURGE_BATCH_SIZE,
+                )
+            except Exception as exc:  # pragma: no cover - backend outage path
+                logger.warning(
+                    "API-key recovery-envelope purge failed (%s).",
+                    type(exc).__name__,
+                )
+                break
+            if purged:
+                logger.info(
+                    "Purged %s expired API-key recovery envelope(s).", purged
+                )
+            if purged < _RECOVERY_PURGE_BATCH_SIZE:
+                break
+        try:
+            await asyncio.wait_for(
+                stop.wait(), timeout=_RECOVERY_PURGE_INTERVAL_SECONDS
+            )
+        except asyncio.TimeoutError:
+            continue
+
+
+@app.on_event("startup")
+async def _start_recovery_envelope_purge() -> None:
+    """Start the bounded expiry worker once per engine process."""
+    global _recovery_purge_task, _recovery_purge_stop
+    if _recovery_purge_task is not None and not _recovery_purge_task.done():
+        return
+    _recovery_purge_stop = asyncio.Event()
+    _recovery_purge_task = asyncio.create_task(
+        _run_recovery_envelope_purge(),
+        name="synapse-api-key-recovery-envelope-purge",
+    )
+
+
+@app.on_event("shutdown")
+async def _flush_audit_on_shutdown() -> None:
+    """Stop maintenance and flush buffered audit rows on graceful shutdown.
+
+    Abrupt SIGKILL remains a documented residual risk (see SECURITY.md).
+    """
+    global _recovery_purge_task, _recovery_purge_stop
+    if _recovery_purge_stop is not None:
+        _recovery_purge_stop.set()
+    if _recovery_purge_task is not None:
+        try:
+            await _recovery_purge_task
+        except asyncio.CancelledError:  # pragma: no cover - shutdown race
+            pass
+        except Exception as exc:  # pragma: no cover - shutdown must continue
+            logger.warning(
+                "API-key recovery-envelope worker stopped with error (%s).",
+                type(exc).__name__,
+            )
+        _recovery_purge_task = None
+        _recovery_purge_stop = None
     try:
-        security_manager.close()
+        await asyncio.to_thread(security_manager.close)
     except Exception:  # pragma: no cover - shutdown must never raise
         pass
 
