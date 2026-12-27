@@ -1099,6 +1099,68 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             ),
             4,
         )
+    def test_periodic_purge_respects_one_total_batch_across_create_and_rotation(self):
+        created = self._create(idem="create-before-mixed-purge-batch-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": old["organization_id"],
+            "project_id": old["project_id"],
+            "tenant_id": old["tenant_id"],
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": old["owner_id"],
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-before-mixed-purge-batch-0001",
+            route="/api/auth/keys/rotate",
+        )
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executemany(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                [(created["operation_id"],), (pending["operation_id"],)],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=1), 1
+        )
+        create_envelope = self._rows(
+            "SELECT secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+            (created["operation_id"],),
+        )[0][0]
+        rotation_state = self._rows(
+            "SELECT outcome, secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+            (pending["operation_id"],),
+        )[0]
+        self.assertIsNone(create_envelope)
+        self.assertEqual(rotation_state[0], "PENDING_CONFIRMATION")
+        self.assertIsNotNone(rotation_state[1])
+
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=1), 1
+        )
+        rotation_state = self._rows(
+            "SELECT outcome, secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+            (pending["operation_id"],),
+        )[0]
+        self.assertEqual(rotation_state, ("EXPIRED", None))
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE operation_id IN (?, ?)",
+                (created["operation_id"], pending["operation_id"]),
+            )[0][0],
+            2,
+        )
+
     def test_periodic_purge_rejects_unbounded_batch_size(self):
         for invalid in (True, 0, -1, 1001, 1.5):
             with self.subTest(batch_size=invalid):
