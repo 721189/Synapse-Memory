@@ -112,11 +112,11 @@ a given dependency.
 
 The latest CI inventory was generated from a clean environment using
 `python -m pip install -e "sdk/python[all]"` and `npm ci` on the
-1.5.3 integration candidate commit `9221f36bf90709a05385c9221fa81e7beb8bd1b4`.
-The [License and SDK Distribution Check run](https://github.com/721189/Synapse-Memory/actions/runs/52103118591)
+1.5.3 integration candidate commit `1f0464acac2d90a4382f78921bf9e39fd06d6f52`.
+The [License and SDK Distribution Check run](https://github.com/721189/Synapse-Memory/actions/runs/52103538861)
 completed successfully on that exact code/dependency graph and uploaded the
-[third-party license inventory artifact](https://github.com/721189/Synapse-Memory/actions/runs/52103118591/artifacts/17973424052)
-(SHA-256: `2c3d41b635fb67709a03a1667a3b362d4806ee43087907368da1643fab795b49`).
+[third-party license inventory artifact](https://github.com/721189/Synapse-Memory/actions/runs/52103538861/artifacts/17973058940)
+(SHA-256: `25a0ca829e1e018e1801fdefc8e1a45a893ca25cdac8c521f4be0a8dccecd77c`).
 It covers the core SDK plus all declared optional SDK extras, including the
 optional local-neural-model integration; it is broader than the dependencies
 of the default SDK installation. The report contains 131 Python distributions
