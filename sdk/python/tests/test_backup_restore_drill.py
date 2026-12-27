@@ -7,7 +7,6 @@ checked without requiring a live cluster.
 
 import os
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
