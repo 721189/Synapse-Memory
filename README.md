@@ -243,7 +243,7 @@ flowchart LR
 flowchart TD
     REQ["Incoming request"] --> AUTH{"API key valid<br/>+ scope + tenant?"}
     AUTH -->|no| GEN403["HTTP 403 generic<br/>'Authentication failed.'<br/>detail to audit log"]
-    AUTH -->|yes| RLIM{"Rate limit<br/>120 req/min per key+path"}
+    AUTH -->|yes| RLIM{"Rate limit<br/>120 req/min per IP + X-Synapse-API-Key hash + route<br/>Bearer-only/anonymous: IP bucket"}
     RLIM -->|exceeded| GEN429["HTTP 429 +<br/>synapse_rate_limit_rejections_total"]
     RLIM -->|ok| DB{"Database reachable?"}
     DB -->|no| GEN503["HTTP 503 â€” never fake success<br/>/liveness OK, /readiness 503"]
@@ -299,14 +299,14 @@ Dedup merge     = Jaccard â‰¥ threshold  AND  cosine â‰¥ 0.85  â†’ 
 | | SHA-256 hashed API keys, scope RBAC, generic auth errors (no reason leakage) | âœ… |
 | | PostgreSQL `FORCE ROW LEVEL SECURITY` + explicit tenant predicates | âœ… |
 | | Least-privilege DB roles (DML-only runtime role, `NOBYPASSRLS`, verified in CI) | âœ… |
-| | PII scrubbing (emails, phones, SSNs, cards, `sk-*` keys, Aadhaar, PAN) | âœ… |
-| | GDPR right-to-erasure (`/api/security/gdpr-delete` with audited `deleted_count`) | âœ… |
+| | Best-effort regex-v2 PII pattern masking (emails, phones, SSNs, cards, `sk-*` keys, Aadhaar, PAN); not full DLP | âœ… |
+| | GDPR right-to-erasure (`/api/security/gdpr-delete` returns `deleted_count`; audit event buffered by default) | âœ… |
 | | Distributed rate limiting (Redis) + audit log export (SIEM-ready) | âœ… |
 | **Reliability** | Fail-closed: 503 on DB outage, refuse-to-start on missing schema | âœ… |
 | | Liveness vs readiness probes (DB-independent vs DB-backed) | âœ… |
 | | Thread-safe connection pool, rollback-on-return, pool metrics | âœ… |
 | | Idempotent forward-only migrations (current schema v7), backup/restore drill | âœ… |
-| | Load/resilience suite (concurrency, outages, restarts, bursts â€” 17 tests) | âœ… |
+| | Load/resilience suite (concurrency, outages, restarts, bursts) | âœ… |
 | **Operations** | Live Prometheus `/metrics` (requests, p50/p95, auth, pool, packing) | âœ… |
 | | Split Docker images + Trivy scanning; Helm chart with HPA + Ingress | âœ… |
 | | Compose health gating; ops runbook; branch-protection spec | âœ… |
@@ -965,7 +965,7 @@ flowchart TD
     Q2 -->|yes| DBACT["pgvector down / DSN / pool exhausted<br/>check /health + synapse_db_pool_in_use<br/>failover DB, restart engine"]
     Q2 -->|no| ENG["engine down entirely<br/>check crash-loop logs<br/>(missing schema? env ordering?)"]
     Q1 -->|no| Q3{"429 spike?"}
-    Q3 -->|yes| RATE["per-key burst<br/>check synapse_rate_limit_rejections_total<br/>verify Redis backend active, raise limit or re-key"]
+    Q3 -->|yes| RATE["IP / API-key-hash / route bucket<br/>check synapse_rate_limit_rejections_total<br/>verify Redis backend active, raise limit or re-key"]
     Q3 -->|no| Q4{"403 / cross-tenant concern?"}
     Q4 -->|yes| SEC["rotate keys, audit GET /api/auth/audit<br/>verify resolve_tenant rejects (403)<br/>treat runtime DSN as sensitive"]
     Q4 -->|no| APP["app-level error<br/>trace with X-Request-ID"]
@@ -979,7 +979,7 @@ flowchart TD
 | `/readiness` 503, `/liveness` OK | DB issue | triage order: `/health` â†’ `/metrics` pool gauges â†’ failover |
 | 404 `{simulated: true}` on demo routes | demo routes gated off | expected in prod (`ENABLE_DEMO_ROUTES=false`) |
 | Literal `$(DB_PASSWORD)` in DSN after Helm | env ordering edited | `DB_PASSWORD` must precede `DATABASE_URL` in `deployment.yaml` |
-| 429 on one tenant | key-level burst | confirm `synapse_rate_limit_backend{backend="redis"}` for multi-replica |
+| 429 on one tenant | IP / API-key-hash / route bucket | confirm `synapse_rate_limit_backend{backend="redis"}` for multi-replica |
 
 ### Scaling
 
