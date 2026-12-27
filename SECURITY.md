@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-We take the security of the Synapse Cognitive Substrate seriously. If you discover or suspect a security vulnerability, **please do not open a public GitHub issue**. Publicly disclosing flaws puts all downstream production deployments at risk.
+We take the security of the Synapse Memory project seriously. If you discover or suspect a security vulnerability, **please do not open a public GitHub issue**. Publicly disclosing flaws puts all downstream production deployments at risk.
 
 Instead, please report vulnerabilities through one of our private channels:
 
