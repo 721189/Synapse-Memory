@@ -63,6 +63,20 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
     def _count(self, table):
         return self._rows(f"SELECT count(*) FROM {table}")[0][0]
 
+    def test_operation_recorder_rejects_invalid_action_outcome_pairs(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with self.assertRaisesRegex(ValueError, "Invalid action/outcome pair"):
+                self.manager._record_key_operation(
+                    conn.cursor(), {"action": "API_KEY_CREATE", "outcome": "REVOKED"}
+                )
+            conn.rollback()
+        finally:
+            conn.close()
+        self.assertEqual(self._count("api_keys"), 0)
+        self.assertEqual(self._count("auth_key_operations"), 0)
+        self.assertEqual(self._count("auth_audit_logs"), 0)
+
     def test_fail_closed_mode_rejects_legacy_untracked_key_mutations(self):
         created = self._create(idem="create-before-legacy-guard-0001")
         key_id = created["result"]["key_id"]
