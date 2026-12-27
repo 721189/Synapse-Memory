@@ -986,3 +986,63 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
   .stack-list { font-size: 10px; }
   .docs-sidebar a { font-size: 12.5px; }
 }
+
+
+/* Detail typography pass: keep documentation, forms and small UI labels readable. */
+.breadcrumb { font-size: 12px; }
+.version-callout {
+  border-color: #d8d3ff;
+  background: #f4f2ff;
+}
+.version-callout-icon { color: #5145c9; background: #e6e2ff; }
+.version-callout h3 { color: #29245b; font-size: 16px; }
+.version-callout p { color: #56617b; font-size: 13.5px; line-height: 1.78; }
+.step-heading > span { background: #e9e6ff; color: #5145c9; font-size: 12px; }
+.step-heading h3 { color: #1d2b45; font-size: 16px; }
+.step-heading p { color: #61708a; font-size: 12px; line-height: 1.6; }
+.code-panel {
+  background: #111c32;
+  border-color: rgba(176,195,228,.2);
+  border-radius: 13px;
+}
+.code-panel-head { font-size: 11px; }
+.code-panel code { color: #d8e6f6; font-size: 13px; line-height: 1.8; }
+.docs-section .note { font-size: 13.5px; }
+.note-warning { background: #fff5e4; border-color: #f0d8ad; color: #6f5429; }
+.note-warning strong { color: #654515; }
+kbd { font-size: 11px; color: #3f4e66; border-color: #cbd5e4; }
+.endpoint-list { border-color: #dce4f0; border-radius: 13px; }
+.endpoint-list > div { grid-template-columns: 54px 1fr; gap: 9px 14px; padding: 15px 17px; border-bottom-color: #e4eaf3; }
+.endpoint-list > div > span { color: #176e59; font-size: 11px; }
+.endpoint-list code { color: #263754; font-size: 12.5px; }
+.endpoint-list small { color: #5d6e88; font-size: 11.5px; line-height: 1.55; }
+.checklist-card { background: #fff; border-color: #dce4f0; border-radius: 14px; padding: 22px 24px; }
+.checklist-card h3 { color: #1d2b45; font-size: 16px; }
+.check-list li { color: #53627b; font-size: 13.5px; line-height: 1.72; }
+.check-list li::before { color: #138b68; }
+.faq-list { border-top-color: #dce4f0; }
+.faq-list details { border-bottom-color: #dce4f0; padding: 17px 2px; }
+.faq-list summary { color: #24334e; font-size: 14px; line-height: 1.5; }
+.faq-list summary::after { color: #5b50d6; }
+.faq-list p { color: #586882; font-size: 13.5px; line-height: 1.78; }
+.reference-grid { gap: 12px; }
+.reference-grid a { padding: 17px; border-color: #dce4f0; border-radius: 12px; }
+.reference-grid a:hover { border-color: #aaa2ff; }
+.reference-grid b { color: #23324d; font-size: 13px; }
+.reference-grid span { color: #5e6d86; font-size: 11.5px; line-height: 1.55; }
+.optional-label { color: #697894; font-size: 10.5px; }
+.field-hint { color: #5f6e86; font-size: 11.5px; line-height: 1.6; }
+.form-actions .button { min-height: 48px; font-size: 13px; }
+.form-status { color: #53627b; font-size: 12px; line-height: 1.6; }
+.privacy-note { background: #eaf8f2; border: 1px solid #cdebdc; }
+.privacy-lock { color: #117557; }
+.privacy-note p { color: #48675b; font-size: 12px; line-height: 1.7; }
+.privacy-note strong { color: #245c47; }
+.prompt-number { color: #5549cf; font-size: 11px; }
+.form-topline h2 { color: #1c2a44; font-size: 25px; }
+.feedback-side-note h2 { color: #1b2942; }
+@media (max-width: 760px) {
+  .endpoint-list > div { grid-template-columns: 48px 1fr; padding: 13px; }
+  .endpoint-list code { overflow-wrap: anywhere; }
+  .reference-grid { grid-template-columns: 1fr; }
+}
