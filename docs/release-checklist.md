@@ -47,13 +47,17 @@ container images.
 
    **Audit evidence is a release gate:** ordinary HTTP audit events are buffered
    in process memory; a successful response is not a durable-commit receipt,
-   and abrupt termination can lose a pending batch. PR #158 makes retries safe
-   after a batch reaches the database flush path; it does not close the
-   pre-flush process-crash window. Resolve [P1 issue #150](https://github.com/721189/Synapse-Memory/issues/150)
+   and abrupt termination can lose a pending batch. On current `main`,
+   `_flush_audit_buffer_locked()` requeues a failed batch but uses plain INSERTs.
+   If the database committed and the acknowledgement was lost, retrying those
+   IDs can hit the primary-key constraint and leave the batch requeued; do not
+   describe that retry path as idempotent. The pre-flush process-crash window
+   also remains. Resolve [P1 issue #150](https://github.com/721189/Synapse-Memory/issues/150)
    with transactionally coherent API-key create/revoke/rotate evidence and a
-   recoverable idempotent response protocol. Do not describe audit logs as
-   complete compliance evidence or release 1.5.3 until this is resolved and
-   independently reviewed.
+   recoverable idempotent response protocol. Separately validate the release
+   candidate's audit-flush retry behavior before claiming that reliability fix.
+   Do not describe audit logs as complete compliance evidence or release 1.5.3
+   until these issues are resolved and independently reviewed.
 4. **Bump only the version tracks being released.** Update the SDK version
    fields together when publishing a Python package; independently update
    Node package/image and Helm chart versions when publishing those artifacts.
