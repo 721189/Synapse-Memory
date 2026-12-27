@@ -318,7 +318,7 @@ was synchronously committed to the database.
 ## Security notes
 
 - `SYNAPSE_ENCRYPTION_KEY` never logged or returned. Keep the exact key stable for existing encrypted data; no supported in-place data-key rotation utility currently ships.
-- **Audit durability:** ordinary security audit calls are buffered (flush at 50 entries or after about 2 seconds, plus graceful shutdown). Abrupt termination can lose the pending batch. The library has a `force_flush=True` option for callers that need a commit result, but the HTTP route handlers currently use the default buffered path; an HTTP response is not a durable-commit receipt.
+- **Audit durability:** ordinary security audit calls are buffered in process memory. A flush is attempted when the batch reaches 50 entries or when the configured interval has elapsed and another audit event is appended; there is no periodic timer for an otherwise idle buffer. Graceful shutdown attempts a final flush. Abrupt termination can lose the pending batch. The library has a `force_flush=True` option for callers that need a commit result, but the HTTP route handlers currently use the default buffered path; an HTTP response is not a durable-commit receipt.
 - Tenant isolation via PostgreSQL RLS (pgvector) + `resolve_tenant()`.
   Cross-tenant resource-ID access is rejected (403).
 - Fail-closed: engine refuses to start with missing schema
