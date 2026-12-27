@@ -1649,13 +1649,14 @@ class SecurityManager:
                     )
                     purged += 1
 
+                remaining_batch_size = max(0, batch_size - purged)
                 cur.execute(
                     "SELECT operation_id, actor_key_id, organization_id, tenant_id, "
                     "target_key_id, replacement_key_id FROM auth_key_operations "
                     "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION' "
                     "AND secret_ciphertext IS NOT NULL AND secret_expires_at <= ? "
                     "ORDER BY secret_expires_at, created_at, operation_id LIMIT ?",
-                    (timestamp, batch_size),
+                    (timestamp, remaining_batch_size),
                 )
                 rotation_operations = cur.fetchall()
                 for row in rotation_operations:
