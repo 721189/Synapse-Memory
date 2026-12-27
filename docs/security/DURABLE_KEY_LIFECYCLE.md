@@ -1,8 +1,8 @@
 # Durable API-Key Lifecycle Audit Protocol
 
-Status: implemented design contract for schema v20 in the unmerged v1.5.3 / schema-v25 candidate  
+Status: implemented design contract for schema v20 in the unmerged v1.5.3 / schema-v26 candidate  
 Scope: API-key create, revoke, and rotate operations on SQLite and PostgreSQL  
-Schema target: migration v20 implements the lifecycle ledger; the current integration candidate is schema v25.
+Schema target: migration v20 implements the lifecycle ledger; the current integration candidate is schema v26.
 
 ## 1. Security objective
 
@@ -39,7 +39,7 @@ Create and rotate generate the credential once. Before the mutation transaction 
 
 The database stores only nonce, ciphertext, and key identifier. The raw token is never placed in the operation result JSON, audit log, application log, or database in plaintext.
 
-A retry of the *same authorized mutation* with the same idempotency key and identical fingerprint may recover the same token while the bounded recovery window is open (at most 24 hours, and no longer than the key's own expiry). The operation remains recorded with metadata for internal audit/recovery lookup; no unauthenticated operation-status endpoint is exposed. After recovery expiry, the next idempotent lookup clears ciphertext and appends a recovery-expired audit event; operation metadata remains queryable internally and the caller must explicitly create a new operation/credential. Recovery-key rotation must retain old key versions until all ciphertext encrypted under them expires or is securely rewrapped. The current implementation accepts one configured recovery-key version, so do not rotate it while unexpired envelopes exist.
+A retry of the *same authorized mutation* with the same idempotency key and identical fingerprint may recover the same token while the bounded recovery window is open (at most 24 hours, and no longer than the key's own expiry). The API refuses recovery at or after expiry; it never regenerates a credential under the same idempotency key. The engine also runs a bounded background purge immediately at startup and every 5 minutes while running (up to ten batches of 100 operations per cycle). The purge clears expired CREATE envelopes and appends `API_KEY_CREATE:RECOVERY_EXPIRED`; for expired pending rotations it disables the replacement, marks the operation `EXPIRED`, clears the envelope, and appends `API_KEY_ROTATE:EXPIRED`. Each state change and audit insert share one database transaction. If the engine is offline or the bounded backlog is larger than one purge cycle, expired ciphertext can remain in the database until a later purge succeeds; the 24-hour guarantee is therefore an API recovery cutoff, not a guarantee of physical deletion at the exact expiry instant. Operation metadata remains queryable internally and the caller must explicitly create a new operation/credential. Recovery-key rotation must retain old key versions until all outstanding envelopes are physically purged. The current implementation accepts one configured recovery-key version, so do not rotate it while any recovery envelopes may remain.
 
 If the recovery key is unavailable or cannot decrypt a committed operation, the key-management endpoint fails closed and never mints a second credential under the same idempotency key.
 
