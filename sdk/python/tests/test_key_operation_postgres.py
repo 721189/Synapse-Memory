@@ -783,6 +783,66 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             conn.close()
 
 
+    def test_tenant_audit_replay_requires_exact_existing_event_match(self):
+        """Conflicting IDs must not be acknowledged as a successful audit replay."""
+        event_id = "audit_tenant_replay_" + uuid.uuid4().hex
+        timestamp = time.time()
+        original = (
+            event_id,
+            timestamp,
+            self.actor_key_id,
+            self.tenant_id,
+            "/test/tenant-audit-replay",
+            "AUTH_CHECK",
+            "SUCCESS",
+            "127.0.0.1",
+            '{"kind":"original"}',
+        )
+
+        def flush(record):
+            with self.manager._auth_lock:
+                self.manager._audit_buffer.append(record)
+                return self.manager._flush_audit_buffer_locked()
+
+        try:
+            # Initial insert and a retry after an ambiguous acknowledgement
+            # must both succeed, while persisting only one row.
+            self.assertTrue(flush(original))
+            self.assertTrue(flush(original))
+
+            # An ID collision with a different payload is not a replay.
+            conflicting = (
+                event_id,
+                timestamp,
+                self.actor_key_id,
+                self.tenant_id,
+                "/test/tenant-audit-replay-tampered",
+                "AUTH_CHECK",
+                "SUCCESS",
+                "127.0.0.1",
+                '{"kind":"tampered"}',
+            )
+            self.assertFalse(flush(conflicting))
+
+            rows = self._admin_rows(
+                "SELECT timestamp, key_id, tenant_id, route, action, outcome, "
+                "client_ip, metadata_json FROM public.auth_audit_logs WHERE id = %s",
+                (event_id,),
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(tuple(rows[0]), original[1:])
+            with self.manager._auth_lock:
+                self.assertIn(conflicting, self.manager._audit_buffer)
+        finally:
+            # The failed record is intentionally kept buffered by production
+            # code; remove this isolated fixture so it cannot leak into tests.
+            with self.manager._auth_lock:
+                self.manager._audit_buffer = [
+                    row for row in self.manager._audit_buffer
+                    if row[0] != event_id
+                ]
+
+
     def test_unattributed_audit_replay_is_idempotent_across_transactions(self):
         """A lost commit acknowledgement must not wedge the global audit partition."""
         event_id = "audit_unattributed_retry_" + uuid.uuid4().hex
