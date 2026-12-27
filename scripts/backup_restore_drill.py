@@ -236,15 +236,17 @@ def postgres_drill(database_url):
     # acknowledgement is later lost, a positive existence check can then be
     # reconciled as the database created by this invocation.
     target_db = _postgres_restore_target_name()
+    # Validate URI credentials and query overrides before opening any connection.
+    target_dsn = _postgres_restore_dsn(database_url, target_db)
     for _attempt in range(3):
         if not _postgres_database_exists(psycopg2, database_url, target_db):
             break
         target_db = _postgres_restore_target_name()
+        target_dsn = _postgres_restore_dsn(database_url, target_db)
     else:
         raise RuntimeError(
             "could not allocate an unused scratch database name after three attempts"
         )
-    target_dsn = _postgres_restore_dsn(database_url, target_db)
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     dump = os.path.join(tmp, "synapse.dump")
     created = False
