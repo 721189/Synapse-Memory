@@ -132,12 +132,11 @@ pip-licenses --format=json --with-urls --from=mixed \
   > python-third-party-licenses.json
 ```
 
-Node production dependency tree:
+Node resolved dependency tree (matches CI; includes development tools as well as production dependencies):
 
 ```bash
 npm ci
-npx --yes license-checker --production --summary
-npx --yes license-checker --production --json \
+npx --yes license-checker --json \
   > node-third-party-licenses.json
 ```
 
