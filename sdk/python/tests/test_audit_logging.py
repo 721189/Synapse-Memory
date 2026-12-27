@@ -123,3 +123,25 @@ def test_subject_erasure_audit_rebuffers_when_connection_acquisition_fails():
         separators=(",", ":"),
         allow_nan=False,
     )
+
+
+def test_non_erasure_metadata_is_not_persisted():
+    connection = FakeConnection()
+    manager = _manager_with_connection(connection)
+
+    persisted = manager.log_audit_action(
+        actor_key_id="key-1",
+        tenant_id="tenant-a",
+        action="MEMORIES_CLEAR",
+        resource="memories",
+        metadata={
+            "deleted_count": 3,
+            "subject_id": "must-not-be-persisted",
+            "reason": "free-form input",
+        },
+        force_flush=True,
+    )
+
+    assert persisted is True
+    assert connection.committed is True
+    assert json.loads(connection.fake_cursor.rows[0][8]) == {}
