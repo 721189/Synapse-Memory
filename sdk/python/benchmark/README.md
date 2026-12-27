@@ -352,11 +352,11 @@ from the version-controlled fixture and the exact result files (this also writes
 a regenerated blind packet; compare it to the packet reviewed by the humans):
 
 ```bash
-python sdk/python/benchmark/create_blind_developer_review_packet.py \\
-  --dataset sdk/python/benchmark/semantic_packing_eval_dataset.json \\
-  --results semantic-eval-hash-baseline.json semantic-eval-neural.json \\
-  --packet-output regenerated-developer-review-packet.json \\
-  --mapping-output developer-relevance-review-key.json \\
+python sdk/python/benchmark/create_blind_developer_review_packet.py \
+  --dataset sdk/python/benchmark/semantic_packing_eval_dataset.json \
+  --results semantic-eval-hash-baseline.json semantic-eval-neural.json \
+  --packet-output regenerated-developer-review-packet.json \
+  --mapping-output developer-relevance-review-key.json \
   --max-queries 12
 ```
 
