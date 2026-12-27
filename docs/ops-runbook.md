@@ -78,27 +78,39 @@ Envelope: successes `{success: true, data, request_id}`; failures
 
 ## 4. Day-2 operations
 
-### 4a. API key rotation (zero downtime)
+### 4a. API key rotation (staged rollout)
 
-`POST /api/auth/keys/rotate {key_id}` (scope `admin`): issues a new key with
-the same metadata, then revokes the old. Revocation is immediate. List keys via
-`GET /api/auth/keys` (hashes only, never plaintext).
+For a staged consumer rollout, do **not** use the one-call rotate endpoint as
+the first step. Create a replacement with `POST /api/auth/keys/create`, deploy
+it to every consumer, verify traffic with the replacement, then revoke the old
+key using `POST /api/auth/keys/revoke`. Key-revocation caches on other replicas
+revalidate within `SYNAPSE_AUTH_REVALIDATE_SECONDS` (default 5 seconds,
+minimum 0.5 seconds). The `POST /api/auth/keys/rotate` convenience endpoint
+issues a replacement and immediately revokes the old key; clients still using
+the old key will fail once revocation reaches their replica. It is not a
+staged zero-downtime operation.
 
-### 4b. Encryption key rotation (no silent re-encryption)
+List key metadata with `GET /api/auth/keys`; plaintext secrets are not
+returned by the listing endpoint.
 
-Per `docs/backup-recovery.md §5`: deploy the new key as
-`SYNAPSE_ENCRYPTION_KEY_NEXT`, run the re-encryption sweep (read each row with
-the old key, write with the new — batched, same pattern as
-`reembed_all_memories`), promote, keep the old key for one backup cycle, then
-destroy. `content_plain` is re-derived from decrypted plaintext during the
-sweep. **Back up the key separately from data; key loss = unrecoverable
-ciphertext** (reads raise `RuntimeError`, fail safe).
+### 4b. Encryption-key custody (rotation tooling not available)
+
+There is currently no supported in-place data-encryption-key rotation or
+re-encryption command. Do not set `SYNAPSE_ENCRYPTION_KEY_NEXT` expecting the
+application to consume it, and do not assume `SYNAPSE_ENCRYPTION_KEYS` gives
+the store multi-key decryption. Changing the key for an existing database can
+make existing ciphertext unreadable.
+
+Keep the exact encryption key stable and backed up separately from the
+database. For suspected compromise, isolate the deployment and obtain a
+reviewed re-encryption/recovery plan before changing key configuration. See
+[`docs/backup-recovery.md`](backup-recovery.md).
 
 ### 4c. Backup / restore
 
 Back up all three (else restore fails): Postgres data (`pg_dump -Fc`), the
 exact `SYNAPSE_ENCRYPTION_KEY`, and the `schema_migrations` ledger (rides
-inside the dump — expect v6: `SELECT version FROM schema_migrations;`).
+inside the dump; current schema is v7: `SELECT max(version) FROM schema_migrations;`).
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
 `python scripts/backup_restore_drill.py --postgres` (+ client tools).
@@ -125,7 +137,7 @@ to per-replica — never a full outage). Confirm via
 `GET /api/auth/audit/export?since=&limit=` (bounded ≤20000, SIEM-ready),
 `POST /api/auth/audit/prune {"older_than_days": 90}` (default 90d). Auth
 failures return generic `"Authentication failed."` (detail stays in the audit
-log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
+log). The `/api/security/scrub` endpoint is a best-effort regex-v2 masking helper only. It is not prompt-injection quarantine or complete DLP; do not use it as a security boundary or send unredacted secrets.
 
 ## 5. Incident playbooks
 
@@ -135,7 +147,7 @@ log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
 | `GET /readiness` 503, `/liveness` OK | pgvector down / DSN wrong / pool exhausted | Check `/health` reason, `DATABASE_URL` secret, `synapse_db_pool_in_use/size` in `/metrics`; failover DB, restart engine. Gateway `/api/ready` stays 503 by design until engine recovers. |
 | Literal `$(DB_PASSWORD)` in DSN / auth failures after Helm deploy | Env ordering edited (kubelet expands only earlier vars) | `DB_PASSWORD` must precede `DATABASE_URL`; `REDIS_PASSWORD` before `REDIS_URL` in `deployment.yaml`. Restore ordering, redeploy. |
 | Gateway 404 `{simulated: true}` on infra/licensing/dreaming/graph routes | Expected: demo routes gated off | Not an incident. Enable locally only with `ENABLE_DEMO_ROUTES=true`. |
-| 429 spike on one tenant | Key-level burst (limit is per key+path) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
+| 429 spike on one tenant | Key-level burst (limit is per client IP + truncated API-key hash + normalized route bucket) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
 | Cross-tenant read suspicion | App bug or leaked runtime DSN (known RLS limitation) | Rotate keys (§4a); audit `GET /api/auth/audit`; verify `resolve_tenant` rejects mismatches (403 `Tenant mismatch`); treat runtime DSN as tenant-data-sensitive per `SECURITY.md`. Emergency: revoke keys, fence the DB network, restore from §4c backup. |
 
 ## 6. Scaling notes
@@ -151,6 +163,3 @@ log). Scrub untrusted prompts via `POST /api/security/scrub` before indexing.
   provider, restart durability, 1000-row/100-item bulk). Re-run before
   capacity changes.
 
-5. **Verify.** Engine `GET /readiness` → `READY`; gateway `GET /api/ready` →
-   200; `GET /metrics` shows `synapse_up 1` and the expected
-   `synapse_rate_limit_backend{backend="redis"}` (or `"in-process"`).
