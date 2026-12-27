@@ -227,7 +227,8 @@ def test_audit_retry_rejects_sqlite_audit_id_collision_with_different_event():
             action TEXT NOT NULL,
             outcome TEXT NOT NULL,
             client_ip TEXT,
-            metadata_json TEXT
+            metadata_json TEXT,
+            operation_id TEXT
         )
         """
     )
