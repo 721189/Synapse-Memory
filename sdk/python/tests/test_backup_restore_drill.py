@@ -120,6 +120,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 )
         probe.assert_not_called()
 
+    def test_postgres_drill_rejects_inherited_pgpassword_before_connections(self):
+        probe = Mock()
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", probe), \
+             patch.dict(
+                 drill.os.environ,
+                 {"PGPASSWORD": "inherited-secret"},
+                 clear=True,
+             ), \
+             patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
+            with self.assertRaisesRegex(ValueError, "PGPASSWORD is not supported"):
+                drill.postgres_drill("postgresql://user@db.example/source")
+        probe.assert_not_called()
+
     def test_postgres_restore_dsn_rejects_passwords_in_uri_or_query(self):
         dsns = (
             "postgresql://user:@db.example/source",
