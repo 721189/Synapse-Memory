@@ -3142,7 +3142,7 @@ class SecurityManager:
                 insert_sql = (
                     "INSERT INTO auth_audit_logs "
                     "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING"
                 )
                 for record in batch:
                     record_id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json = record
@@ -3175,7 +3175,7 @@ class SecurityManager:
                 sql = self._format_sql(
                     "INSERT INTO auth_audit_logs "
                     "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
                 )
                 cur.executemany(sql, batch)
             conn.commit()
