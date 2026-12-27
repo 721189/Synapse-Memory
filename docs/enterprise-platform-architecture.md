@@ -1,19 +1,25 @@
-# Enterprise Platform Architecture — Decision Record
+# KAELTHORNE SYSTEMS — Enterprise Platform Architecture
 
 **Status:** Proposed architecture baseline; implementation must follow the contracts and gates below.  
 **Date:** 2026-12-27  
 **Repository baseline:** `main` at `e7ca213810db52c52e0c868cf90129976227757c`  
-**Scope:** Commercial, firm-facing product built on Synapse Memory. This document does not change the open-source SDK's license or product boundary.
+**Scope:** Proprietary enterprise platform under the provisional Kaelthorne Systems brand, integrated with Synapse Memory. This document does not change the open-source SDK's name, license or product boundary.
 
 ## 1. Product decision
 
-Build a **proprietary enterprise control plane for memory governance and operational assurance**, with the first commercial workflow centered on **verifiable data-subject erasure and audit evidence for AI applications**.
+Build **Kaelthorne Control Plane**, a proprietary enterprise control plane for AI-system governance and operational assurance. Its first commercial workflow is **verifiable data-subject erasure and audit evidence for connected AI applications**.
 
 The customer is an AI company or firm operating one or more AI applications. The buyer needs to know which application/workspace is in scope, initiate and track a deletion request, verify the connected Synapse-managed memory has no remaining subject-linked records, and retain tamper-evident evidence of what the system did and did not verify.
 
 The product is not a generic compliance dashboard and must not claim that a receipt alone proves deletion from backups, WAL/PITR, replicas, model weights, provider logs, processors, or systems outside the configured integration boundary.
 
-## 2. Product and IP boundary
+## 2. Brand and product identity
+
+The proposed company brand is **Kaelthorne Systems** and the working platform name is **Kaelthorne Control Plane**. This is a provisional working identity, not a claim of incorporation, trademark registration or domain ownership. See [Brand Foundation](brand/brand-foundation.md) for positioning and clearance gates.
+
+Synapse Memory remains the separately named open-source SDK/engine integrated by the proprietary platform. Do not rename its repository, PyPI distribution, Python package, license or release train.
+
+## 3. Product and IP boundary
 
 | Layer | Ownership | Responsibilities | Explicit exclusions |
 |---|---|---|---|
@@ -23,7 +29,7 @@ The product is not a generic compliance dashboard and must not claim that a rece
 
 The commercial platform consumes stable SDK/API contracts. It must not fork or privately patch the open-source engine to make enterprise features work. Any generally useful engine capability belongs in the public core; hosted orchestration, firm workflow, UI, and administration remain proprietary.
 
-## 3. Existing repository capabilities to reuse
+## 4. Existing repository capabilities to reuse
 
 The repository already contains important building blocks: Python SDK and FastAPI engine; Node gateway and React UI; API-key scopes and tenant resolution; PostgreSQL RLS and SQLite tenant predicates; metadata-only agent-run trace APIs; security audit records; subject-scoped erasure and signed Ed25519 receipts in the 1.5.3 candidate; and Compose/Helm deployment assets.
 
@@ -31,7 +37,7 @@ Reuse these seams. Do not create a second memory store, a second tenant authoriz
 
 The current main branch is the architecture baseline. The 1.5.3 candidate is still a draft release PR and must not be treated as merged or published.
 
-## 4. Core domain model
+## 5. Core domain model
 
 Use explicit organization and resource boundaries. Names below are conceptual; finalize physical schema only after the API and threat-model reviews.
 
@@ -106,7 +112,7 @@ The first API should be versioned and organization-scoped. Illustrative routes:
 
 These are design contracts, not implemented routes. Before implementation, publish OpenAPI schemas for request/response bodies, error codes, pagination, idempotency semantics, and authorization requirements. The public engine's existing erasure endpoints and receipt format remain the downstream contract; do not invent a parallel engine API.
 
-## 8. Five engineering work packages
+## 9. Five engineering work packages
 
 1. **Architecture and threat model:** approve product boundary, domain model, trust boundaries, abuse cases, data classification, and retention/evidence policy. Deliver ADRs and reviewed sequence diagrams.
 2. **Control-plane foundation:** implement organization/workspace/application identity, RBAC, tenant-scoped persistence, audit events, secret references, and connector health. No deletion dispatch yet.
@@ -116,7 +122,7 @@ These are design contracts, not implemented routes. Before implementation, publi
 
 Do not collapse these into a single release. Each package has its own acceptance gate.
 
-## 9. Three delivery stages
+## 10. Three delivery stages
 
 ### Stage 1 — Foundation (prove safe boundaries)
 
@@ -136,7 +142,7 @@ Deliver auditor UX, evidence export, retention controls, access/export audit, op
 
 **Exit gate:** independent security review findings resolved; pilot data boundary and authorization approved; measurable customer acceptance criteria met; no unsupported compliance or physical-erasure claims.
 
-## 10. Non-goals for the first commercial release
+## 11. Non-goals for the first commercial release
 
 - General-purpose AI observability or agent orchestration.
 - A replacement for customer identity providers, SIEM, data catalogues, or legal case-management systems.
@@ -146,7 +152,7 @@ Deliver auditor UX, evidence export, retention controls, access/export audit, op
 - Cross-customer analytics or data pooling.
 - A public dashboard bundled into the open-source SDK.
 
-## 11. Immediate implementation sequence
+## 12. Immediate implementation sequence
 
 The database boundary is decided in [ADR-001](decisions/ADR-001-control-plane-database-isolation.md): the proprietary control plane uses its own PostgreSQL database, migration principal and runtime principal. It does not share the engine's `public` schema, migration ledger or database credentials.
 
