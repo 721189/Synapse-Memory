@@ -1,5 +1,6 @@
 """SQLite regression tests for durable, idempotent API-key lifecycle operations."""
 
+import base64
 import json
 import os
 import sqlite3
@@ -834,6 +835,51 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             )[0][0],
             1,
         )
+
+    def test_tampered_recovery_ciphertext_fails_closed_without_new_key(self):
+        first = self._create(idem="create-tampered-envelope-0001")
+        ciphertext = self._rows(
+            "SELECT secret_ciphertext FROM auth_key_operations WHERE operation_id = ?",
+            (first["operation_id"],),
+        )[0][0]
+        raw = bytearray(base64.urlsafe_b64decode(ciphertext.encode("ascii")))
+        raw[0] ^= 0x01
+        tampered = base64.urlsafe_b64encode(bytes(raw)).decode("ascii")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_ciphertext = ? WHERE operation_id = ?",
+                (tampered, first["operation_id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(RuntimeError, "envelope failed authentication"):
+            self._create(idem="create-tampered-envelope-0001")
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
+    def test_response_construction_failure_after_commit_is_recoverable(self):
+        original = self.manager._operation_response
+
+        def fail_initial_response(operation, *, replayed, include_secret):
+            if not replayed:
+                raise RuntimeError("injected response construction failure")
+            return original(operation, replayed=replayed, include_secret=include_secret)
+
+        with patch.object(
+            self.manager, "_operation_response", side_effect=fail_initial_response
+        ):
+            with self.assertRaisesRegex(RuntimeError, "response construction failure"):
+                self._create(idem="create-response-loss-operation-0001")
+
+        recovered = self._create(idem="create-response-loss-operation-0001")
+        self.assertTrue(recovered["replayed"])
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
 
     def test_expired_secret_is_not_returned_or_regenerated(self):
         first = self._create(idem="create-expiry-operation-0001")
