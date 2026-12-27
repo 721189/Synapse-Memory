@@ -1246,11 +1246,13 @@ class SecurityManager:
         True means the database transaction committed; False means the event
         remains buffered for a later retry.
         """
-        outcome = (
-            f"{action}:{status}"
-            if resource == "memories"
-            else f"{action}:{status}:{resource}"
-        )
+        if action == "SUBJECT_ERASURE":
+            # resource may contain the erased subject identifier; never persist it.
+            outcome = f"{action}:{status}:subject"
+        elif resource == "memories":
+            outcome = f"{action}:{status}"
+        else:
+            outcome = f"{action}:{status}:{resource}"
 
         safe_metadata: Dict[str, str] = {}
         if action == "SUBJECT_ERASURE" and isinstance(metadata, dict):
