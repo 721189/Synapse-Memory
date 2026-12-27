@@ -72,7 +72,9 @@ third-party license texts and attributions.
 
 This is a snapshot of lockfile metadata, not a completed legal compatibility
 or binary-redistribution audit. The Python dependency graph has no checked-in
-lockfile and still requires a resolved-environment inventory.
+lockfile; CI now generates a resolved-environment inventory for each run.
+Review that run's artifact for the exact commit before release and preserve
+required third-party license texts and attributions.
 
 ### Historical dependency report findings (initial resolved inventory, 2026-10-30)
 
