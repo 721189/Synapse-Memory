@@ -264,12 +264,12 @@ flowchart TD
 
 | Engine | Algorithm | Complexity | Key parameters & behavior |
 |---|---|---|---|
-| `HybridSearch` | BM25 (PostgreSQL FTS) + cosine (HNSW) fused by Reciprocal Rank Fusion | O(n) per channel | k=60; `COALESCE`-safe per-channel scores (NULL channel never zeroes a hit); top-100 per pool, dedup by id before fusion |
+| `HybridSearch` | BM25 (PostgreSQL FTS) + cosine (HNSW approximate nearest-neighbor) fused by Reciprocal Rank Fusion | Index-assisted; workload/selectivity dependent | k=60; `COALESCE`-safe per-channel scores; top-100 per pool, dedup by id before fusion |
 | `KnapsackPacker` | 0/1 dynamic programming with greedy fallback | O(n Â· budget) | `value = relevance Ã— 1000`, `weight = token_cost`; greedy kicks in when `n Ã— budget > 2M`; hard cap `max_token_budget â‰¤ 8000` |
 | `DecayEngine` | Ebbinghaus forgetting curve Ã— usage strength | O(1) per node | `relevance Ã— e^(âˆ’t/S)` with **`S = R Ã— D` composition** (retention Ã— access); `S = 86400 Ã— (1 + access_count Ã— 0.45)`; floor at 0.10; RLAIF feedback adjusts confidence |
 | `Deduplicator` | Two-stage: lexical screen â†’ dense verify | O(n) per insert | Jaccard token overlap prefilter, cosine â‰¥ 0.85 confirms; merges confidence + supersede chain instead of discarding |
-| `SecurityManager` | SHA-256 key hashing + Fernet + scope RBAC | O(1) per request | Keys hashed at rest (never stored/returned plaintext); scopes `memories:read/write/delete`, `admin`; tenant from key or `X-Tenant-ID`; full audit trail |
-| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per key+path (tunable); Redis outage degrades to per-replica windows â€” never fails requests |
+| `SecurityManager` | SHA-256 key hashing + Fernet + scope RBAC | O(1) per request | Keys hashed at rest; scopes include `memories:read/write/delete/trust`, `agent-runs:read/write/delete`, and `admin`; tenant comes from the authenticated key, while optional `X-Tenant-ID` is checked as an assertion; security audit events are buffered (see `SECURITY.md` for durability limits) |
+| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per client IP + truncated API-key hash + route bucket (tunable); all agent-run paths share one bucket; Redis outage degrades to per-replica windows |
 | `ThreadedConnectionPool` | Thread-safe pool with acquire timeout | O(1) | Rollback-on-return (no transaction leakage); `pool_stats()` exported to `/metrics`; ThreadedConnectionPool for multi-worker safety |
 | `PGVectorMemoryStore` | pgvector + HNSW + `FORCE ROW LEVEL SECURITY` | index-assisted | Explicit `tenant_id` predicate **in addition to** RLS; fail-closed on errors; migrate-then-run aware (`apply_schema=False`) |
 | `SQLiteMemoryStore` | File-backed SQLite | O(n) | Single-node development only; app-level tenant scoping; same encryption and dedup contracts |
@@ -1066,7 +1066,7 @@ Open production-readiness work: validate a fresh PostgreSQL/pgvector Compose dep
 2. Branch from `main`; all local gates must pass before pushing (Â§13 commands).
 3. CI must be green on your PR â€” lint/type, tests (3 Python versions), frontend build,
    container scans, Helm validation, secret scan.
-4. CODEOWNERS review required; branch protection spec in
+4. Request the applicable maintainer/Code Owner review; whether it is a hard merge requirement depends on the live branch-protection rule. See
    [`docs/branch-protection.md`](docs/branch-protection.md).
 5. Keep docs in sync: user-visible changes update `CHANGELOG.md` + relevant `docs/*` page.
 
@@ -1076,7 +1076,7 @@ flowchart LR
     L --> P["Open PR"]
     P --> CI["CI pipeline (matrix-expanded, SHA-pinned checks)"]
     CI -->|red| F
-    CI -->|green| R["CODEOWNERS review<br/>+ required checks"]
+    CI -->|green| R["Maintainer / Code Owner review<br/>+ required checks"]
     R --> M["Merge to main<br/>â†’ release gate green"]
 ```
 
