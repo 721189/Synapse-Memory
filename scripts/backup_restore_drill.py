@@ -159,9 +159,17 @@ def _postgres_restore_dsn(database_url, target_db):
             "--database-url must be a PostgreSQL URI (postgres:// or "
             "postgresql://), without a fragment."
         )
+    parsed_options = parse_qsl(parsed.query, keep_blank_values=True)
+    if parsed.password is not None or any(
+        key.casefold() == "password" for key, _ in parsed_options
+    ):
+        raise ValueError(
+            "--database-url must not contain a password; configure a protected "
+            "libpq password file and set PGPASSFILE instead."
+        )
     query_options = [
         (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        for key, value in parsed_options
         if key.casefold() != "dbname"
     ]
     safe_query = urlencode(query_options, doseq=True)
