@@ -1,8 +1,8 @@
-# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v25)
+# OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v26)
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v25. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements.
+compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v26. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements; v26 adds scheduled physical cleanup of expired API-key recovery envelopes.
 
 ## Schema v25 durable authentication-audit replay
 
