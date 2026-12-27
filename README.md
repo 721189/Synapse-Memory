@@ -596,7 +596,7 @@ python scripts/provision_db_roles.py --verify-only   # must exit 0
 | Schema | **v7 ledger** | forward-only; v7 adds memory provenance, temporal validity, and retraction metadata |
 | Python | 3.10 / 3.11 / 3.12 | CI-tested matrix |
 | Node.js | â‰¥ 20.19 (20.x, 22.x in CI) | gateway build matrix |
-| PostgreSQL | 16 + pgvector â‰¥ 0.2 | HNSW index, `tsvector`, RLS |
+| PostgreSQL | 16 + pgvector â‰¥ 0.7.0 | Required for halfvec HNSW with 3,072-dimensional Gemini embeddings; also uses `tsvector` and RLS |
 
 ---
 
@@ -642,7 +642,7 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `RATE_LIMIT_PER_MIN` | `120` | Per key + path on mutating/heavy-retrieval routes |
+| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated API-key hash + route bucket on mutating/heavy-retrieval routes; all agent-run paths share one bucket |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
 | `REDIS_URL` | â€” | When set: distributed Redis sorted-set window across ALL replicas; unset: in-process per replica. Redis outage never fails requests |
 | `TOKEN_BUDGET_MAX` | `1500` | Default knapsack budget cap (hard limit 8000) |
@@ -801,13 +801,13 @@ flowchart TD
     subgraph L1["Layer 1 â€” Edge"]
         TLS["TLS termination (ingress)"]
         CORS["CORS allowlist"]
-        RL["Rate limit 120 req/min/key<br/>fail-closed"]
+        RL["Rate limit 120 req/min<br/>IP + key hash + route bucket<br/>Redis → in-process fallback"]
     end
     subgraph L2["Layer 2 â€” Authentication & authorization"]
         KEY["API key: SHA-256 at rest<br/>never stored or echoed plaintext"]
-        SCOPE["RBAC scopes: memories:read/write/delete, admin"]
+        SCOPE["RBAC scopes: memories:read/write/delete/trust<br/>agent-runs:read/write/delete; admin"]
         TEN["Tenant resolution<br/>resolve_tenant rejects mismatch (403)"]
-        AUD["Audit log: every auth event<br/>+ destructive action"]
+        AUD["Buffered security audit events<br/>not synchronous commit receipts"]
     end
     subgraph L3["Layer 3 â€” Data"]
         ENC["Fernet field encryption (content)<br/>AES-128-CBC + HMAC-SHA256"]
@@ -834,9 +834,9 @@ flowchart TD
 | Tenancy | `FORCE ROW LEVEL SECURITY` on pgvector **+** app-level `resolve_tenant` | live CI job with least-privilege role (`test_pgvector_integration.py`) |
 | Least privilege | `provision_db_roles.py`: DML-only runtime role, invariant fails the build | `test_db_role_provisioning.py` |
 | Encryption at rest | Fernet field-level on `content` (+ `content_plain` search projection) | `test_encryption.py` |
-| PII | Regex scrubbing: emails, phones, SSNs, credit cards, `sk-*`, Aadhaar, PAN | `test_p0_safety_regressions.py` |
+| PII | Best-effort regex-v2 pattern masking: emails, phones, SSNs, cards, `sk-*`, Aadhaar, PAN; not full DLP | `test_p0_safety_regressions.py` |
 | GDPR | `POST /api/security/gdpr-delete` â€” per-tenant hard delete, audited count | contract tests |
-| Abuse control | Redis distributed sliding-window limiter; 429s metricized | `test_rate_limit.py` (14) |
+| Abuse control | Redis distributed sliding-window limiter; 429s metricized | `test_rate_limit.py` |
 | Secrets hygiene | TruffleHog on push/PR (base..head), SHA-pinned actions | CI `secret-scan` job |
 | Vulnerabilities | bandit (Python), Trivy CRITICAL+HIGH (images), mypy strict typing | CI matrix |
 
