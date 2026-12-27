@@ -5,8 +5,11 @@ Do not send bootstrap or migration credentials to the application pods.
 
 1. Create the runtime Secret "{{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}" with:
    SYNAPSE_API_KEY, SYNAPSE_ENCRYPTION_KEY, SYNAPSE_APP_DB_PASSWORD,
-   REDIS_PASSWORD (optional), and the key for the selected embedding provider
-   (GEMINI_API_KEY for gemini; OPENAI_API_KEY for openai). The DB password here
+   REDIS_PASSWORD (optional), the selected embedding provider key, and
+   SYNAPSE_API_KEY_RECOVERY_KEY when enabling idempotent API-key create/rotate
+   recovery (32 random bytes, 64 hex characters). Set
+   config.apiKeyRecoveryKeyId to the matching non-secret key version (default v1).
+   The DB password here
    belongs to config.dbUser (normally synapse_app), not a superuser.
 
 2. Provision pgvector PostgreSQL and confirm it is reachable at
