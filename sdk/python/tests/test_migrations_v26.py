@@ -88,6 +88,8 @@ class TestRecoveryEnvelopePurgeMigration(unittest.TestCase):
         self.assertIn("API_KEY_CREATE:RECOVERY_EXPIRED", sql)
         self.assertIn("API_KEY_ROTATE:EXPIRED", sql)
         self.assertIn("p_batch_size > 1000", sql)
+        self.assertIn("v_create_batch_size := (p_batch_size + 1) / 2", sql)
+        self.assertIn("v_rotation_batch_size := GREATEST(p_batch_size - v_count, 0)", sql)
         self.assertIn("v_rotation_batch_size := GREATEST(p_batch_size - v_count, 0);", sql)
         self.assertIn("SECURITY DEFINER", sql)
         self.assertIn("SET search_path = pg_catalog", sql)
