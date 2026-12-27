@@ -715,6 +715,111 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             2,
         )
 
+    def test_periodic_purge_clears_abandoned_create_envelope_without_retry(self):
+        first = self._create("postgres-abandoned-create-envelope-purge-0001")
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    "WHERE operation_id = %s",
+                    (first["operation_id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 1)
+        envelope = self._admin_rows(
+            "SELECT secret_key_id, secret_nonce, secret_ciphertext, secret_expires_at "
+            "FROM public.auth_key_operations WHERE operation_id = %s",
+            (first["operation_id"],),
+        )[0]
+        self.assertEqual(envelope, (None, None, None, None))
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s "
+                "AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+                (first["operation_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
+
+    def test_periodic_purge_expires_abandoned_rotation_and_preserves_old_key(self):
+        created = self._create("postgres-create-before-rotation-purge-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-abandoned-rotation-purge-0001",
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    "WHERE operation_id = %s",
+                    (pending["operation_id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 1)
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual({row[0]: row[1] for row in states}, {
+            old["key_id"]: 1, replacement_id: 0,
+        })
+        operation = self._admin_rows(
+            "SELECT outcome, secret_key_id, secret_nonce, secret_ciphertext, secret_expires_at "
+            "FROM public.auth_key_operations WHERE operation_id = %s",
+            (pending["operation_id"],),
+        )[0]
+        self.assertEqual(operation, ("EXPIRED", None, None, None, None))
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s "
+                "AND outcome = 'API_KEY_ROTATE:EXPIRED'",
+                (pending["operation_id"],),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
+
+    def test_recovery_purge_function_rejects_non_system_context(self):
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "SELECT public.synapse_auth_purge_expired_key_recovery_secrets(%s, %s)",
+                        (time.time(), 10),
+                    )
+            conn.rollback()
+        finally:
+            conn.close()
+
     def test_expired_create_recovery_envelope_is_purged_and_audited(self):
         idem = "postgres-create-recovery-expiry-0001"
         first = self._create(idem)
