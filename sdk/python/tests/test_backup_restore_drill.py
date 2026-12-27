@@ -242,7 +242,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
-            with self.assertRaisesRegex(RuntimeError, "outcome is ambiguous") as raised:
+            with self.assertRaisesRegex(RuntimeError, "scratch database creation outcome is ambiguous") as raised:
                 drill.postgres_drill("postgresql://db.example/source")
 
         create_sql = next(
