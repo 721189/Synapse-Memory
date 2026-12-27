@@ -241,8 +241,11 @@ def postgres_drill(database_url):
                 )  # nosec
                 print("[postgres] removed scratch database " + target_db)
             except Exception as exc:
+                # CalledProcessError includes argv, which contains the DSN.
+                # Never include subprocess exception text in operator diagnostics.
                 cleanup_errors.append(
-                    "could not remove its own scratch database " + target_db + ": " + str(exc)
+                    "could not remove its own scratch database "
+                    + target_db + " (error type: " + type(exc).__name__ + ")"
                 )
 
         # The dump can contain production/customer records. Do not suppress
@@ -253,7 +256,8 @@ def postgres_drill(database_url):
             pass
         except Exception as exc:
             cleanup_errors.append(
-                "could not remove temporary dump directory " + tmp + ": " + str(exc)
+                "could not remove temporary dump directory "
+                + tmp + " (error type: " + type(exc).__name__ + ")"
             )
 
         if cleanup_errors:
