@@ -87,10 +87,13 @@ assessment. Validate the exact deployed commit and configuration separately.
   Audit logging is buffered by default, so a response is not a durable audit
   commit receipt. The elapsed 2-second flush threshold is evaluated only when
   another event is appended; there is no independent timer, and a process crash
-  can lose an idle pending buffer. PR #158 hardens retries after a flush is
-  attempted, but does not close the pre-flush loss window. P1 issue [#150](https://github.com/721189/Synapse-Memory/issues/150)
-  tracks the required transactionally coherent API-key lifecycle evidence and
-  retry-safe recovery protocol. GDPR deletion returns the affected memory count.
+  can lose an idle pending buffer. On current `main`, a flush failure requeues
+  the batch, but the retry uses plain INSERTs; if commit succeeded and the
+  acknowledgement was lost, duplicate IDs can cause the retry to fail again.
+  Do not call that retry path idempotent. P1 issue [#150](https://github.com/721189/Synapse-Memory/issues/150)
+  tracks transactionally coherent API-key lifecycle evidence and recoverable
+  idempotency. The release candidate's separate retry hardening still needs
+  verification. GDPR deletion returns the affected memory count.
 - **Note:** no CAPTCHA or step-up auth ships. Front destructive/admin flows
   with IdP/MFA and upstream rate controls where the deployment requires them.
 
