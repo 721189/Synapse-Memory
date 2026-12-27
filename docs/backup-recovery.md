@@ -107,9 +107,21 @@ The executable drill has two different assurance levels:
 
 ```bash
 python scripts/backup_restore_drill.py
+
+# Prepare $HOME/.pgpass securely with a matching entry:
+# <host>:5432:*:<operator>:<password>
+# Keep the password out of shell commands/history and restrict the file to 0600.
+chmod 600 "$HOME/.pgpass"
+export PGPASSFILE="$HOME/.pgpass"
 python scripts/backup_restore_drill.py --postgres --database-url \
-  "postgresql://<operator>:<password>@<host>:5432/<source-database>?sslmode=require"
+  "postgresql://<operator>@<host>:5432/<source-database>?sslmode=require"
 ```
+
+The PostgreSQL DSN must be credential-free. The script rejects passwords in
+URI user-info or a password query parameter because pg_dump and psql receive
+DSNs in process arguments. Use a mode-0600 libpq password file instead.
+The wildcard database field in .pgpass is needed because the drill restores
+into a newly generated scratch database name.
 
 - The **SQLite drill** creates synthetic records, backs up and restores a
   clean database, checks total/per-tenant row counts, verifies content
