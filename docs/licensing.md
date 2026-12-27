@@ -108,11 +108,16 @@ source or relinking obligations for the shipped artifacts. The package-level
 report alone does not determine whether a specific deployment image redistributes
 a given dependency.
 
-### Latest resolved inventory snapshot (2026-12-26)
+### Latest resolved inventory snapshot (2026-12-27)
 
 The latest CI inventory was generated from a clean environment using
-`python -m pip install -e "sdk/python[all]"` and `npm ci`. It therefore
-covers the core SDK plus all declared optional SDK extras, including the
+`python -m pip install -e "sdk/python[all]"` and `npm ci` on the final
+1.5.3 integration candidate commit `28d836b9161ae580c322be06c9709b8173bf94a4`.
+The [License and SDK Distribution Check run](https://github.com/721189/Synapse-Memory/actions/runs/52098938980)
+completed successfully and uploaded the
+[third-party license inventory artifact](https://github.com/721189/Synapse-Memory/actions/runs/52098938980/artifacts/17972405250)
+(SHA-256: `e2f750ddde8435110796c27cdbfa3096b3401ac985ed9a819eeb3c42deb97c23`).
+It covers the core SDK plus all declared optional SDK extras, including the
 optional local-neural-model integration; it is broader than the dependencies
 of the default SDK installation. The report contains 131 Python distributions
 and 190 Node package records.
@@ -172,7 +177,7 @@ Node report triage:
 The inventory workflow generates metadata reports; it does not validate
 license compatibility, and it does not bundle all listed dependencies into
 the SDK wheel. The current run's reports are attached to
-[the CI workflow run](https://github.com/721189/Synapse-Memory/actions/runs/52006557791).
+[the December 27, 2026 CI workflow run](https://github.com/721189/Synapse-Memory/actions/runs/52098938980).
 The GPU-specific findings remain an explicit review item for opt-in GPU
 distributions, not evidence that the default PyPI SDK wheel contains CUDA
 binaries. Keep this scope distinction in all release notices and do not
