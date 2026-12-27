@@ -129,12 +129,15 @@ def main() -> int:
         relative_source = document.relative_to(ROOT).as_posix()
         for destination in link_destinations(source):
             target = resolve_local_target(document, destination)
-            if target is None or target.exists():
+            if target is None:
                 continue
             try:
                 relative_target = target.relative_to(ROOT).as_posix()
             except ValueError:
-                relative_target = str(target)
+                missing.append((relative_source, destination, "target escapes repository root"))
+                continue
+            if target.exists():
+                continue
             missing.append((relative_source, destination, relative_target))
 
     if missing:
