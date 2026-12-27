@@ -12,10 +12,21 @@ class FakeCursor:
     def __init__(self):
         self.sql = None
         self.rows = None
+        self.current_row = None
 
     def executemany(self, sql, rows):
         self.sql = sql
         self.rows = list(rows)
+
+    def execute(self, sql, params=None):
+        record_id = params[0] if params else None
+        self.current_row = next(
+            (tuple(row) for row in (self.rows or []) if row[0] == record_id),
+            None,
+        )
+
+    def fetchone(self):
+        return self.current_row
 
 
 class FakeConnection:
@@ -201,3 +212,66 @@ def test_audit_retry_is_idempotent_when_commit_acknowledgement_is_lost():
     assert "must-not-be-persisted" not in rows[0][1]
     assert manager._audit_buffer == []
     database.close()
+
+def test_audit_retry_rejects_sqlite_audit_id_collision_with_different_event():
+    database = sqlite3.connect(":memory:")
+    database.execute(
+        """
+        CREATE TABLE auth_audit_logs (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            key_id TEXT,
+            tenant_id TEXT,
+            route TEXT NOT NULL,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            client_ip TEXT,
+            metadata_json TEXT
+        )
+        """
+    )
+    original = (
+        "audit_sqlite_collision",
+        123.5,
+        "key-1",
+        "tenant-original",
+        "/original",
+        "AUTH_CHECK",
+        "SUCCESS",
+        "127.0.0.1",
+        '{"kind":"original"}',
+    )
+    conflicting = (
+        original[0],
+        original[1],
+        original[2],
+        "tenant-other",
+        "/tampered",
+        original[5],
+        original[6],
+        original[7],
+        '{"kind":"tampered"}',
+    )
+    database.execute(
+        "INSERT INTO auth_audit_logs "
+        "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        original,
+    )
+    database.commit()
+
+    manager = _manager_with_connection(database)
+    manager._audit_buffer = [conflicting]
+    with manager._auth_lock:
+        assert manager._flush_audit_buffer_locked() is False
+
+    assert manager._audit_buffer == [conflicting]
+    stored = database.execute(
+        "SELECT id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json "
+        "FROM auth_audit_logs WHERE id = ?",
+        (original[0],),
+    ).fetchone()
+    assert tuple(stored) == original
+    assert database.execute("SELECT COUNT(*) FROM auth_audit_logs").fetchone()[0] == 1
+    database.close()
+

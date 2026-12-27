@@ -2,7 +2,42 @@
 
 Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v24. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes.
+compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v25. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements.
+
+## Schema v25 durable authentication-audit replay
+
+- **Purpose:** schema v25 is a forward-only repair for the PostgreSQL
+  `synapse_auth_append_unattributed` function introduced in v14. Historical
+  migration v14 is not edited in place; deployed databases receive the retry-safe
+  implementation through migration v25.
+- **Migration trust boundary:** the migration requires the direct configured
+  migration role, verifies ownership of `public.auth_audit_logs` and the
+  existing helper, and verifies the configured runtime role exists before
+  replacing the function. It then reasserts migration ownership,
+  `SECURITY DEFINER`, exact `search_path=pg_catalog`, runtime EXECUTE, and no
+  PUBLIC EXECUTE.
+- **Unattributed PostgreSQL events:** an ID conflict succeeds only when every
+  persisted event field matches the retried event, including timestamp,
+  unauthenticated key/tenant fields, route, action, outcome, client IP, null
+  metadata and null operation ID. An ID reused for different content returns
+  false; unrelated constraint failures are not turned into successful replay.
+- **Tenant-attributed/system PostgreSQL events:** the insert uses
+  `ON CONFLICT (id) DO NOTHING RETURNING id`. On conflict, the existing row is
+  read under the same signed tenant/system RLS context and compared field for
+  field, including `operation_id`. A row hidden by RLS or a mismatched row
+  fails closed and leaves the batch buffered.
+- **SQLite events:** after insert-or-ignore retry handling, the implementation
+  reads each persisted row and compares all nine event fields. A same-ID
+  collision with different content leaves the batch buffered and is not
+  reported as a successful flush.
+- **Evidence:** the live PostgreSQL runtime-role tests
+  `test_tenant_audit_replay_requires_exact_existing_event_match` and
+  `test_unattributed_audit_replay_is_idempotent_across_transactions` exercise
+  exact retry success and conflicting-ID rejection. The SQLite test
+  `test_audit_retry_rejects_sqlite_audit_id_collision_with_different_event`
+  covers its conflicting-ID path; the lost-commit-ack regression covers exact
+  SQLite replay. These tests are engineering evidence, not independent security
+  assurance.
 
 ## Schema v24 trace-metadata database guard
 
@@ -19,7 +54,7 @@ compliance. Each item maps to the actual control in this repo. This review descr
 - **Stable attempt identifier:** one generated receipt ID is reused by the destructive transaction and its recovery path. If the database commits but the client loses the COMMIT acknowledgement, the follow-up transaction takes the tenant receipt-chain lock and looks up that exact receipt ID.
 - **Verified recovery:** an existing receipt is returned only after canonical payload, digest, Ed25519 signature, and tenant binding verification. If the durable record cannot be verified, the operation fails closed rather than manufacturing a new success result.
 - **Restart-safe retry:** the subject tombstone stores the completed receipt hash. A later retry takes the tenant inventory/tombstone locks, resolves the hash to its signed receipt, verifies the tenant and subject-reference binding, and returns the original completion rather than appending a duplicate receipt.
-- **Evidence:** `test_subject_erasure_service.py::test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost` exercises a committed-but-unacknowledged SQLite transaction and a fresh service instance retry. `test_pgvector_v23_erasure_boundary.py::test_erasure_recovers_postgres_completed_receipt_after_lost_commit_ack_and_restart` exercises the equivalent production-role PostgreSQL path. Both remain subject to the latest CI result.
+- **Evidence:** `test_subject_erasure_service.py::test_erasure_recovers_completed_receipt_when_commit_acknowledgement_is_lost` exercises a committed-but-unacknowledged SQLite transaction and a fresh service instance retry. `test_pgvector_v23_erasure_boundary.py::test_erasure_recovers_postgres_completed_receipt_after_lost_commit_ack_and_restart` exercises the equivalent production-role PostgreSQL path. The exact release-candidate commit must pass the final CI matrix before release sign-off.
 - **Signing-key rotation:** the active signer carries a verification-only Ed25519 public-key ring keyed by the signed receipt `signing_key_id`. The active public key is included automatically; optional `SYNAPSE_ERASURE_VERIFY_KEYS` is a JSON object (maximum 128 entries and 32 KiB) of retired key IDs to base64 raw public keys. Duplicate/unsafe IDs, invalid base64, non-32-byte keys and a conflicting active-key entry fail configuration. Stored receipt recovery resolves the exact key ID before validating digest, signature and tenant binding. Operators must distribute the next public key to every updated replica before switching the active private key, then retain retired public keys while append-only receipt/tombstone history may be retried or restored. The ring contains no retired private material. `test_subject_erasure_service.py::test_completed_erasure_retry_survives_receipt_signing_key_rotation` and `test_pgvector_v23_erasure_boundary.py::test_postgres_completed_erasure_retry_survives_signing_key_rotation` cover restart-safe recovery in SQLite and live PostgreSQL. `test_signing_key_rotation_without_retired_public_key_fails_closed` verifies a missing retired key yields a signed `PARTIAL` receipt labelled `verification_failed`, not a false success.
 
 ## Strict subject-attribution configuration

@@ -3195,12 +3195,27 @@ class SecurityManager:
                                     "database audit ID conflict does not match buffered event"
                                 )
             else:
-                sql = self._format_sql(
+                insert_sql = self._format_sql(
                     "INSERT INTO auth_audit_logs "
                     "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
                 )
-                cur.executemany(sql, batch)
+                cur.executemany(insert_sql, batch)
+
+                # SQLite has no row-level security boundary. Verify the complete
+                # stored event after insert/replay so an unrelated row that
+                # reuses the stable audit ID cannot be acknowledged as success.
+                verify_sql = self._format_sql(
+                    "SELECT id, timestamp, key_id, tenant_id, route, action, "
+                    "outcome, client_ip, metadata_json FROM auth_audit_logs WHERE id = ?"
+                )
+                for record in batch:
+                    cur.execute(verify_sql, (record[0],))
+                    existing = cur.fetchone()
+                    if existing is None or tuple(existing) != tuple(record):
+                        raise RuntimeError(
+                            "SQLite audit ID conflict does not match buffered event"
+                        )
             conn.commit()
             committed = True
         except Exception as e:
