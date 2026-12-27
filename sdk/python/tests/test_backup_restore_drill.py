@@ -109,6 +109,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
         )
         self.assertNotIn("dbname", parsed.query.lower())
 
+    def test_postgres_restore_dsn_rejects_passwords_in_uri_or_query(self):
+        dsns = (
+            "postgresql://user:@db.example/source",
+            "postgresql://user@db.example/source?PASSWORD=",
+            "postgresql://user@db.example/source?pass%77ord=",
+        )
+        for dsn in dsns:
+            with self.subTest(dsn=dsn):
+                with self.assertRaisesRegex(ValueError, "PGPASSFILE"):
+                    drill._postgres_restore_dsn(
+                        dsn,
+                        "synapse_drill_restore_0123456789ab",
+                    )
+
     def test_postgres_drill_creates_and_drops_only_its_own_scratch_database(self):
         source_connection = FakeConnection()
         target_connection = FakeConnection()
