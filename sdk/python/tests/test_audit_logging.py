@@ -21,7 +21,7 @@ class FakeCursor:
     def execute(self, sql, params=None):
         record_id = params[0] if params else None
         self.current_row = next(
-            (tuple(row) for row in (self.rows or []) if row[0] == record_id),
+            (tuple(row) + (None,) for row in (self.rows or []) if row[0] == record_id),
             None,
         )
 
@@ -168,7 +168,8 @@ def test_audit_retry_is_idempotent_when_commit_acknowledgement_is_lost():
             action TEXT NOT NULL,
             outcome TEXT NOT NULL,
             client_ip TEXT,
-            metadata_json TEXT
+            metadata_json TEXT,
+            operation_id TEXT
         )
         """
     )
@@ -272,6 +273,58 @@ def test_audit_retry_rejects_sqlite_audit_id_collision_with_different_event():
         (original[0],),
     ).fetchone()
     assert tuple(stored) == original
+    assert database.execute("SELECT COUNT(*) FROM auth_audit_logs").fetchone()[0] == 1
+    database.close()
+
+def test_audit_retry_rejects_sqlite_audit_row_linked_to_key_operation():
+    database = sqlite3.connect(":memory:")
+    database.execute(
+        """
+        CREATE TABLE auth_audit_logs (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            key_id TEXT,
+            tenant_id TEXT,
+            route TEXT NOT NULL,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            client_ip TEXT,
+            metadata_json TEXT,
+            operation_id TEXT
+        )
+        """
+    )
+    buffered = (
+        "audit_sqlite_operation_link_collision",
+        456.75,
+        "key-1",
+        "tenant-a",
+        "/auth/check",
+        "AUTH_CHECK",
+        "SUCCESS",
+        "127.0.0.1",
+        '{"kind":"same-event-fields"}',
+    )
+    database.execute(
+        "INSERT INTO auth_audit_logs "
+        "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json, operation_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        buffered + ("operation_123",),
+    )
+    database.commit()
+
+    manager = _manager_with_connection(database)
+    manager._audit_buffer = [buffered]
+    with manager._auth_lock:
+        assert manager._flush_audit_buffer_locked() is False
+
+    assert manager._audit_buffer == [buffered]
+    stored = database.execute(
+        "SELECT id, timestamp, key_id, tenant_id, route, action, outcome, "
+        "client_ip, metadata_json, operation_id FROM auth_audit_logs WHERE id = ?",
+        (buffered[0],),
+    ).fetchone()
+    assert tuple(stored) == buffered + ("operation_123",)
     assert database.execute("SELECT COUNT(*) FROM auth_audit_logs").fetchone()[0] == 1
     database.close()
 

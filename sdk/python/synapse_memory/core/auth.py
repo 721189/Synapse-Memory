@@ -3207,12 +3207,14 @@ class SecurityManager:
                 # reuses the stable audit ID cannot be acknowledged as success.
                 verify_sql = self._format_sql(
                     "SELECT id, timestamp, key_id, tenant_id, route, action, "
-                    "outcome, client_ip, metadata_json FROM auth_audit_logs WHERE id = ?"
+                    "outcome, client_ip, metadata_json, operation_id "
+                    "FROM auth_audit_logs WHERE id = ?"
                 )
                 for record in batch:
                     cur.execute(verify_sql, (record[0],))
                     existing = cur.fetchone()
-                    if existing is None or tuple(existing) != tuple(record):
+                    expected = tuple(record) + (None,)
+                    if existing is None or tuple(existing) != expected:
                         raise RuntimeError(
                             "SQLite audit ID conflict does not match buffered event"
                         )

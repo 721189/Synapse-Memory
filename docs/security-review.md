@@ -27,9 +27,10 @@ compliance. Each item maps to the actual control in this repo. This review descr
   field, including `operation_id`. A row hidden by RLS or a mismatched row
   fails closed and leaves the batch buffered.
 - **SQLite events:** after insert-or-ignore retry handling, the implementation
-  reads each persisted row and compares all nine event fields. A same-ID
-  collision with different content leaves the batch buffered and is not
-  reported as a successful flush.
+  reads each persisted row and compares all ten fields, including
+  `operation_id IS NULL` for a normal buffered event. A same-ID collision with
+  different content or an existing key-operation link leaves the batch buffered
+  and is not reported as a successful flush.
 - **Evidence:** the live PostgreSQL runtime-role tests
   `test_tenant_audit_replay_requires_exact_existing_event_match` and
   `test_unattributed_audit_replay_is_idempotent_across_transactions` exercise
