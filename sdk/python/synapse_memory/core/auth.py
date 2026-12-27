@@ -1602,12 +1602,13 @@ class SecurityManager:
             else:
                 cur.execute("BEGIN IMMEDIATE")
                 purged = 0
+                create_batch_size = (batch_size + 1) // 2
                 cur.execute(
                     "SELECT operation_id, actor_key_id, tenant_id, target_key_id "
                     "FROM auth_key_operations WHERE action = 'API_KEY_CREATE' "
                     "AND outcome = 'CREATED' AND secret_ciphertext IS NOT NULL "
                     "AND secret_expires_at <= ? ORDER BY secret_expires_at, created_at, operation_id LIMIT ?",
-                    (timestamp, batch_size),
+                    (timestamp, create_batch_size),
                 )
                 create_operations = cur.fetchall()
                 for row in create_operations:
