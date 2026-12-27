@@ -854,6 +854,15 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("api_keys"), 1)
         self.assertEqual(self._count("auth_key_operations"), 1)
 
+    def test_recovery_key_version_mismatch_fails_closed_without_regeneration(self):
+        first = self._create(idem="create-recovery-key-version-0001")
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v2"}):
+            with self.assertRaisesRegex(RuntimeError, "key version is unavailable"):
+                self._create(idem="create-recovery-key-version-0001")
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+        self.assertEqual(self._count("auth_audit_logs"), 1)
+
     def test_missing_recovery_key_fails_before_any_lifecycle_write(self):
         with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
             with self.assertRaisesRegex(RuntimeError, "32-byte hexadecimal secret"):
