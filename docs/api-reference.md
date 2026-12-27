@@ -289,6 +289,8 @@ hours; a different request with that key returns 409. An unconfirmed
 replacement expires after at most 24 hours while the original key remains
 active. Confirmation response: `{status: "ROTATED", operation_id, old_key_id, key_id}` (where `key_id` is the replacement key).
 
+Recovery expiry is enforced immediately by the API. A bounded background worker purges expired encrypted envelopes at startup and every five minutes (up to 1,000 per cycle); during an engine outage or larger backlog, physical deletion may occur later. Do not rotate the recovery key until all outstanding ciphertext has been purged.
+
 ### GET /api/auth/audit
 Required scope: `security:audit:read`. Tenant-scoped audit trail;
 `limit` capped at 200. Global audit reads require a system principal.
