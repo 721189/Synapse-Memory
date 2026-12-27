@@ -256,12 +256,20 @@ def main(argv=None):
     print("== SynapseMemory backup/restore drill ==")
     workdir = tempfile.mkdtemp(prefix="synapse-drill-")
     try:
-        evidence = sqlite_drill(workdir, keep=args.keep)
+        evidence = sqlite_drill(workdir, keep=True)
         ran += 1
         print("[sqlite] PASS rows=" + str(evidence["rows"]) + " ledger=v" + str(evidence["ledger"]))
     except AssertionError as exc:
         print("[sqlite] FAIL " + str(exc))
         return 1
+    except Exception as exc:
+        print("[sqlite] FAIL unexpected error: " + str(exc))
+        return 1
+    finally:
+        if args.keep:
+            print("[sqlite] retained working directory: " + workdir)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
 
     if args.postgres:
         try:
@@ -272,6 +280,9 @@ def main(argv=None):
             return 1
         except (AssertionError, ValueError, RuntimeError) as exc:
             print("[postgres] FAIL " + str(exc))
+            return 1
+        except Exception as exc:
+            print("[postgres] FAIL unexpected error: " + str(exc))
             return 1
 
     if ran == 0:
