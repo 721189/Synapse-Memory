@@ -1,6 +1,6 @@
 # Reproducible Retrieval and Packing Benchmarks
 
-> **Current SDK baseline:** 1.5.1. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
+> **Latest published SDK baseline:** 1.5.2 (PyPI, 2026-12-07). The repository's current `main` can contain later unreleased changes; record the exact source SHA for every benchmark. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
 
 ## What CI measures
 
