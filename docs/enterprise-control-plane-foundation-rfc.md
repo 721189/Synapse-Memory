@@ -1,14 +1,16 @@
-# RFC: Enterprise Control-Plane Foundation
+# RFC: Kaelthorne Control-Plane Foundation
 
 **Status:** Proposed — review required before implementation  
 **Date:** 2026-12-27  
 **Parent architecture:** [Enterprise Platform Architecture](./enterprise-platform-architecture.md)  
-**Target:** Proprietary enterprise control plane; separate from the open-source SDK/engine  
+**Target:** Kaelthorne Control Plane (provisional product name); proprietary and separate from the open-source Synapse Memory SDK/engine  
 **Change class:** Architecture/API/data-contract proposal only; no runtime behavior changes
+
+**Brand context:** Kaelthorne Systems is the provisional company brand; Kaelthorne Control Plane is the working platform name. Synapse Memory retains its separate open-source identity, licensing and release lifecycle. See [Brand Foundation](brand/brand-foundation.md). The name has not been legally cleared or registered.
 
 ## 1. Decision summary
 
-Create a separately deployable **Enterprise Control Plane** service for firm identity, organization/workspace/application administration, connector registration, and audit events.
+Create a separately deployable **Kaelthorne Control Plane** service for firm identity, organization/workspace/application administration, connector registration, and audit events.
 
 The control plane is the authority for *who may administer a firm's resources*. The existing Synapse engine remains the authority for *who may access memory data and perform memory/erasure operations*. The control plane must not bypass engine authorization or create a second memory store.
 
