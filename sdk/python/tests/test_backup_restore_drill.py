@@ -114,6 +114,8 @@ class TestBackupRestoreDrill(unittest.TestCase):
             "postgresql://user:@db.example/source",
             "postgresql://user@db.example/source?PASSWORD=",
             "postgresql://user@db.example/source?pass%77ord=",
+            "postgresql://user@db.example/source?sslpassword=secret",
+            "postgresql://user@db.example/source?SSLPassword=",
         )
         for dsn in dsns:
             with self.subTest(dsn=dsn):
