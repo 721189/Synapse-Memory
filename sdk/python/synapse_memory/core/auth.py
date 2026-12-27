@@ -1581,7 +1581,12 @@ class SecurityManager:
             "API_KEY_ROTATE": {"PENDING_CONFIRMATION"},
         }
         action = operation.get("action")
-        if operation.get("outcome") not in allowed_outcomes.get(action, set()):
+        outcome = operation.get("outcome")
+        if (
+            not isinstance(action, str)
+            or not isinstance(outcome, str)
+            or outcome not in allowed_outcomes.get(action, set())
+        ):
             raise ValueError("Invalid action/outcome pair for durable API-key operation.")
         if self._is_postgres:
             cur.execute(
