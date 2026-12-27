@@ -42,7 +42,11 @@ license expression, source URL, and any attribution or redistribution
 obligations. Review the full resolved dependency graph, not only direct
 dependencies in `pyproject.toml`, `requirements*.txt`, or `package.json`.
 
-### Observed Node lockfile metadata snapshot (2026-10-30)
+### Historical Node lockfile metadata snapshot (2026-10-30)
+
+This is a dated historical snapshot, not an inventory of the current 2026-12-27
+main branch. Re-run the resolved inventory workflow for the exact commit and
+review the attached artifact before making current distribution claims.
 
 The checked-in `package-lock.json` currently contains 275 package entries with
 a populated `license` field. Its raw metadata groups as follows:
@@ -70,7 +74,10 @@ This is a snapshot of lockfile metadata, not a completed legal compatibility
 or binary-redistribution audit. The Python dependency graph has no checked-in
 lockfile and still requires a resolved-environment inventory.
 
-### Dependency report findings (initial resolved inventory, 2026-10-30)
+### Historical dependency report findings (initial resolved inventory, 2026-10-30)
+
+The counts and package versions below describe that historical scan only; they
+must not be copied into current SBOM or release statements without rerunning CI.
 
 The first CI-generated report resolved 89 Python distributions and 185 Node
 packages. The raw reports are attached to the PR workflow run as the
@@ -121,7 +128,7 @@ python -m venv .venv-license-audit
 python -m pip install --upgrade pip
 python -m pip install -e "sdk/python[all]"
 python -m pip install pip-licenses
-pip-licenses --format=json --with-urls --with-license-file \
+pip-licenses --format=json --with-urls --from=mixed \
   > python-third-party-licenses.json
 ```
 
@@ -134,8 +141,9 @@ npx --yes license-checker --production --json \
   > node-third-party-licenses.json
 ```
 
-These commands generate an inventory; they do not make a legal compatibility
-decision. Review unknown, custom, dual, copyleft, source-available, or
+The Python command intentionally omits `--with-license-file`: the checked-in CI inventory uses `pip-licenses` v6 with `--from=mixed`; the old file-expansion option raised a `KeyError` in that tool version. The JSON report includes resolved license expressions and URLs but does not embed the full license texts. Collect and review required license texts/notices separately.
+
+These commands generate an inventory; they do not make a legal compatibility decision. Review unknown, custom, dual, copyleft, source-available, or
 restrictive license expressions manually. Confirm that all required notices
 are included in source and binary distributions. Include licenses for
 container base images and operating-system packages in the deployment SBOM
