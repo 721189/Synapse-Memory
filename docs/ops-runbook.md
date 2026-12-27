@@ -162,8 +162,16 @@ envelope may still be retried. The current implementation accepts one active
 key ID, not a historical key ring; changing either value before the 24-hour
 recovery window expires makes an older pending envelope unrecoverable (the
 API fails closed rather than generating a different credential). Rotate this
-secret only after all outstanding recovery windows have expired, then update
-the key and ID together across every engine replica.
+secret only after all outstanding recovery windows have expired. Before changing
+it, **quiesce API-key create and rotate operations across the whole deployment**:
+block those routes at the gateway/ingress or enter an equivalent maintenance
+window, wait for in-flight mutations to finish, and verify no old replica can
+accept a new create/rotate request. Update the Secret's key and ID together,
+roll out all engine replicas, and verify every replica reports the new key ID.
+Do not reopen create/rotate traffic until the rollout is complete and no old-key
+replica remains. Keep the old key available in a secure recovery backup until
+all old-key recovery windows have expired; the current single-key-ID runtime
+cannot decrypt envelopes after the active key ID changes.
 
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
