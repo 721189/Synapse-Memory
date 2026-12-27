@@ -287,6 +287,14 @@ class TestApiKeyMinting(unittest.TestCase):
         )
         self.assertEqual(conflict.status_code, 409, conflict.text)
 
+    def test_revoke_route_requires_idempotency_key_even_for_unknown_target(self):
+        response = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": "key_does_not_exist_for_idempotency_test"},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+
     def test_revoke_route_commits_one_replayed_lifecycle_operation(self):
         created = self.client.post(
             "/api/auth/keys/create",
