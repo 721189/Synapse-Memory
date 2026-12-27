@@ -22,6 +22,8 @@ tests for the exact release commit must pass.
 | Documentation | `README.md` version badge and compatibility table |
 | Changelog | `CHANGELOG.md` — a dated `## x.y.z` section |
 
+Current published/candidate distinction: the published Python SDK remains **1.5.2**. PR #155 is an unpublished **1.5.3** integration candidate at **schema v26**; it remains draft pending independent security review and exact-head CI. Do not use the candidate schema number as evidence that a published 1.5.2 deployment is already on v26.
+
 ## Steps
 
 1. **CI green on the exact commit.** Every job in *Synapse CI/CD Matrix
