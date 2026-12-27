@@ -1,0 +1,689 @@
+openapi: 3.1.0
+info:
+  title: Kaelthorne Control Plane API
+  version: 0.1.0-draft
+  summary: Proposed Stage 1 API contract for Kaelthorne firm administration and connector registration.
+  description: |
+    DRAFT ONLY. These routes are not implemented. This API is part of the proprietary Kaelthorne Control Plane; the contract is subject to
+    review of the enterprise-control-plane-foundation-rfc.md, identity-provider
+    selection, database isolation topology, and connector credential capabilities.
+    This API administers organizations and connectors; it does not expose memory
+    content or dispatch erasure operations.
+servers:
+  - url: https://{controlPlaneHost}/control/v1
+    variables:
+      controlPlaneHost:
+        default: control.example.invalid
+security:
+  - oidcBearer: []
+tags:
+  - name: Identity
+  - name: Organizations
+  - name: Workspaces
+  - name: Applications
+  - name: Connectors
+paths:
+  /me:
+    get:
+      tags: [Identity]
+      operationId: getCurrentIdentity
+      summary: Resolve the authenticated user and organization memberships.
+      responses:
+        '200':
+          description: Authenticated identity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentIdentity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /organizations:
+    post:
+      tags: [Organizations]
+      operationId: createOrganization
+      summary: Create an organization when the configured onboarding policy permits it.
+      description: Self-service creation may be disabled; the server enforces onboarding policy.
+      security:
+        - oidcBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganization'
+      responses:
+        '201':
+          description: Organization created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organizations/{org_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Organizations]
+      operationId: getOrganization
+      summary: Read organization metadata.
+      responses:
+        '200':
+          description: Organization metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /organizations/{org_id}/workspaces:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Workspaces]
+      operationId: listWorkspaces
+      summary: List workspaces visible to the authenticated user.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A bounded page of visible workspaces.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspacePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Workspaces]
+      operationId: createWorkspace
+      summary: Create a workspace.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkspace'
+      responses:
+        '201':
+          description: Workspace created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organizations/{org_id}/applications:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Applications]
+      operationId: listApplications
+      summary: List applications visible to the authenticated user.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageSize'
+        - name: workspace_id
+          in: query
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      responses:
+        '200':
+          description: A bounded page of visible applications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Applications]
+      operationId: createApplication
+      summary: Register an application and environment.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApplication'
+      responses:
+        '201':
+          description: Application created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organizations/{org_id}/connectors:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Connectors]
+      operationId: listConnectors
+      summary: List connector metadata visible to the authenticated user.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageSize'
+        - name: application_id
+          in: query
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      responses:
+        '200':
+          description: A bounded page of visible connectors.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Connectors]
+      operationId: createConnector
+      summary: Register a connector using a secret-manager reference.
+      description: The request must never contain a plaintext engine credential.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConnector'
+      responses:
+        '201':
+          description: Connector registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organizations/{org_id}/connectors/{connector_id}/health-check:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - name: connector_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 8
+          maxLength: 128
+    post:
+      tags: [Connectors]
+      operationId: checkConnectorHealth
+      summary: Perform a non-destructive connector identity and health check.
+      description: Must not return credentials, memory content, prompts, or unrestricted engine responses.
+      responses:
+        '200':
+          description: Connector check completed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorHealth'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{org_id}/connectors/{connector_id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - name: connector_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 8
+          maxLength: 128
+    post:
+      tags: [Connectors]
+      operationId: rotateConnectorCredential
+      summary: Rotate a connector credential.
+      description: Rotation is a staged operation; old credential revocation occurs only after the replacement is verified.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Rotation accepted and queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    oidcBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC-issued access token validated by issuer, audience, signature, expiry and configured claims.
+  parameters:
+    OrganizationId:
+      name: org_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: High-entropy opaque key; same key and same canonical request hash replays the original result, while a different hash conflicts.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 255
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        maxLength: 2048
+    PageSize:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Authenticated principal is not authorized for this action.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found or not visible to this principal.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Idempotency or resource-state conflict.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: Required dependency unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Envelope:
+      type: object
+      required: [request_id]
+      properties:
+        request_id:
+          type: string
+          minLength: 8
+          maxLength: 128
+    Error:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [error]
+          properties:
+            error:
+              type: object
+              required: [code, message]
+              properties:
+                code:
+                  type: string
+                message:
+                  type: string
+                  maxLength: 500
+                details:
+                  type: object
+                  additionalProperties: false
+    Organization:
+      type: object
+      required: [id, display_name, status, created_at]
+      properties:
+        id:
+          type: string
+        display_name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        status:
+          type: string
+          enum: [active, suspended, closed]
+        created_at:
+          type: string
+          format: date-time
+    CreateOrganization:
+      type: object
+      additionalProperties: false
+      required: [display_name]
+      properties:
+        display_name:
+          type: string
+          minLength: 2
+          maxLength: 120
+    OrganizationResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Organization'
+    Membership:
+      type: object
+      required: [organization_id, role, status]
+      properties:
+        organization_id:
+          type: string
+        role:
+          type: string
+          enum: [organization_owner, security_admin, workspace_admin, operator, auditor, read_only]
+        status:
+          type: string
+          enum: [active, invited, suspended]
+    CurrentIdentity:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [user_id, memberships]
+              properties:
+                user_id:
+                  type: string
+                display_name:
+                  type: string
+                memberships:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Membership'
+    Workspace:
+      type: object
+      required: [id, organization_id, name, status, created_at]
+      properties:
+        id:
+          type: string
+        organization_id:
+          type: string
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        status:
+          type: string
+          enum: [active, suspended, archived]
+        created_at:
+          type: string
+          format: date-time
+    CreateWorkspace:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+    WorkspaceResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Workspace'
+    WorkspacePage:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data, next_cursor]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Workspace'
+            next_cursor:
+              type: [string, 'null']
+    Application:
+      type: object
+      required: [id, organization_id, workspace_id, name, environment, status, created_at]
+      properties:
+        id:
+          type: string
+        organization_id:
+          type: string
+        workspace_id:
+          type: string
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        environment:
+          type: string
+          enum: [development, staging, production, other]
+        status:
+          type: string
+          enum: [active, suspended, archived]
+        created_at:
+          type: string
+          format: date-time
+    CreateApplication:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, name, environment]
+      properties:
+        workspace_id:
+          type: string
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        environment:
+          type: string
+          enum: [development, staging, production, other]
+    ApplicationResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Application'
+    ApplicationPage:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data, next_cursor]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Application'
+            next_cursor:
+              type: [string, 'null']
+    Connector:
+      type: object
+      required: [id, organization_id, workspace_id, application_id, engine_origin, status, created_at]
+      properties:
+        id:
+          type: string
+        organization_id:
+          type: string
+        workspace_id:
+          type: string
+        application_id:
+          type: string
+        engine_origin:
+          type: string
+          format: uri
+        status:
+          type: string
+          enum: [pending, healthy, degraded, unreachable, disabled]
+        created_at:
+          type: string
+          format: date-time
+    CreateConnector:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, application_id, engine_origin, secret_ref]
+      properties:
+        workspace_id:
+          type: string
+        application_id:
+          type: string
+        engine_origin:
+          type: string
+          format: uri
+          description: HTTPS origin; destination must pass server-side SSRF and egress policy.
+        engine_tenant_ref:
+          type: string
+          maxLength: 128
+          description: Opaque tenant mapping; accepted only after server-side authorization and validation.
+        secret_ref:
+          type: string
+          minLength: 8
+          maxLength: 512
+          description: Reference to a secret already stored in the configured secret manager; never a credential value.
+    ConnectorResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Connector'
+    ConnectorPage:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data, next_cursor]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Connector'
+            next_cursor:
+              type: [string, 'null']
+    ConnectorHealth:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [connector_id, status, checked_at, tenant_binding_verified]
+              properties:
+                connector_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [healthy, degraded, unreachable, unauthorized, misconfigured]
+                checked_at:
+                  type: string
+                  format: date-time
+                tenant_binding_verified:
+                  type: boolean
+                capabilities:
+                  type: array
+                  items:
+                    type: string
+    RotationAccepted:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [connector_id, rotation_id, status]
+              properties:
+                connector_id:
+                  type: string
+                rotation_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [accepted, pending_verification]

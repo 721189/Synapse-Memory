@@ -133,8 +133,16 @@ jobs:
           python -m pip install --upgrade pip pip-licenses
           python -m pip install -e "sdk/python[all]"
           mkdir -p reports
-          pip-licenses --format=json --with-urls --with-license-file \
+          # Keep the human-readable inventory on fields supported across
+          # legacy package metadata and PEP 639. pip-licenses' legacy
+          # --with-license-file path currently fails on some modern metadata
+          # with KeyError: 'license_file'.
+          pip-licenses --format=json --with-urls \
             > reports/python-third-party-licenses.json
+
+          # Preserve standardized License-Expression / License-File metadata
+          # when distributions publish it (PEP 639).
+          python -m pip inspect --local > reports/python-pip-inspect.json
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
