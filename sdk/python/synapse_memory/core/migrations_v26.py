@@ -86,11 +86,16 @@ def m26_expired_key_recovery_cleanup_postgres(
             v_candidate record;
             v_count integer := 0;
             v_target_exists boolean;
+            v_create_batch_size integer;
+            v_rotation_batch_size integer;
         BEGIN
             IF NOT public.synapse_auth_context_valid('*') THEN
                 RAISE EXCEPTION 'signed system auth context is required'
                     USING ERRCODE = '42501';
             END IF;
+            v_create_batch_size := (p_batch_size + 1) / 2;
+            v_rotation_batch_size := p_batch_size / 2;
+
             IF p_now IS NULL
                OR p_now::text IN ('NaN', 'Infinity', '-Infinity')
                OR p_batch_size IS NULL
@@ -109,7 +114,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                    AND secret_ciphertext IS NOT NULL
                    AND secret_expires_at <= p_now
                  ORDER BY secret_expires_at, created_at, operation_id
-                 LIMIT p_batch_size
+                 LIMIT v_create_batch_size
                  FOR UPDATE SKIP LOCKED
             LOOP
                 UPDATE public.auth_key_operations
@@ -156,7 +161,7 @@ def m26_expired_key_recovery_cleanup_postgres(
                    AND secret_ciphertext IS NOT NULL
                    AND secret_expires_at <= p_now
                  ORDER BY secret_expires_at, created_at, operation_id
-                 LIMIT p_batch_size
+                 LIMIT v_rotation_batch_size
             LOOP
                 SELECT EXISTS (
                     SELECT 1 FROM public.api_keys
