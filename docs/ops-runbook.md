@@ -23,7 +23,7 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
 
 ## 1b. PostgreSQL security drift checks
 
-Every PostgreSQL API process verifies the applied schema ledger, signed tenant RLS policies, role memberships/privileges, protected erasure functions, and the schema-v24 trace metadata trigger before it accepts traffic. The role verification command (`python scripts/provision_db_roles.py --verify-only`) also validates the migration-owned v24 trigger/function ownership, fixed `search_path`, enabled state, and runtime/PUBLIC ACLs. A disabled or replaced guard is a deployment failure: restore the migration-owned trigger/function contract through a reviewed migration/forward-fix; do not grant the runtime role direct trace-event UPDATE or trigger privileges.
+Every PostgreSQL API process verifies the applied schema ledger, signed tenant RLS policies, role memberships/privileges, protected erasure functions, and the schema-v24 trace metadata trigger before it accepts traffic. The role verification command (`python scripts/provision_db_roles.py --verify-only`) validates the migration-owned v24 trigger/function ownership, fixed `search_path`, enabled state, and runtime/PUBLIC ACLs; it also checks that authentication-audit SECURITY DEFINER entry points, including the v25 retry-safe unattributed-audit function, are migration-owned, fixed-search-path, executable by the runtime role, and not executable by PUBLIC. A disabled guard or drifted function ACL is a deployment failure: restore the migration-owned contract through a reviewed migration/forward-fix; do not grant the runtime role direct trace-event UPDATE or trigger privileges.
 
 ## 2. Health model — which probe means what
 
@@ -175,7 +175,7 @@ required encryption, tenant-context HMAC, subject-reference, tombstone, and
 receipt-signing key described in `docs/backup-recovery.md`. Keep key material
 in a separate secret-management system, never alongside the database dump.
 After restore, verify `SELECT version FROM schema_migrations;` reports the
-schema version required by the deployed build (v23 for this candidate) and
+schema version required by the deployed build (v25 for this candidate) and
 complete the clean-environment restore drill before resuming traffic.
 
 Drill before every release:

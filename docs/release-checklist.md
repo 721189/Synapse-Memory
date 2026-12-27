@@ -78,6 +78,39 @@ The receipt ledger currently has no automated retention/retirement workflow.
 Do not remove historical public keys until an approved data-retention process
 establishes that their receipts are no longer required.
 
+## Independent security, privacy and operational sign-off
+
+Passing automated CI and an automated code review is necessary but is not
+independent security assurance. Before merging this release candidate or using
+it with regulated or production personal data, record approval from reviewers
+independent of the implementation author:
+
+- **Security review:** assess signed tenant RLS and cross-tenant isolation,
+  runtime/migration role boundaries, SECURITY DEFINER function ownership and
+  ACLs, audit replay and pool-retirement behavior, API-key lifecycle
+  transactionality, subject-scoped erasure authorization, receipt signing and
+  key rotation. Record reviewer identity, scope, date, findings and disposition.
+- **Privacy/legal review:** assess controller/processor responsibilities,
+  lawful basis and retention for pseudonymous subject references, tombstones
+  and append-only receipts; confirm product claims match actual erasure coverage
+  and exclusions. A signed receipt is evidence of the configured operation; it
+  does not prove deletion from WAL/PITR archives, backups, replicas, external
+  processors, application logs or model weights.
+- **Operations review:** verify production migrate-then-run deployment with
+  DML-only runtime credentials, secret custody and recovery, PostgreSQL backup/
+  restore and erasure drills, incident procedures, receipt/key retention, and
+  approved restore/rollback procedures.
+- **License review:** obtain qualified approval for the exact SDK/image artifacts
+  and required notices. The all-extras inventory includes optional CUDA/NVIDIA
+  components with metadata labels requiring manual review; the standard SDK
+  wheel/default engine-image scope is distinct from opt-in GPU/local-model
+  distributions.
+
+Automated tests, Trivy scans, Codex code review and repository-authored
+checklists do not replace these independent approvals. Keep PR #155 in draft
+and do not tag, publish, merge, or call the candidate production-ready until
+all required reviewers have recorded their decisions.
+
 ## Third-party dependency license gate
 
 Before publishing an SDK or container artifact, inspect the resolved dependency
