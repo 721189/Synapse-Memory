@@ -1003,8 +1003,8 @@ flowchart TD
 | [`docs/backup-recovery.md`](docs/backup-recovery.md) | backup strategy + `scripts/backup_restore_drill.py` drill |
 | [`docs/performance-baseline.md`](docs/performance-baseline.md) | measured baseline + 5-step SLO process |
 | [`docs/production-hardening-baseline.md`](docs/production-hardening-baseline.md) | Historical hardening checklist, known gaps and current verification status |
-| [`docs/branch-protection.md`](docs/branch-protection.md) | GitHub rule settings: required checks, CODEOWNERS, stale-dismiss |
-| [`docs/publishing.md`](docs/publishing.md) | PyPI release pipeline (`synapse-memory-engine`), trusted publishing, fresh-install guarantee |
+| [`docs/branch-protection.md`](docs/branch-protection.md) | GitHub rule settings: required checks and configured review policy |
+| [`docs/publishing.md`](docs/publishing.md) | PyPI release pipeline (`synapse-memory-engine`), trusted publishing and fresh-install verification |
 | [`SECURITY.md`](SECURITY.md) | threat model, known limitations, vulnerability disclosure |
 | [`CHANGELOG.md`](CHANGELOG.md) | release history + compatibility matrix |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) Â· [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | PR workflow, code of conduct |
