@@ -1038,6 +1038,7 @@ class SecurityManager:
                     "public.synapse_auth_record_key_operation(text,text,text,text,text,text,text,text,text,text,text,text,text,text,double precision,text,text,double precision)",
                     "public.synapse_auth_confirm_key_rotation(text,text,text,text,text,double precision,text,text)",
                     "public.synapse_auth_expire_pending_key_rotation(text,text,text,double precision,text,text)",
+                    "public.synapse_auth_purge_expired_key_recovery_secrets(double precision,integer)",
                 )
                 for signature in expected_functions:
                     cur.execute(
@@ -1574,6 +1575,146 @@ class SecurityManager:
             )
         return self._expire_pending_rotation_if_needed(cur, operation)
 
+    def purge_expired_api_key_recovery_secrets(self, batch_size: int = 100) -> int:
+        """Atomically clear expired create/rotation envelopes and audit the purge.
+
+        PostgreSQL uses one narrowly scoped SECURITY DEFINER function under an
+        explicitly signed system context. SQLite performs the same mutations
+        inside BEGIN IMMEDIATE. The operation ledger metadata is retained.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= 1000:
+            raise ValueError("batch_size must be an integer between 1 and 1000")
+
+        timestamp = time.time()
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            if self._is_postgres:
+                self._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "SELECT public.synapse_auth_purge_expired_key_recovery_secrets(%s, %s)",
+                    (timestamp, batch_size),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise RuntimeError("PostgreSQL recovery-envelope purge returned no result")
+                purged = int(row[0] or 0)
+            else:
+                cur.execute("BEGIN IMMEDIATE")
+                purged = 0
+                cur.execute(
+                    "SELECT operation_id, actor_key_id, tenant_id, target_key_id "
+                    "FROM auth_key_operations WHERE action = 'API_KEY_CREATE' "
+                    "AND outcome = 'CREATED' AND secret_ciphertext IS NOT NULL "
+                    "AND secret_expires_at <= ? ORDER BY secret_expires_at, created_at, operation_id LIMIT ?",
+                    (timestamp, batch_size),
+                )
+                create_operations = cur.fetchall()
+                for row in create_operations:
+                    operation = dict(row) if hasattr(row, "keys") else {
+                        "operation_id": row[0], "actor_key_id": row[1],
+                        "tenant_id": row[2], "target_key_id": row[3],
+                    }
+                    operation_id = str(operation["operation_id"])
+                    cur.execute(
+                        "UPDATE auth_key_operations SET secret_key_id = NULL, "
+                        "secret_nonce = NULL, secret_ciphertext = NULL, "
+                        "secret_expires_at = NULL, updated_at = ? "
+                        "WHERE operation_id = ? AND action = 'API_KEY_CREATE' "
+                        "AND outcome = 'CREATED' AND secret_ciphertext IS NOT NULL "
+                        "AND secret_expires_at <= ?",
+                        (timestamp, operation_id, timestamp),
+                    )
+                    if cur.rowcount != 1:
+                        continue
+                    metadata = json.dumps(
+                        {
+                            "operation_id": operation_id,
+                            "target_key_id": operation.get("target_key_id"),
+                            "reason": "recovery_window_expired",
+                        },
+                        sort_keys=True, separators=(",", ":"),
+                    )
+                    cur.execute(
+                        "INSERT INTO auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                        "client_ip, metadata_json, operation_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            "audit_" + operation_id + "_recovery_expired", timestamp,
+                            operation.get("actor_key_id"), operation.get("tenant_id"),
+                            "/api/auth/keys/recovery-expire", "API_KEY_CREATE",
+                            "API_KEY_CREATE:RECOVERY_EXPIRED", None, metadata, operation_id,
+                        ),
+                    )
+                    purged += 1
+
+                cur.execute(
+                    "SELECT operation_id, actor_key_id, organization_id, tenant_id, "
+                    "target_key_id, replacement_key_id FROM auth_key_operations "
+                    "WHERE action = 'API_KEY_ROTATE' AND outcome = 'PENDING_CONFIRMATION' "
+                    "AND secret_ciphertext IS NOT NULL AND secret_expires_at <= ? "
+                    "ORDER BY secret_expires_at, created_at, operation_id LIMIT ?",
+                    (timestamp, batch_size),
+                )
+                rotation_operations = cur.fetchall()
+                for row in rotation_operations:
+                    operation = dict(row) if hasattr(row, "keys") else {
+                        "operation_id": row[0], "actor_key_id": row[1],
+                        "organization_id": row[2], "tenant_id": row[3],
+                        "target_key_id": row[4], "replacement_key_id": row[5],
+                    }
+                    operation_id = str(operation["operation_id"])
+                    organization_id = str(operation["organization_id"])
+                    tenant_id = str(operation["tenant_id"])
+                    cur.execute(
+                        "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
+                        "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+                        (str(operation.get("replacement_key_id") or ""), organization_id, tenant_id),
+                    )
+                    cur.execute(
+                        "UPDATE auth_key_operations SET outcome = 'EXPIRED', "
+                        "secret_key_id = NULL, secret_nonce = NULL, secret_ciphertext = NULL, "
+                        "secret_expires_at = NULL, updated_at = ? "
+                        "WHERE operation_id = ? AND action = 'API_KEY_ROTATE' "
+                        "AND outcome = 'PENDING_CONFIRMATION' AND secret_expires_at <= ?",
+                        (timestamp, operation_id, timestamp),
+                    )
+                    if cur.rowcount != 1:
+                        continue
+                    metadata = json.dumps(
+                        {
+                            "operation_id": operation_id,
+                            "target_key_id": operation.get("target_key_id"),
+                            "replacement_key_id": operation.get("replacement_key_id"),
+                            "reason": "recovery_window_expired",
+                        },
+                        sort_keys=True, separators=(",", ":"),
+                    )
+                    cur.execute(
+                        "INSERT INTO auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+                        "client_ip, metadata_json, operation_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            "audit_" + operation_id + "_expired", timestamp,
+                            operation.get("actor_key_id"), tenant_id,
+                            "/api/auth/keys/rotate/expire", "API_KEY_ROTATE",
+                            "API_KEY_ROTATE:EXPIRED", None, metadata, operation_id,
+                        ),
+                    )
+                    purged += 1
+
+            conn.commit()
+            return purged
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._return_connection(conn)
     def _record_key_operation(self, cur: Any, operation: Dict[str, Any]) -> Dict[str, Any]:
         allowed_outcomes = {
             "API_KEY_CREATE": {"CREATED"},
