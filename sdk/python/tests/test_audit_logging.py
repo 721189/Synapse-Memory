@@ -1,6 +1,7 @@
 """Regression tests for durable subject-erasure audit records."""
 
 import json
+import sqlite3
 import threading
 import time
 
@@ -124,3 +125,79 @@ def test_subject_erasure_audit_rebuffers_when_connection_acquisition_fails():
         separators=(",", ":"),
         allow_nan=False,
     )
+
+
+class CommitAcknowledgementLostConnection:
+    """Simulate a database commit succeeding before its acknowledgement is lost."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.lose_first_acknowledgement = True
+
+    def cursor(self):
+        return self.connection.cursor()
+
+    def commit(self):
+        self.connection.commit()
+        if self.lose_first_acknowledgement:
+            self.lose_first_acknowledgement = False
+            raise OSError("synthetic connection loss after successful commit")
+
+
+def test_audit_retry_is_idempotent_when_commit_acknowledgement_is_lost():
+    database = sqlite3.connect(":memory:")
+    database.execute(
+        """
+        CREATE TABLE auth_audit_logs (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            key_id TEXT,
+            tenant_id TEXT,
+            route TEXT NOT NULL,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            client_ip TEXT,
+            metadata_json TEXT
+        )
+        """
+    )
+    connection = CommitAcknowledgementLostConnection(database)
+    manager = _manager_with_connection(connection)
+
+    persisted = manager.log_audit_action(
+        actor_key_id="key-1",
+        tenant_id="tenant-a",
+        action="SUBJECT_ERASURE",
+        resource="receipt-ack-loss",
+        status="COMPLETED",
+        metadata={
+            "receipt_hash": "d" * 64,
+            "subject_id": "must-not-be-persisted",
+        },
+        force_flush=True,
+    )
+
+    # The database committed the row, but the client did not receive its
+    # acknowledgement. The manager must report uncertainty and retain the
+    # same event for a safe retry.
+    assert persisted is False
+    assert len(manager._audit_buffer) == 1
+    original_event_id = manager._audit_buffer[0][0]
+    assert database.execute(
+        "SELECT COUNT(*) FROM auth_audit_logs"
+    ).fetchone()[0] == 1
+
+    # Retrying the exact buffered event must not fail on its existing primary
+    # key or create a duplicate.
+    with manager._auth_lock:
+        assert manager._flush_audit_buffer_locked() is True
+
+    rows = database.execute(
+        "SELECT id, metadata_json FROM auth_audit_logs"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == original_event_id
+    assert json.loads(rows[0][1]) == {"receipt_hash": "d" * 64}
+    assert "must-not-be-persisted" not in rows[0][1]
+    assert manager._audit_buffer == []
+    database.close()

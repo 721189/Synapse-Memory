@@ -110,36 +110,30 @@ class TestMigrations(unittest.TestCase):
             _m11_receipt_head_advance_postgres(cursor)
         self.assertFalse(any("CREATE TRIGGER trg_erasure_receipts_advance_head" in s for s in cursor.statements))
 
-    def test_v19_through_v24_migrations_remain_registered_in_order(self):
-        self.assertEqual(MIGRATIONS[-6].version, 19)
-        self.assertEqual(MIGRATIONS[-6].name, "receipt_trigger_fixed_search_path")
-        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-6].postgres)
-        self.assertEqual(MIGRATIONS[-5].version, 20)
-        self.assertEqual(MIGRATIONS[-5].name, "durable_api_key_lifecycle_operations")
-        self.assertEqual(MIGRATIONS[-4].version, 21)
-        self.assertEqual(MIGRATIONS[-4].name, "same_subject_memory_lineage_guard")
-        self.assertIsNotNone(MIGRATIONS[-4].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-4].postgres)
-        self.assertEqual(MIGRATIONS[-3].version, 22)
-        self.assertEqual(MIGRATIONS[-3].name, "tenant_bound_agent_run_deletion")
-        self.assertIsNotNone(MIGRATIONS[-3].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-3].postgres)
-        self.assertEqual(MIGRATIONS[-2].version, 23)
-        self.assertEqual(MIGRATIONS[-2].name, "guarded_agent_run_evidence_erasure")
-        self.assertIsNotNone(MIGRATIONS[-2].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-2].postgres)
-        self.assertEqual(MIGRATIONS[-1].version, 24)
-        self.assertEqual(MIGRATIONS[-1].name, "database_agent_trace_metadata_guard")
-        self.assertIsNotNone(MIGRATIONS[-1].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-1].postgres)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 24)
+    def test_v19_through_v25_migrations_remain_registered_in_order(self):
+        expected = [
+            (19, "receipt_trigger_fixed_search_path"),
+            (20, "durable_api_key_lifecycle_operations"),
+            (21, "same_subject_memory_lineage_guard"),
+            (22, "tenant_bound_agent_run_deletion"),
+            (23, "guarded_agent_run_evidence_erasure"),
+            (24, "database_agent_trace_metadata_guard"),
+            (25, "idempotent_unattributed_audit_retry"),
+        ]
+        self.assertEqual(
+            [(migration.version, migration.name) for migration in MIGRATIONS[-7:]],
+            expected,
+        )
+        for migration in MIGRATIONS[-7:]:
+            self.assertIsNotNone(migration.sqlite)
+            self.assertIsNotNone(migration.postgres)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 25)
 
     def test_v18_database_subject_attribution_policy_remains_registered(self):
-        self.assertEqual(MIGRATIONS[-7].version, 18)
-        self.assertEqual(MIGRATIONS[-7].name, "database_subject_attribution_policy")
-        self.assertIsNotNone(MIGRATIONS[-6].sqlite)
-        self.assertIsNotNone(MIGRATIONS[-6].postgres)
+        self.assertEqual(MIGRATIONS[-8].version, 18)
+        self.assertEqual(MIGRATIONS[-8].name, "database_subject_attribution_policy")
+        self.assertIsNotNone(MIGRATIONS[-8].sqlite)
+        self.assertIsNotNone(MIGRATIONS[-8].postgres)
 
     def setUp(self):
         fd, self.db_path = tempfile.mkstemp(suffix=".db")
@@ -380,7 +374,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 24)
+            self.assertEqual(version, 25)
         finally:
             conn.close()
 
@@ -613,7 +607,7 @@ class TestMigrations(unittest.TestCase):
 
         with patch.object(migration_module, "MIGRATIONS", original_registry):
             applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
-            self.assertEqual(applied, 5)
+            self.assertEqual(applied, 6)
             self.assertEqual(
                 run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
                 0,
@@ -681,18 +675,18 @@ class TestMigrations(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (25, "future_schema", 1.0),
+                (26, "future_schema", 1.0),
             )
             conn.commit()
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(RuntimeError, "unknown version v25"):
+        with self.assertRaisesRegex(RuntimeError, "unknown version v26"):
             run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
 
     def test_current_version_constant_matches_registry(self):
         self.assertEqual(CURRENT_SCHEMA_VERSION, MIGRATIONS[-1].version)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 24)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 25)
 
 
 
