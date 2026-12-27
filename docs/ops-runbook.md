@@ -124,7 +124,7 @@ windows are operator policy.
 
 `RATE_LIMIT_PER_MIN` (default 120, window `RATE_LIMIT_WINDOW_SECONDS` default
 60s) covers mutating + heavy retrieval paths (`/ingest`, `/api/memories*`,
-`/query`, `/api/retrieval*`); rejections are HTTP 429 and increment
+`/query`, `/api/retrieval*`, `/api/agent-runs*`); rejections are HTTP 429 and increment
 `synapse_rate_limit_rejections_total`. With reachable `REDIS_URL`, a Redis
 sorted-set Lua sliding window enforces limits across ALL replicas; on Redis
 outage the engine falls back to the in-process window (cluster-wide degrades
@@ -147,7 +147,7 @@ log). The `/api/security/scrub` endpoint is a best-effort regex-v2 masking helpe
 | `GET /readiness` 503, `/liveness` OK | pgvector down / DSN wrong / pool exhausted | Check `/health` reason, `DATABASE_URL` secret, `synapse_db_pool_in_use/size` in `/metrics`; failover DB, restart engine. Gateway `/api/ready` stays 503 by design until engine recovers. |
 | Literal `$(DB_PASSWORD)` in DSN / auth failures after Helm deploy | Env ordering edited (kubelet expands only earlier vars) | `DB_PASSWORD` must precede `DATABASE_URL`; `REDIS_PASSWORD` before `REDIS_URL` in `deployment.yaml`. Restore ordering, redeploy. |
 | Gateway 404 `{simulated: true}` on infra/licensing/dreaming/graph routes | Expected: demo routes gated off | Not an incident. Enable locally only with `ENABLE_DEMO_ROUTES=true`. |
-| 429 spike on one tenant | Key-level burst (limit is per client IP + truncated API-key hash + normalized route bucket) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
+| 429 spike on one tenant | Key-level burst (limit is per client IP + truncated API-key hash + request path (all agent-run paths share one bucket)) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
 | Cross-tenant read suspicion | App bug or leaked runtime DSN (known RLS limitation) | Rotate keys (§4a); audit `GET /api/auth/audit`; verify `resolve_tenant` rejects mismatches (403 `Tenant mismatch`); treat runtime DSN as tenant-data-sensitive per `SECURITY.md`. Emergency: revoke keys, fence the DB network, restore from §4c backup. |
 
 ## 6. Scaling notes
