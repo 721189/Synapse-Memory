@@ -46,7 +46,7 @@
 | Layer | Protection | Notes |
 |---|---|---|
 | Volume / managed Postgres encryption | Protects everything at rest (ciphertext, embeddings, tsvector) | Must be enabled by operator; verify with provider |
-| Field-level (`content` Fernet) | Authoritative content unreadable without `SYNAPSE_ENCRYPTION_KEY` | Key via env/file-mount/KMS; never logged/returned; rotation via re-encryption sweep (see `docs/backup-recovery.md`) |
+| Field-level (`content` Fernet) | Authoritative content unreadable without `SYNAPSE_ENCRYPTION_KEY` | Key via env/file-mount/KMS; never logged/returned. An in-place data-key re-encryption command is not implemented; see `docs/backup-recovery.md`. |
 | Searchable derivatives | `content_plain`, `search_vector` tsvector, `embedding` HNSW remain readable by design | Required for BM25 + vector search; do NOT claim "all stored data encrypted" |
 | Key loss | Reads raise `RuntimeError`, fail safe | Backup must include key custody; unrecoverable without key |
 
