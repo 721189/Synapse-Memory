@@ -3213,8 +3213,8 @@ class SecurityManager:
                 for record in batch:
                     cur.execute(verify_sql, (record[0],))
                     existing = cur.fetchone()
-                    expected = tuple(record) + (None,)
-                    if existing is None or tuple(existing) != expected:
+                    expected_sqlite = tuple(record) + (None,)
+                    if existing is None or tuple(existing) != expected_sqlite:
                         raise RuntimeError(
                             "SQLite audit ID conflict does not match buffered event"
                         )
