@@ -55,6 +55,16 @@ class TestBackupRestoreDrill(unittest.TestCase):
         sqlite3.connect(empty).close()
         self.assertEqual(drill.ledger_version(empty), 0)
 
+    def test_postgres_drill_rejects_inherited_pgpassword_before_connections(self):
+        from unittest.mock import patch
+
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill.subprocess, "run") as run, \
+             patch.dict(os.environ, {"PGPASSWORD": "inherited-value"}):
+            with self.assertRaisesRegex(ValueError, "PGPASSWORD is not supported"):
+                drill.postgres_drill("postgresql://db.example/source")
+        run.assert_not_called()
+
     def test_postgres_drill_skips_without_dsn(self):
         self.assertFalse(drill.postgres_drill(""))
 
