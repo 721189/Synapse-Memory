@@ -38,9 +38,9 @@ credential outside the service.
 
 ```bash
 umask 077
-pg_dump -Fc \\
-  --host=<host> --username=<backup-or-migration-role> \\
-  --dbname=synapse_cognitive \\
+pg_dump -Fc \
+  --host=<host> --username=<backup-or-migration-role> \
+  --dbname=synapse_cognitive \
   --file="synapse_$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
@@ -76,8 +76,8 @@ database to make a restore succeed.
    required for the dumped schema and objects:
 
    ```bash
-   pg_restore --host=<host> --username=<migration-role> \\
-     --dbname=<new-empty-database> --no-owner --no-privileges \\
+   pg_restore --host=<host> --username=<migration-role> \
+     --dbname=<new-empty-database> --no-owner --no-privileges \
      synapse_YYYYMMDDTHHMMSSZ.dump
    ```
 
@@ -107,7 +107,7 @@ The executable drill has two different assurance levels:
 
 ```bash
 python scripts/backup_restore_drill.py
-python scripts/backup_restore_drill.py --postgres --database-url \\
+python scripts/backup_restore_drill.py --postgres --database-url \
   "postgresql://<operator>:<password>@<host>:5432/<source-database>?sslmode=require"
 ```
 
