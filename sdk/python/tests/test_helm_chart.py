@@ -266,13 +266,28 @@ class TestAPIKeyOperationRecoveryWiring(unittest.TestCase):
 
     def test_helm_secret_template_contains_recovery_key(self):
         template = read(os.path.join(CHART, "templates", "secret.yaml"))
-        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEY: {{ .Values.secrets.apiKeyRecoveryKey | quote }}", template)
+        self.assertIn(
+            "SYNAPSE_API_KEY_RECOVERY_KEY: {{ .Values.secrets.apiKeyRecoveryKey | quote }}",
+            template,
+        )
 
     def test_helm_values_define_recovery_key_and_version(self):
         values = read(VALUES)
-        self.assertRegex(values, r'(?m)^  apiKeyRecoveryKey: ""
-    """Subject erasure keys must reach the engine without breaking generic installs."""
+        self.assertRegex(values, r"(?m)^  apiKeyRecoveryKey: \"\"$")
+        self.assertRegex(values, r"(?m)^  apiKeyRecoveryKeyId: \"v1\"$")
 
+    def test_compose_engine_receives_recovery_key_but_provisioner_does_not(self):
+        compose = read(COMPOSE)
+        engine = compose.split("  synapse-memory-engine:", 1)[1].split(
+            "  db-provision:", 1
+        )[0]
+        provisioner = compose.split("  db-provision:", 1)[1]
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEY", engine)
+        self.assertNotIn("SYNAPSE_API_KEY_RECOVERY_KEY", provisioner)
+
+
+class TestSubjectErasureKeyRingWiring(unittest.TestCase):
+    """Subject erasure keys must reach the engine without breaking generic installs."""
     def test_optional_receipt_and_subject_keys_are_wired_as_optional_secrets(self):
         engine = engine_section(read(DEPLOYMENT))
         secret_names = (
