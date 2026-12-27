@@ -142,7 +142,7 @@ def _pg_tools_available():
 
 def _postgres_restore_target_name():
     """Return an invocation-owned, SQL-safe scratch database identifier."""
-    return "synapse_drill_restore_" + uuid.uuid4().hex[:12]
+    return "synapse_drill_restore_" + uuid.uuid4().hex
 
 
 def _postgres_restore_dsn(database_url, target_db):
@@ -220,36 +220,46 @@ def postgres_drill(database_url):
                 + " != current v" + str(CURRENT_SCHEMA_VERSION)
             )
         finally:
-            if dst_conn is not None:
-                dst_conn.close()
-            if src_conn is not None:
-                src_conn.close()
+            # One failed close must not prevent the other connection from closing.
+            try:
+                if dst_conn is not None:
+                    dst_conn.close()
+            finally:
+                if src_conn is not None:
+                    src_conn.close()
 
         print("[postgres] restored rows=" + str(dst_rows) + " ledger=v" + str(ver))
         return True
     finally:
-        cleanup_error = None
-        try:
-            if created:
-                drop_sql = 'DROP DATABASE "' + target_db + '";'
-                try:
-                    subprocess.run(
-                        ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
-                        check=True,
-                    )  # nosec
-                    print("[postgres] removed scratch database " + target_db)
-                except Exception as exc:
-                    cleanup_error = exc
-        finally:
-            # The dump can contain production/customer records. Always remove
-            # the temporary archive, even if database cleanup itself fails.
-            shutil.rmtree(tmp, ignore_errors=True)
+        cleanup_errors = []
+        if created:
+            drop_sql = 'DROP DATABASE "' + target_db + '";'
+            try:
+                subprocess.run(
+                    ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+                    check=True,
+                )  # nosec
+                print("[postgres] removed scratch database " + target_db)
+            except Exception as exc:
+                cleanup_errors.append(
+                    "could not remove its own scratch database " + target_db + ": " + str(exc)
+                )
 
-        if cleanup_error is not None:
-            raise RuntimeError(
-                "PostgreSQL restore drill could not remove its own scratch "
-                "database " + target_db + ": " + str(cleanup_error)
-            ) from cleanup_error
+        # The dump can contain production/customer records. Do not suppress
+        # archive cleanup failures: a leftover dump is a sensitive-data leak.
+        try:
+            shutil.rmtree(tmp)
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            cleanup_errors.append("could not remove temporary dump directory " + tmp + ": " + str(exc))
+
+        if cleanup_errors:
+            original_error = sys.exc_info()[1]
+            message = "PostgreSQL restore drill cleanup failed: " + "; ".join(cleanup_errors)
+            if original_error is not None:
+                message += "; original operation failure: " + repr(original_error)
+            raise RuntimeError(message)
 
 
 def main(argv=None):
