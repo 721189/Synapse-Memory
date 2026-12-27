@@ -806,6 +806,74 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         )
         self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
 
+    def test_recovery_purge_uses_one_shared_batch_budget_across_create_and_rotate(self):
+        create_operation_ids = []
+        rotation_operation_ids = []
+        for index in range(2):
+            created = self._create(f"postgres-create-purge-budget-{index:016d}")
+            create_operation_ids.append(created["operation_id"])
+            result = created["result"]
+            old = {
+                "key_id": result["key_id"],
+                "organization_id": self.organization_id,
+                "project_id": result["project_id"],
+                "tenant_id": self.tenant_id,
+                "name": result["name"],
+                "scopes": result["scopes"],
+                "role": result["role"],
+                "is_active": True,
+                "expires_at": result["expires_at"],
+                "owner_id": self.actor_key_id,
+            }
+            pending = self.manager.rotate_api_key_operation(
+                old=old,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=f"postgres-rotate-purge-budget-{index:016d}",
+                route="/api/auth/keys/rotate",
+            )
+            rotation_operation_ids.append(pending["operation_id"])
+
+        operation_ids = create_operation_ids + rotation_operation_ids
+        placeholders = ",".join("%s" for _ in operation_ids)
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    f"WHERE operation_id IN ({placeholders})",
+                    tuple(operation_ids),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=3), 3
+        )
+        outcomes = dict(self._admin_rows(
+            f"SELECT operation_id, outcome FROM public.auth_key_operations "
+            f"WHERE operation_id IN ({placeholders})",
+            tuple(operation_ids),
+        ))
+        self.assertEqual(
+            sum(outcomes[item] == "CREATED" for item in create_operation_ids), 2
+        )
+        self.assertEqual(
+            sum(outcomes[item] == "EXPIRED" for item in rotation_operation_ids), 1
+        )
+        self.assertEqual(
+            sum(outcomes[item] == "PENDING_CONFIRMATION" for item in rotation_operation_ids), 1
+        )
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=3), 1
+        )
+        audit_count = self._admin_rows(
+            f"SELECT count(*) FROM public.auth_audit_logs WHERE operation_id IN ({placeholders})",
+            tuple(operation_ids),
+        )[0][0]
+        self.assertEqual(audit_count, 4)
+
     def test_recovery_purge_function_rejects_non_system_context(self):
         conn = psycopg2.connect(self.runtime_url)
         try:
