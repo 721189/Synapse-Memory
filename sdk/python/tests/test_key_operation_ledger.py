@@ -1025,6 +1025,80 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         )
         self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
 
+    def test_periodic_purge_respects_one_shared_batch_across_create_and_rotate(self):
+        create_operation_ids = []
+        rotation_operation_ids = []
+        for index in range(2):
+            created = self._create(
+                idem=f"create-purge-budget-{index:016d}",
+                name=f"purge-budget-key-{index}",
+            )
+            create_operation_ids.append(created["operation_id"])
+            result = created["result"]
+            old = {
+                "key_id": result["key_id"],
+                "organization_id": result["organization_id"],
+                "project_id": result["project_id"],
+                "tenant_id": result["tenant_id"],
+                "name": result["name"],
+                "scopes": result["scopes"],
+                "role": result["role"],
+                "is_active": True,
+                "expires_at": result["expires_at"],
+                "owner_id": result["owner_id"],
+            }
+            pending = self.manager.rotate_api_key_operation(
+                old=old,
+                actor_key_id="key_actor",
+                idempotency_key=f"rotate-purge-budget-{index:016d}",
+                route="/api/auth/keys/rotate",
+            )
+            rotation_operation_ids.append(pending["operation_id"])
+
+        operation_ids = create_operation_ids + rotation_operation_ids
+        placeholders = ",".join("?" for _ in operation_ids)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 "
+                f"WHERE operation_id IN ({placeholders})",
+                operation_ids,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Two CREATE rows consume the reserved half; only one ROTATE row may
+        # consume the remaining slot in this call.
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=3), 3
+        )
+        outcomes = dict(self._rows(
+            f"SELECT operation_id, outcome FROM auth_key_operations "
+            f"WHERE operation_id IN ({placeholders})",
+            operation_ids,
+        ))
+        self.assertEqual(
+            sum(outcomes[item] == "CREATED" for item in create_operation_ids), 2
+        )
+        self.assertEqual(
+            sum(outcomes[item] == "EXPIRED" for item in rotation_operation_ids), 1
+        )
+        self.assertEqual(
+            sum(outcomes[item] == "PENDING_CONFIRMATION" for item in rotation_operation_ids), 1
+        )
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=3), 1
+        )
+        self.assertEqual(
+            sum(
+                self._rows(
+                    f"SELECT count(*) FROM auth_audit_logs WHERE operation_id IN ({placeholders})",
+                    operation_ids,
+                )[0][0:1]
+            ),
+            4,
+        )
     def test_periodic_purge_rejects_unbounded_batch_size(self):
         for invalid in (True, 0, -1, 1001, 1.5):
             with self.subTest(batch_size=invalid):
