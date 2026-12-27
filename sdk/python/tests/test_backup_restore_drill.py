@@ -123,6 +123,30 @@ class TestBackupRestoreDrill(unittest.TestCase):
                         "synapse_drill_restore_0123456789ab",
                     )
 
+    def test_default_postgres_dsn_prefers_drill_specific_setting(self):
+        with patch.dict(
+            drill.os.environ,
+            {
+                "DATABASE_URL": "postgresql://app@db.example/application",
+                "SYNAPSE_DRILL_DATABASE_URL": "postgresql://operator@db.example/recovery",
+            },
+        ):
+            self.assertEqual(
+                drill._default_postgres_dsn(),
+                "postgresql://operator@db.example/recovery",
+            )
+
+    def test_default_postgres_dsn_falls_back_to_database_url(self):
+        with patch.dict(
+            drill.os.environ,
+            {"DATABASE_URL": "postgresql://app@db.example/application"},
+            clear=True,
+        ):
+            self.assertEqual(
+                drill._default_postgres_dsn(),
+                "postgresql://app@db.example/application",
+            )
+
     def test_postgres_drill_creates_and_drops_only_its_own_scratch_database(self):
         source_connection = FakeConnection()
         target_connection = FakeConnection()
