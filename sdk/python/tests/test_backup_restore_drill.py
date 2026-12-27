@@ -95,6 +95,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     drill._postgres_restore_dsn(dsn, "synapse_drill_restore_0123456789ab")
 
+    def test_postgres_restore_dsn_removes_query_dbname_overrides(self):
+        dsn = drill._postgres_restore_dsn(
+            "postgresql://user:secret@db.example/source?sslmode=require&dbname=source"
+            "&connect_timeout=5&DBNAME=another&db%6Eame=third",
+            "synapse_drill_restore_0123456789ab",
+        )
+        parsed = drill.urlsplit(dsn)
+        self.assertEqual(parsed.path, "/synapse_drill_restore_0123456789ab")
+        self.assertEqual(
+            drill.parse_qsl(parsed.query, keep_blank_values=True),
+            [("sslmode", "require"), ("connect_timeout", "5")],
+        )
+        self.assertNotIn("dbname", parsed.query.lower())
+
     def test_postgres_drill_creates_and_drops_only_its_own_scratch_database(self):
         source_connection = FakeConnection()
         target_connection = FakeConnection()
