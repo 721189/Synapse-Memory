@@ -313,6 +313,9 @@ def _m20_create_operations_postgres(
                OR p_action IS NULL
                OR p_action NOT IN ('API_KEY_CREATE', 'API_KEY_REVOKE', 'API_KEY_ROTATE')
                OR p_outcome IS NULL OR length(p_outcome) > 64
+               OR (p_action = 'API_KEY_CREATE' AND p_outcome <> 'CREATED')
+               OR (p_action = 'API_KEY_REVOKE' AND p_outcome NOT IN ('REVOKED', 'ALREADY_REVOKED'))
+               OR (p_action = 'API_KEY_ROTATE' AND p_outcome <> 'PENDING_CONFIRMATION')
                OR p_result_json IS NULL OR length(p_result_json) > 8192
                OR p_route IS NULL OR length(p_route) > 256
                OR (p_client_ip IS NOT NULL AND length(p_client_ip) > 64)
