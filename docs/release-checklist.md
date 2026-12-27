@@ -34,10 +34,20 @@ container images.
    production-startup, Compose deployment, deterministic fault-injection,
    and retrieval/semantic benchmark jobs; review their outcomes too.
    A pending, cancelled, skipped-required, or red required check is not green.
-3. **Review migration and recovery paths.** Test a fresh schema-v7 install and
-   upgrade from each supported prior schema. Verify RLS/runtime-role
-   invariants, backup/restore, and the exact encryption-key recovery procedure.
-   No in-place data-encryption-key rotation command currently ships.
+3. **Review migration, recovery, and audit-evidence paths.** Test a fresh
+   schema-v7 install and upgrade from each supported prior schema. Verify
+   RLS/runtime-role invariants, backup/restore, and the exact encryption-key
+   recovery procedure. No in-place data-encryption-key rotation command ships.
+
+   **Audit evidence is a release gate:** ordinary HTTP audit events are buffered
+   in process memory; a successful response is not a durable-commit receipt,
+   and abrupt termination can lose a pending batch. PR #158 makes retries safe
+   after a batch reaches the database flush path; it does not close the
+   pre-flush process-crash window. Resolve [P1 issue #150](https://github.com/721189/Synapse-Memory/issues/150)
+   with transactionally coherent API-key create/revoke/rotate evidence and a
+   recoverable idempotent response protocol. Do not describe audit logs as
+   complete compliance evidence or release 1.5.3 until this is resolved and
+   independently reviewed.
 4. **Bump only the version tracks being released.** Update the SDK version
    fields together when publishing a Python package; independently update
    Node package/image and Helm chart versions when publishing those artifacts.
