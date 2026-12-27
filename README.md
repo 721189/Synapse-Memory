@@ -397,7 +397,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"                    
 # required value is missing; the API key and encryption key are not passwords
 # for the PostgreSQL bootstrap, migration, or runtime database roles.
 
-docker compose -f deploy/docker-compose.yml up -d
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
 ```
 
 **Clean-install path (empty volume).** The engine connects as `synapse_app`, a
