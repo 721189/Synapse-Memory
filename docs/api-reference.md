@@ -287,7 +287,7 @@ idempotent. Retry a lost prepare response with the same idempotency key and
 identical request to recover the same replacement credential for up to 24
 hours; a different request with that key returns 409. An unconfirmed
 replacement expires after at most 24 hours while the original key remains
-active. Confirmation response: `{status: "ROTATED", operation_id, old_key_id, replacement_key_id}`.
+active. Confirmation response: `{status: "ROTATED", operation_id, old_key_id, key_id}` (where `key_id` is the replacement key).
 
 ### GET /api/auth/audit
 Required scope: `security:audit:read`. Tenant-scoped audit trail;
