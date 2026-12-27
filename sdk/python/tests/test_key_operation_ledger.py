@@ -836,6 +836,32 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
             1,
         )
 
+    def test_recovery_envelope_authenticates_tenant_context(self):
+        first = self._create(idem="create-aad-tenant-binding-0001")
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                "SELECT * FROM auth_key_operations WHERE operation_id = ?",
+                (first["operation_id"],),
+            ).fetchone()
+            operation = dict(row)
+        finally:
+            conn.close()
+        operation["tenant_id"] = "tenant_other"
+        with self.assertRaisesRegex(RuntimeError, "envelope failed authentication"):
+            self.manager._decrypt_operation_secret(operation)
+        self.assertEqual(self._count("api_keys"), 1)
+        self.assertEqual(self._count("auth_key_operations"), 1)
+
+    def test_missing_recovery_key_fails_before_any_lifecycle_write(self):
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
+            with self.assertRaisesRegex(RuntimeError, "32-byte hexadecimal secret"):
+                self._create(idem="create-missing-recovery-key-0001")
+        self.assertEqual(self._count("api_keys"), 0)
+        self.assertEqual(self._count("auth_key_operations"), 0)
+        self.assertEqual(self._count("auth_audit_logs"), 0)
+
     def test_tampered_recovery_ciphertext_fails_closed_without_new_key(self):
         first = self._create(idem="create-tampered-envelope-0001")
         ciphertext = self._rows(
