@@ -53,11 +53,15 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** is a persistent, encrypted, multi-tenant memory layer. The latest published Python SDK is v1.5.2; the HTTP API compatibility track is v1 and the default container image track remains v1.3.1. The current source tree may contain changes made after the published SDK artifact. It that solves the
+**Synapse Memory** is a persistent, encrypted, multi-tenant memory layer that addresses the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
 truncation.
+
+**Version boundary:** the latest published Python SDK is v1.5.2; the HTTP API compatibility
+track is v1; the default container image track remains v1.3.1. The current source tree may contain
+changes made after the published SDK artifact.
 
 | | |
 |---|---|
