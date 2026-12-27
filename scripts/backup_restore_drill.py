@@ -260,7 +260,7 @@ def postgres_drill(database_url):
             original_error = sys.exc_info()[1]
             message = "PostgreSQL restore drill cleanup failed: " + "; ".join(cleanup_errors)
             if original_error is not None:
-                message += "; original operation failure: " + repr(original_error)
+                message += "; original operation failure type: " + type(original_error).__name__
             raise RuntimeError(message)
 
 
