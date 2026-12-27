@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
-  title: Synapse Enterprise Control Plane API
+  title: Kaelthorne Control Plane API
   version: 0.1.0-draft
-  summary: Proposed Stage 1 contract for firm administration and connector registration.
+  summary: Proposed Stage 1 API contract for Kaelthorne firm administration and connector registration.
   description: |
-    DRAFT ONLY. These routes are not implemented. The contract is subject to
+    DRAFT ONLY. These routes are not implemented. This API is part of the proprietary Kaelthorne Control Plane; the contract is subject to
     review of the enterprise-control-plane-foundation-rfc.md, identity-provider
     selection, database isolation topology, and connector credential capabilities.
     This API administers organizations and connectors; it does not expose memory
