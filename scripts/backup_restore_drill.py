@@ -222,6 +222,10 @@ def postgres_drill(database_url):
     if not database_url:
         print("[postgres] SKIPPED: DATABASE_URL is not set.")
         return False
+    if "PGPASSWORD" in os.environ:
+        raise ValueError(
+            "PGPASSWORD is not supported by this drill; unset it and use a protected PGPASSFILE."
+        )
     if not _pg_tools_available():
         print("[postgres] SKIPPED: pg_dump/pg_restore/psql not on PATH. "
               "Install postgresql-client or run the CI pgvector job.")
