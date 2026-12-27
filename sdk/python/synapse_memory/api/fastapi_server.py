@@ -2069,6 +2069,9 @@ def revoke_api_key(
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
+    # Validate the request contract before target lookup so even a not-found
+    # revocation attempt cannot bypass the documented idempotency header.
+    idempotency_key = _require_key_idempotency_key(request)
     target = next(
         (key for key in _list_authorized_api_keys(principal)
          if key.get("key_id") == payload.key_id),
@@ -2100,7 +2103,6 @@ def revoke_api_key(
                 principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
             )
             raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
-    idempotency_key = _require_key_idempotency_key(request)
     try:
         operation = security_manager.revoke_api_key_operation(
             key_id=payload.key_id,
