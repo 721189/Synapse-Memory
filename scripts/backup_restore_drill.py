@@ -37,7 +37,7 @@ import sys
 import tempfile
 import time
 import uuid
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.path.join(ROOT, "sdk", "python")
@@ -146,14 +146,26 @@ def _postgres_restore_target_name():
 
 
 def _postgres_restore_dsn(database_url, target_db):
-    """Build a PostgreSQL URI for the target DB while preserving query options."""
+    """Build a PostgreSQL URI for the target DB while preserving safe options.
+
+    libpq accepts ``dbname`` in the URI query string, and that value can
+    override the database path. Remove every spelling of that parameter before
+    passing this DSN to pg_restore or psycopg2 so the invocation-owned scratch
+    database is always the effective target.
+    """
     parsed = urlsplit(database_url)
     if parsed.scheme not in ("postgres", "postgresql") or not parsed.netloc or parsed.fragment:
         raise ValueError(
             "--database-url must be a PostgreSQL URI (postgres:// or "
             "postgresql://), without a fragment."
         )
-    return urlunsplit((parsed.scheme, parsed.netloc, "/" + target_db, parsed.query, ""))
+    query_options = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.casefold() != "dbname"
+    ]
+    safe_query = urlencode(query_options, doseq=True)
+    return urlunsplit((parsed.scheme, parsed.netloc, "/" + target_db, safe_query, ""))
 
 
 def _run_pg_command(args, operation):
