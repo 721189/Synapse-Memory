@@ -1,4 +1,4 @@
-# SynapseMemory Operations Runbook (Phase 7.4)
+# Synapse Memory Operations Runbook
 
 On-call guide for the production topology: split engine + gateway, external
 pgvector PostgreSQL, migrate-then-run least-privilege roles, Redis-backed rate
@@ -75,6 +75,9 @@ Envelope: successes `{success: true, data, request_id}`; failures
    `ENABLE_DEMO_ROUTES=false`, `REDIS_URL` (cross-replica limits),
    `RATE_LIMIT_PER_MIN` (default 120), `ALLOWED_ORIGINS`, `TOKEN_BUDGET_MAX`
    (default 1500, cap 8000).
+5. **Verify.** Engine `GET /readiness` → `READY`; gateway `GET /api/ready` →
+   200; `GET /metrics` reports `synapse_up 1` and the expected rate-limit
+   backend (`redis` for shared multi-replica limiting, otherwise `in-process`).
 
 ## 4. Day-2 operations
 
@@ -147,7 +150,7 @@ log). The `/api/security/scrub` endpoint is a best-effort regex-v2 masking helpe
 | `GET /readiness` 503, `/liveness` OK | pgvector down / DSN wrong / pool exhausted | Check `/health` reason, `DATABASE_URL` secret, `synapse_db_pool_in_use/size` in `/metrics`; failover DB, restart engine. Gateway `/api/ready` stays 503 by design until engine recovers. |
 | Literal `$(DB_PASSWORD)` in DSN / auth failures after Helm deploy | Env ordering edited (kubelet expands only earlier vars) | `DB_PASSWORD` must precede `DATABASE_URL`; `REDIS_PASSWORD` before `REDIS_URL` in `deployment.yaml`. Restore ordering, redeploy. |
 | Gateway 404 `{simulated: true}` on infra/licensing/dreaming/graph routes | Expected: demo routes gated off | Not an incident. Enable locally only with `ENABLE_DEMO_ROUTES=true`. |
-| 429 spike on one tenant | Key-level burst (limit is per client IP + truncated API-key hash + request path (all agent-run paths share one bucket)) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
+| 429 spike on one tenant | Key-level burst (bucket uses client IP + truncated API-key hash + request path; all agent-run paths share one bucket) | Check `synapse_rate_limit_rejections_total{...}`; confirm Redis backend active for multi-replica; raise `RATE_LIMIT_PER_MIN` or re-key the workload. |
 | Cross-tenant read suspicion | App bug or leaked runtime DSN (known RLS limitation) | Rotate keys (§4a); audit `GET /api/auth/audit`; verify `resolve_tenant` rejects mismatches (403 `Tenant mismatch`); treat runtime DSN as tenant-data-sensitive per `SECURITY.md`. Emergency: revoke keys, fence the DB network, restore from §4c backup. |
 
 ## 6. Scaling notes
@@ -159,7 +162,7 @@ log). The `/api/security/scrub` endpoint is a best-effort regex-v2 masking helpe
 - Knapsack budget: `TOKEN_BUDGET_MAX` (cap 8000); bulk ingest ≤100 items /
   500KB per call; list endpoints paginate (`limit` ≤200).
 - Load/resilience evidence: `sdk/python/tests/test_load_resilience.py`
-  (17 offline tests — concurrency, DB outage fail-fast + recovery, slow
-  provider, restart durability, 1000-row/100-item bulk). Re-run before
-  capacity changes.
+  (concurrency, database outage/recovery, slow-provider behavior, and restart
+  durability). Check the current CI run for exact test counts before making
+  capacity decisions.
 
