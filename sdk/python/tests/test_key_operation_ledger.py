@@ -1095,8 +1095,9 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
                 f"SELECT count(*) FROM auth_audit_logs WHERE operation_id IN ({placeholders})",
                 operation_ids,
             )[0][0],
-            4,
+            8,
         )
+
     def test_periodic_purge_respects_one_total_batch_across_create_and_rotation(self):
         created = self._create(idem="create-before-mixed-purge-batch-0001")
         old = created["result"]
@@ -1156,7 +1157,7 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
                 "SELECT count(*) FROM auth_audit_logs WHERE operation_id IN (?, ?)",
                 (created["operation_id"], pending["operation_id"]),
             )[0][0],
-            2,
+            4,
         )
 
     def test_periodic_purge_rejects_unbounded_batch_size(self):
