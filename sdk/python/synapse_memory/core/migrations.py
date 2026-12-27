@@ -57,12 +57,16 @@ from .migrations_v24 import (
     m24_trace_metadata_guard_postgres,
     m24_trace_metadata_guard_sqlite,
 )
+from .migrations_v25 import (
+    m25_idempotent_unattributed_audit_postgres,
+    m25_idempotent_unattributed_audit_sqlite,
+)
 
 logger = logging.getLogger("SynapseMigrations")
 
 # Ledger + metadata columns tracked on the memories table so embedding-model
 # upgrades (e.g. 128-d hash -> 384-d MiniLM) are explicit, not silent.
-CURRENT_SCHEMA_VERSION = 24
+CURRENT_SCHEMA_VERSION = 25
 
 
 @dataclass
@@ -1292,6 +1296,7 @@ MIGRATIONS: List[Migration] = [
     Migration(22, "tenant_bound_agent_run_deletion", _m22_tenant_bound_agent_run_deletion_sqlite, _m22_tenant_bound_agent_run_deletion_postgres),
     Migration(23, "guarded_agent_run_evidence_erasure", m23_trace_evidence_scrub_sqlite, m23_trace_evidence_scrub_postgres),
     Migration(24, "database_agent_trace_metadata_guard", m24_trace_metadata_guard_sqlite, m24_trace_metadata_guard_postgres),
+    Migration(25, "idempotent_unattributed_audit_retry", m25_idempotent_unattributed_audit_sqlite, m25_idempotent_unattributed_audit_postgres),
 ]
 
 
@@ -1400,7 +1405,7 @@ def run_migrations(
                     fn(cur, expected_admin_role=admin_role)
                 elif is_postgres and migration.version in (17, 21, 22):
                     fn(cur, expected_admin_role=admin_role)
-                elif is_postgres and migration.version in (23, 24):
+                elif is_postgres and migration.version in (23, 24, 25):
                     fn(
                         cur, expected_admin_role=admin_role,
                         runtime_role=runtime_role,
