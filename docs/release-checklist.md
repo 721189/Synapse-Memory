@@ -28,13 +28,16 @@ container images.
    API contract, security boundaries, documentation, and release notes. Confirm
    no secret, local database, or generated customer data is included.
 2. **Verify branch protection, then pass checks on the exact commit.** The
-   checked-in [`docs/branch-protection.md`](branch-protection.md) currently
-   records that CI is not yet enforced on `main`; no `.github/CODEOWNERS` file
-   is present on the base branch. Verify the live GitHub settings rather than
-   assuming a rule exists. Before treating CI as a merge gate, configure a PR
-   requirement, an eligible independent approval/CODEOWNERS reviewer, stale-
-   approval dismissal, required status checks, up-to-date branches, conversation
-   resolution, and no admin bypass. Then require the Python 3.10/3.11/3.12 test
+   checked-in [`docs/branch-protection.md`](branch-protection.md) lists the
+   intended release checks; the live GitHub rule/ruleset was not verified from
+   the available repository connection. Do not assume CI blocks merges until
+   a maintainer confirms that policy in GitHub. A root `CODEOWNERS` file exists
+   and currently maps `*` to `@721189`; there is no `.github/CODEOWNERS` file,
+   and this self-owned mapping is not an independent approval. Before treating
+   CI as a merge gate, configure a PR requirement, an eligible independent
+   reviewer/CODEOWNERS policy, stale-approval dismissal, required status checks,
+   up-to-date branches, conversation resolution, and no admin bypass. Then require
+   the Python 3.10/3.11/3.12 test
    and lint jobs, PostgreSQL/pgvector integration, Node 20/22 builds, Docker
    validation, split-image build and smoke, Helm validation, and secret scan.
    Also review production-startup, Compose deployment, deterministic fault-
