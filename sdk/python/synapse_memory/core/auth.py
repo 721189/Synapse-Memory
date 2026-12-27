@@ -3181,14 +3181,14 @@ class SecurityManager:
                             # closed here as well.
                             cur.execute(
                                 "SELECT timestamp, key_id, tenant_id, route, action, "
-                                "outcome, client_ip, metadata_json "
+                                "outcome, client_ip, metadata_json, operation_id "
                                 "FROM public.auth_audit_logs WHERE id = %s",
                                 (record_id,),
                             )
                             existing = cur.fetchone()
                             expected = (
                                 timestamp, key_id, tenant_id, route, action,
-                                outcome, client_ip, metadata_json,
+                                outcome, client_ip, metadata_json, None,
                             )
                             if existing is None or tuple(existing) != expected:
                                 raise RuntimeError(
