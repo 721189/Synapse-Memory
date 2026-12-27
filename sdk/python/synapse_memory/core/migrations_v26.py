@@ -94,7 +94,6 @@ def m26_expired_key_recovery_cleanup_postgres(
                     USING ERRCODE = '42501';
             END IF;
             v_create_batch_size := (p_batch_size + 1) / 2;
-            v_rotation_batch_size := p_batch_size / 2;
 
             IF p_now IS NULL
                OR p_now::text IN ('NaN', 'Infinity', '-Infinity')
@@ -149,6 +148,10 @@ def m26_expired_key_recovery_cleanup_postgres(
                     v_count := v_count + 1;
                 END IF;
             END LOOP;
+
+            -- Share one total batch budget. If fewer CREATE envelopes were found
+            -- than their reserved half, rotations may use the unused capacity.
+            v_rotation_batch_size := GREATEST(p_batch_size - v_count, 0);
 
             -- Rotation uses the same lock order as prepare/confirm: original
             -- key first, then operation, then replacement. A concurrent confirm
