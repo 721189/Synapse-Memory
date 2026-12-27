@@ -54,7 +54,7 @@ Use explicit organization and resource boundaries. Names below are conceptual; f
 
 A deletion case may span multiple applications/connectors. Its aggregate status must not hide a failed or unknown child execution.
 
-## 5. Trust boundaries and security invariants
+## 6. Trust boundaries and security invariants
 
 1. **Organization isolation:** every control-plane query and mutation is scoped by authenticated organization context. A caller-supplied organization/workspace ID is a selector, never proof of authority.
 2. **Engine authorization remains authoritative:** the control plane uses narrowly scoped, per-connector service credentials. It cannot elevate a customer user by forwarding arbitrary tenant headers or by using a global engine credential.
@@ -67,7 +67,7 @@ A deletion case may span multiple applications/connectors. Its aggregate status 
 9. **Data minimization:** the platform stores opaque subject references and evidence metadata by default, not prompts, memory content, raw tool arguments, or unnecessary direct identifiers.
 10. **Retention and deletion:** define retention for case metadata, audit events, receipts and backups independently. A customer deletion request must not silently erase the evidence required to explain the deletion; the policy and legal basis for retaining minimal evidence must be explicit and reviewed.
 
-## 6. First end-to-end customer workflows
+## 7. First end-to-end customer workflows
 
 ### Workflow A — Register an AI application
 
@@ -94,7 +94,7 @@ A deletion case may span multiple applications/connectors. Its aggregate status 
 3. Auditor verifies a receipt or downloads an evidence bundle.
 4. Every export is itself audited; access is read-only and tenant-scoped.
 
-## 7. Proposed API contract boundaries
+## 8. Proposed API contract boundaries
 
 The first API should be versioned and organization-scoped. Illustrative routes:
 
