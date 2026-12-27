@@ -11,4 +11,6 @@ extensions = [
     'sphinx.ext.viewcode',
 ]
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
+templates_path = []
+html_static_path = []
 html_theme = 'sphinx_rtd_theme'
