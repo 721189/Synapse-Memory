@@ -16,7 +16,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple
 
 from synapse_memory.core.postgres_security import validate_postgres_dsn
 
@@ -607,10 +607,17 @@ class SecurityManager:
     def _return_connection(self, conn: Any) -> None:
         if self._is_postgres:
             with self._pool_lock:
-                pool_ref = cast(Any, self._pool_connection_owners.pop(id(conn), None))
-                if pool_ref is None or pool_ref is not self._pool:
+                active_pool = self._pool
+                if active_pool is None:
                     # Direct connections and leases from a retired pool are
-                    # closed directly, never offered to another pool instance.
+                    # closed directly; no old lease can enter a replacement pool.
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    return
+                pool_owner = self._pool_connection_owners.pop(id(conn), None)
+                if pool_owner is not active_pool:
                     try:
                         conn.close()
                     except Exception:
@@ -625,22 +632,22 @@ class SecurityManager:
                         type(exc).__name__,
                     )
                     try:
-                        pool_ref.putconn(conn, close=True)
+                        active_pool.putconn(conn, close=True)
                     except Exception as discard_exc:
                         logger.warning(
                             "Failed to discard PostgreSQL auth connection (error_type=%s).",
                             type(discard_exc).__name__,
                         )
-                        self._retire_connection_pool(pool_ref, conn)
+                        self._retire_connection_pool(active_pool, conn)
                     return
                 try:
-                    pool_ref.putconn(conn)
+                    active_pool.putconn(conn)
                 except Exception as exc:
                     logger.warning(
                         "Failed to return PostgreSQL auth connection (error_type=%s).",
                         type(exc).__name__,
                     )
-                    self._retire_connection_pool(pool_ref, conn)
+                    self._retire_connection_pool(active_pool, conn)
             return
         try:
             conn.close()
