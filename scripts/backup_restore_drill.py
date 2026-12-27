@@ -252,7 +252,9 @@ def postgres_drill(database_url):
         except FileNotFoundError:
             pass
         except Exception as exc:
-            cleanup_errors.append("could not remove temporary dump directory " + tmp + ": " + str(exc))
+            cleanup_errors.append(
+                "could not remove temporary dump directory " + tmp + ": " + str(exc)
+            )
 
         if cleanup_errors:
             original_error = sys.exc_info()[1]
