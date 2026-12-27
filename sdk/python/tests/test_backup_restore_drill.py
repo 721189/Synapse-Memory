@@ -216,7 +216,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
         with patch.object(drill, "_pg_tools_available", return_value=True), \
              patch.object(drill.os.path, "getsize", return_value=128), \
-             patch.object(drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)), \
+             patch.object(
+                 drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)
+             ), \
              patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
             with self.assertRaisesRegex(OSError, "target close failed"):
                 drill.postgres_drill("postgresql://user:secret@db.example/source")
@@ -237,7 +239,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with patch.object(drill, "_pg_tools_available", return_value=True), \
                  patch.object(drill.tempfile, "mkdtemp", return_value=tempdir), \
                  patch.object(drill.os.path, "getsize", return_value=128), \
-                 patch.object(drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)), \
+                 patch.object(
+                     drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)
+                 ), \
                  patch.object(drill.shutil, "rmtree", side_effect=OSError("cleanup denied")), \
                  patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
                 with self.assertRaisesRegex(
