@@ -4,7 +4,10 @@ import types
 
 import pytest
 
-from synapse_memory.core.embedding_provider import SentenceTransformerEmbeddingProvider
+from synapse_memory.core.embedding_provider import (
+    EmbeddingManager,
+    SentenceTransformerEmbeddingProvider,
+)
 
 
 def _failing_sentence_transformers_module(secret: str) -> types.ModuleType:
@@ -82,3 +85,25 @@ def test_gemini_api_key_is_sent_in_header_not_url():
     )
     assert api_key not in request.full_url
     assert request.get_header("X-goog-api-key") == api_key
+
+
+
+def test_embedding_manager_does_not_cache_original_text_or_embeddings():
+    class RecordingProvider:
+        def __init__(self):
+            self.calls = []
+
+        def embed(self, text):
+            self.calls.append(text)
+            return [float(len(self.calls))]
+
+    provider = RecordingProvider()
+    manager = EmbeddingManager(provider)
+
+    assert manager.get_embedding("synthetic personal-memory text") == [1.0]
+    assert manager.get_embedding("synthetic personal-memory text") == [2.0]
+    assert provider.calls == [
+        "synthetic personal-memory text",
+        "synthetic personal-memory text",
+    ]
+    assert not hasattr(EmbeddingManager.get_embedding, "cache_info")
