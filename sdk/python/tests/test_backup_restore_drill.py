@@ -212,7 +212,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace(connect=connect)}):
-            with self.assertRaises(ConnectionError):
+            with self.assertRaisesRegex(RuntimeError, "scratch connection failed"):
                 drill.postgres_drill("postgresql://user:secret@db.example/source")
 
         self.assertTrue(source_connection.closed)
