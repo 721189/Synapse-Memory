@@ -1,7 +1,5 @@
 # Synapse Memory
 
-<!-- Automated fix commit -->
-
 <div align="center">
 
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
@@ -16,7 +14,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-green.svg)](https://nodejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/postgres-16%20%2B%20pgvector%20HNSW-336791.svg)](https://github.com/pgvector/pgvector)
 [![Tests](https://img.shields.io/badge/tests-unit%20%2B%20integration-blue.svg)](sdk/python/tests)
-[![Security](https://img.shields.io/badge/security-bandit%20%C2%B7%20Trivy%20%C2%B7%20TruffleHog%20clean-red.svg)](SECURITY.md)
+[![Security checks](https://img.shields.io/badge/security-checks%20in%20CI-blue.svg)](SECURITY.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 </div>
@@ -67,9 +65,9 @@ truncation.
 | **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
-| **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
+| **Deployment** | Docker Compose (5 services: gateway, engine, one-shot DB provisioner, PostgreSQL, Redis) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
 | **Guarantees** | Database-level tenant isolation (RLS) Â· fail-closed (no silent fallbacks) Â· least-privilege DB roles Â· SHA-pinned CI |
-| **Quality gates** | flake8 Â· mypy (26 files) Â· bandit Â· Trivy (CRITICAL,HIGH) Â· TruffleHog Â· 150+ pytest Â· live pgvector integration suite |
+| **Quality gates** | flake8 Â· mypy type checks Â· bandit Â· Trivy (CRITICAL,HIGH) Â· TruffleHog Â· pytest unit, contract, security and integration suites Â· live pgvector integration suite |
 
 ---
 
@@ -303,7 +301,7 @@ Dedup merge     = Jaccard â‰¥ threshold  AND  cosine â‰¥ 0.85  â†’ 
 | **Reliability** | Fail-closed: 503 on DB outage, refuse-to-start on missing schema | âœ… |
 | | Liveness vs readiness probes (DB-independent vs DB-backed) | âœ… |
 | | Thread-safe connection pool, rollback-on-return, pool metrics | âœ… |
-| | Idempotent forward-only migrations (schema v4), backup/restore drill | âœ… |
+| | Idempotent forward-only migrations (current schema v7), backup/restore drill | âœ… |
 | | Load/resilience suite (concurrency, outages, restarts, bursts â€” 17 tests) | âœ… |
 | **Operations** | Live Prometheus `/metrics` (requests, p50/p95, auth, pool, packing) | âœ… |
 | | Split Docker images + Trivy scanning; Helm chart with HPA + Ingress | âœ… |
@@ -311,7 +309,7 @@ Dedup merge     = Jaccard â‰¥ threshold  AND  cosine â‰¥ 0.85  â†’ 
 | **Ecosystem** | Python SDK `SynapseClient` (typed, retries, envelope-aware) | âœ… |
 | | LangChain & LlamaIndex integrations | âœ… |
 | | React dashboard (retrieval, decay, knapsack, security, graph tabs) | âœ… |
-| | Docker Compose (4 services) + Kubernetes Helm chart | âœ… |
+| | Docker Compose (5 services: gateway, engine, one-shot DB provisioner, PostgreSQL, Redis) + Kubernetes Helm chart | âœ… |
 
 ---
 
@@ -488,7 +486,7 @@ PYTHONPATH=sdk/python uvicorn synapse_memory.api.fastapi_server:app --port 8008
 
 ---
 
-### 6.2 Reproducible agent reliability demo
+### 6.6 Reproducible agent reliability demo
 
 The SDK also includes a deterministic, local-only example of the opt-in run guard.
 It simulates a read-only tool timing out twice, then verifies that an equivalent
@@ -657,9 +655,8 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | DML-only runtime role (non-owner, `NOBYPASSRLS`) |
-| `SYNAPSE_DB_ADMIN_ROLE` | `synapse_admin` | Non-superuser schema-migration role (DDL only) |
-| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | Non-owner, DML-only API runtime role; must not own tables or have `BYPASSRLS` |
+| `SYNAPSE_DB_ADMIN_ROLE` | `synapse_admin` | Non-superuser schema-migration role; not used for API traffic |
+| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | DML-only, non-owner API role; must not be superuser or have `BYPASSRLS` |
 | `SYNAPSE_BOOTSTRAP_DATABASE_URL` | â€” | Bootstrap/superuser DSN for extension installation and role provisioning only |
 | `SYNAPSE_MIGRATION_DATABASE_URL` | â€” | Separate DSN used for schema migrations; must not be the bootstrap role |
 | `SYNAPSE_APP_DB_PASSWORD` / `SYNAPSE_ADMIN_DB_PASSWORD` | â€” | Distinct passwords for runtime and migration roles |
@@ -888,18 +885,17 @@ engine logs, audit entries, and the gateway â€” one id correlates the whole
 
 ## 13. Testing & Quality Gates
 
-### CI matrix (`.github/workflows/ci.yml`, all actions SHA-pinned)
+### CI pipeline (all actions SHA-pinned)
 
-| Job | What it proves |
-|---|---|
-| `python-lint-and-type` (3.10 Ã— 3.11 Ã— 3.12) | flake8 clean, mypy strict, bandit clean, **clean module imports** |
-| `python-tests` (3.10 Ã— 3.11 Ã— 3.12) | full pytest suite (offline: no network, no external DB) |
-| `frontend-build` (Node 20.x Ã— 22.x) | `tsc --noEmit` lint + production Vite bundle |
-| `container-build` | monolithic image builds (validation) |
-| `python-pgvector-integration-tests` (PG16 service) | **live RLS/tenancy proof**: provision roles â†’ migrate as admin â†’ grant DML â†’ verify invariant â†’ run pgvector suite |
-| `split-image-build` | engine + gateway images, compose config valid, **Trivy CRITICAL+HIGH** on both |
-| `helm-validate` | `helm lint`, template render, YAML parse + offline contract tests |
-| `secret-scan` | TruffleHog across `github.event.before..github.event.after` (push) / base..head (PR) |
+The pipeline uses explicit display names; the exact current contexts include
+Python 3.10/3.11/3.12 tests and lint/type checks, Node.js Frontend & Gateway
+Build (20.x and 22.x), Python PGVector Integration Tests, Docker Container
+Image Validation, Split Docker Images + Compose Smoke, Helm Template
+Validation, Secret Scan, Version Consistency, Production Startup Guard,
+Deployment Smoke (Compose), Deterministic Agent Reliability Fault Injection,
+Reproducible Retrieval Benchmark, and Semantic Retrieval + Packing Evaluation.
+Matrix expansion and optional workflows can change the total job count; use
+the Actions run for the exact commit as the source of truth.
 
 ### Local gates (mirror CI exactly)
 
@@ -915,18 +911,18 @@ npm ci && npm run lint && npm run build
 
 ### Test suite map
 
-The suite includes unit, contract, security, resilience and PostgreSQL integration tests. Database- and provider-gated cases must be explicitly enabled in a disposable test environment; passing the default offline suite does not prove every production configuration.
+The suite includes unit, contract, security, resilience, backup/restore and PostgreSQL integration tests. Test files and counts change as coverage evolves; read the test tree and the exact CI run rather than relying on a copied test count. Database- and provider-gated cases must be explicitly enabled in a disposable test environment; passing the default offline suite does not prove every production configuration.
 
-| Suite | Tests | Proves |
-|---|---|---|
-| `test_load_resilience.py` | 17 | parallel writers/readers lose nothing; DB outage fail-fast + recovery; slow provider degradation; crash-restart durability; 1000-row corpus |
-| `test_rate_limit.py` | 14 | limiter behavior incl. window edges |
-| `test_db_role_provisioning.py` | 20 | role invariants, idempotency, `--verify-only` |
-| `test_helm_chart.py` | 18 | offline Helm rendering contracts (env ordering, split services) |
-| `test_p1_contract_regressions.py` | 9 | API envelope, metrics emission, error taxonomy |
-| `test_p0_safety_regressions.py` | 4 | P0 regressions incl. PII scrubbing, fail-closed paths |
-| `test_pgvector.py` (offline) / `test_pgvector_integration.py` (live CI job) | 3 + 16 | RLS isolation with the **real runtime role** (not just owner) |
-| `test_encryption.py`, `test_auth_multitenancy.py`, `test_migrations.py`, and the rest | 63 | engine-by-engine contracts (see Â§4) |
+| Suite | Proves |
+|---|---|
+| `test_load_resilience.py` | concurrent readers/writers, database outage and recovery, slow-provider behavior and restart durability |
+| `test_rate_limit.py` | limiter behavior, window boundaries, backend fallback and rejection semantics |
+| `test_db_role_provisioning.py` | role invariants, idempotency and `--verify-only` behavior |
+| `test_helm_chart.py` | offline Helm rendering contracts, environment ordering and split services |
+| `test_p1_contract_regressions.py` | API envelopes, metrics emission and error taxonomy |
+| `test_p0_safety_regressions.py` | safety regressions including PII masking and fail-closed paths |
+| `test_pgvector.py` / `test_pgvector_integration.py` | RLS isolation with the **real runtime role** (not just the table owner) |
+| Encryption, auth, migrations, audit and run-trace suites | engine, storage and SDK contracts; inspect the current test tree for full coverage |
 
 ---
 
@@ -1018,17 +1014,17 @@ Synapse-Memory/
 â”‚   â”‚   â”‚                           # decay_engine, deduplicator, auth, encryption, embedder,
 â”‚   â”‚   â”‚                           # sqlite_db, pgvector_db, rate_limiter, observability,
 â”‚   â”‚   â”‚                           # pruner, migrations
-â”‚   â”‚   â”œâ”€â”€ api/fastapi_server.py   # HTTP engine :8008 (26 routes, envelope, metrics)
+â”‚   â”‚   â”œâ”€â”€ api/fastapi_server.py   # HTTP engine :8008 (versioned API, envelopes, metrics)
 â”‚   â”‚   â”œâ”€â”€ client.py               # SynapseClient (typed, retries, envelope-aware)
 â”‚   â”‚   â”œâ”€â”€ integrations/           # langchain.py, llamaindex.py
 â”‚   â”‚   â””â”€â”€ cli/synapse_cli.py      # synapse / synapse-memory entrypoints
 â”‚   â”œâ”€â”€ benchmark/                  # bench_suite.py (offline, projections labeled)
-â”‚   â””â”€â”€ tests/                      # 23 suites: P0/P1 regressions, load, pgvector, helm, â€¦
-â”œâ”€â”€ src/                            # React dashboard (13 tabs: retrieval, decay, knapsack,
+â”‚   â””â”€â”€ tests/                      # unit, contract, security, integration, load and migration tests â€¦
+â”œâ”€â”€ src/                            # React dashboard (retrieval, decay, knapsack,
 â”‚                                   # security, poisoning lab, RLAIFF, graphs, â€¦)
 â”œâ”€â”€ server.ts                       # Node gateway :3000 (proxy, CORS, readiness)
 â”œâ”€â”€ deploy/
-â”‚   â”œâ”€â”€ docker-compose.yml          # 4 services, health-gated dependencies
+â”‚   â”œâ”€â”€ docker-compose.yml          # engine, gateway, db-provision, PostgreSQL and Redis; health-gated
 â”‚   â”œâ”€â”€ .env.example                # single source of truth for configuration
 â”‚   â””â”€â”€ helm-chart/                 # engine+gateway Deployments, HPA, Ingress, NOTES.txt
 â”œâ”€â”€ scripts/
@@ -1036,7 +1032,7 @@ Synapse-Memory/
 â”‚   â””â”€â”€ backup_restore_drill.py     # backup/restore drill
 â”œâ”€â”€ docs/                           # see Â§16 Documentation Index
 â”œâ”€â”€ examples/knowledge_assistant_api/  # end-to-end example server
-â”œâ”€â”€ .github/workflows/ci.yml        # 8-job matrix, SHA-pinned actions
+â”œâ”€â”€ .github/workflows/ci.yml        # Python/Node/DB/container/security/benchmark CI; SHA-pinned actions
 â”œâ”€â”€ Dockerfile.engine / Dockerfile.gateway   # split production images
 â”œâ”€â”€ SECURITY.md Â· CODEOWNERS Â· CHANGELOG.md
 ```
@@ -1074,7 +1070,7 @@ Open production-readiness work: validate a fresh PostgreSQL/pgvector Compose dep
 flowchart LR
     F["Fork / branch"] --> L["Local gates<br/>flake8 Â· mypy Â· bandit Â· pytest Â· npm build"]
     L --> P["Open PR"]
-    P --> CI["CI matrix (8 jobs, SHA-pinned)"]
+    P --> CI["CI pipeline (matrix-expanded, SHA-pinned checks)"]
     CI -->|red| F
     CI -->|green| R["CODEOWNERS review<br/>+ required checks"]
     R --> M["Merge to main<br/>â†’ release gate green"]
