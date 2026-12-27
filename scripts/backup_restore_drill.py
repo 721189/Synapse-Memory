@@ -197,6 +197,20 @@ def _connect_pg(psycopg2, dsn, operation):
         ) from None
 
 
+def _postgres_database_exists(psycopg2, database_url, database_name):
+    """Check pg_database through a fresh connection without exposing the DSN."""
+    conn = _connect_pg(psycopg2, database_url, "scratch database ownership check")
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s",
+            (database_name,),
+        )
+        return cur.fetchone() is not None
+    finally:
+        conn.close()
+
+
 def postgres_drill(database_url):
     """Restore a dump into a unique scratch DB without touching existing DBs.
 
@@ -218,11 +232,23 @@ def postgres_drill(database_url):
         print("[postgres] SKIPPED: psycopg2 is not installed; row/ledger verification is required.")
         return False
 
+    # Prove that the random name is unused before attempting CREATE. If the
+    # acknowledgement is later lost, a positive existence check can then be
+    # reconciled as the database created by this invocation.
     target_db = _postgres_restore_target_name()
+    for _attempt in range(3):
+        if not _postgres_database_exists(psycopg2, database_url, target_db):
+            break
+        target_db = _postgres_restore_target_name()
+    else:
+        raise RuntimeError(
+            "could not allocate an unused scratch database name after three attempts"
+        )
     target_dsn = _postgres_restore_dsn(database_url, target_db)
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     dump = os.path.join(tmp, "synapse.dump")
     created = False
+    creation_ambiguous = False
     try:
         print("[postgres] pg_dump -> " + dump)
         _run_pg_command(["pg_dump", "-Fc", "-d", database_url, "-f", dump], "dump")
@@ -233,11 +259,34 @@ def postgres_drill(database_url):
         # database this invocation successfully created.
         print("[postgres] creating unique scratch database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        _run_pg_command(
-            ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
-            "scratch database creation",
-        )
-        created = True
+        try:
+            _run_pg_command(
+                ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
+                "scratch database creation",
+            )
+            created = True
+        except Exception:
+            # psql can lose its connection after PostgreSQL commits CREATE.
+            # Reconcile that uncertain result before deciding whether cleanup
+            # owns this database. The preflight above proved the name was absent.
+            try:
+                created = _postgres_database_exists(psycopg2, database_url, target_db)
+            except Exception as verify_error:
+                creation_ambiguous = True
+                raise RuntimeError(
+                    "scratch database creation outcome is ambiguous for "
+                    + target_db
+                    + "; could not verify whether it exists (verification error type: "
+                    + type(verify_error).__name__
+                    + "). Inspect this exact database and remove it manually if present."
+                ) from None
+            if created:
+                print(
+                    "[postgres] CREATE acknowledgement was lost; reconciled "
+                    + target_db
+                    + " as present and will remove it during cleanup"
+                )
+            raise
 
         print("[postgres] pg_restore into " + target_db)
         _run_pg_command(["pg_restore", "-d", target_dsn, dump], "restore")
@@ -273,6 +322,12 @@ def postgres_drill(database_url):
         return True
     finally:
         cleanup_errors = []
+        if creation_ambiguous:
+            cleanup_errors.append(
+                "could not verify whether scratch database "
+                + target_db
+                + " exists after a lost CREATE acknowledgement; inspect and remove it manually if present"
+            )
         if created:
             drop_sql = 'DROP DATABASE "' + target_db + '";'
             try:
