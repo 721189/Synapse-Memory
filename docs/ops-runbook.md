@@ -155,14 +155,22 @@ replacement credential may confirm. The confirmation transaction revokes the
 old key and writes its audit event. If the prepare response is lost, retry the
 same request with the same idempotency key to recover the same replacement
 secret for up to 24 hours. An unconfirmed replacement is short-lived and is
-revoked after its recovery deadline; the old key remains active.
+revoked after its recovery deadline; the old key remains active. The engine's
+background cleanup runs immediately at startup and every five minutes, in
+bounded batches, clearing expired CREATE envelopes and expiring pending
+rotation replacements with an audit event in the same transaction. During an
+engine outage, or when a backlog exceeds the per-cycle cap, expired ciphertext
+can remain until a later cleanup pass succeeds. Expiry blocks API recovery;
+it is not a claim that the database bytes disappear at the exact 24-hour mark.
 
 Keep `SYNAPSE_API_KEY_RECOVERY_KEY` and its ID stable while any recovery
-envelope may still be retried. The current implementation accepts one active
-key ID, not a historical key ring; changing either value before the 24-hour
-recovery window expires makes an older pending envelope unrecoverable (the
-API fails closed rather than generating a different credential). Rotate this
-secret only after all outstanding recovery windows have expired. Before changing
+envelope remains in `auth_key_operations`. The current implementation accepts
+one active key ID, not a historical key ring; changing either value before
+all expired envelopes have been purged makes an older committed operation
+unrecoverable by design (the API fails closed rather than generating a
+different credential). Do not rotate based only on elapsed time: wait until
+the cleanup worker has drained the expired-envelope backlog and confirm via
+the engine's cleanup logs/administrative review that no envelope remains. Before changing
 it, **quiesce API-key create and rotate operations across the whole deployment**:
 block those routes at the gateway/ingress or enter an equivalent maintenance
 window, wait for in-flight mutations to finish, and verify no old replica can
