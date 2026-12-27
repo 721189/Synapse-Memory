@@ -1,8 +1,8 @@
 # Durable API-Key Lifecycle Audit Protocol
 
-Status: implemented design contract for schema v20 in the unmerged v1.5.3 / schema-v23 candidate  
+Status: implemented design contract for schema v20 in the unmerged v1.5.3 / schema-v25 candidate  
 Scope: API-key create, revoke, and rotate operations on SQLite and PostgreSQL  
-Schema target: migration v20 implements the lifecycle ledger; the current integration candidate is schema v23.
+Schema target: migration v20 implements the lifecycle ledger; the current integration candidate is schema v25.
 
 ## 1. Security objective
 
