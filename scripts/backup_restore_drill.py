@@ -161,10 +161,10 @@ def _postgres_restore_dsn(database_url, target_db):
         )
     parsed_options = parse_qsl(parsed.query, keep_blank_values=True)
     if parsed.password is not None or any(
-        key.casefold() == "password" for key, _ in parsed_options
+        key.casefold() in {"password", "sslpassword"} for key, _ in parsed_options
     ):
         raise ValueError(
-            "--database-url must not contain a password; configure a protected "
+            "--database-url must not contain a password or SSL password; configure a protected "
             "libpq password file and set PGPASSFILE instead."
         )
     query_options = [
