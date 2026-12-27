@@ -939,6 +939,98 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
+    def test_periodic_purge_clears_abandoned_expired_create_envelope(self):
+        created = self._create(idem="create-abandoned-expiry-purge-0001")
+        operation_id = created["operation_id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (operation_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 1)
+        operation = self._rows(
+            "SELECT secret_key_id, secret_nonce, secret_ciphertext, secret_expires_at, outcome "
+            "FROM auth_key_operations WHERE operation_id = ?",
+            (operation_id,),
+        )[0]
+        self.assertEqual(operation, (None, None, None, None, "CREATED"))
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE operation_id = ? "
+                "AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+                (operation_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
+        self.assertEqual(self._count("api_keys"), 1)
+
+    def test_periodic_purge_expires_pending_rotation_and_keeps_original_active(self):
+        created = self._create(idem="create-before-rotation-purge-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": old["organization_id"],
+            "project_id": old["project_id"],
+            "tenant_id": old["tenant_id"],
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": old["owner_id"],
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-abandoned-expiry-purge-0001",
+            route="/api/auth/keys/rotate",
+        )
+        operation_id = pending["operation_id"]
+        replacement_id = pending["result"]["key_id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE auth_key_operations SET secret_expires_at = 1 WHERE operation_id = ?",
+                (operation_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 1)
+        states = dict(self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        ))
+        self.assertEqual(states, {old["key_id"]: 1, replacement_id: 0})
+        operation = self._rows(
+            "SELECT outcome, secret_ciphertext, secret_key_id, secret_nonce "
+            "FROM auth_key_operations WHERE operation_id = ?",
+            (operation_id,),
+        )[0]
+        self.assertEqual(operation, ("EXPIRED", None, None, None))
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE operation_id = ? "
+                "AND outcome = 'API_KEY_ROTATE:EXPIRED'",
+                (operation_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(self.manager.purge_expired_api_key_recovery_secrets(), 0)
+
+    def test_periodic_purge_rejects_unbounded_batch_size(self):
+        for invalid in (True, 0, -1, 1001, 1.5):
+            with self.subTest(batch_size=invalid):
+                with self.assertRaisesRegex(ValueError, "batch_size"):
+                    self.manager.purge_expired_api_key_recovery_secrets(invalid)
+
     def test_expired_secret_is_not_returned_or_regenerated(self):
         first = self._create(idem="create-expiry-operation-0001")
         conn = sqlite3.connect(self.db_path)
