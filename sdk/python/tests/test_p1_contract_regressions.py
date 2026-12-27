@@ -265,6 +265,93 @@ class TestApiKeyMinting(unittest.TestCase):
         )
         self.assertEqual(conflict.status_code, 409, conflict.text)
 
+    def test_revoke_route_commits_one_replayed_lifecycle_operation(self):
+        created = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "route-revoke-target",
+                "organization_id": "org_root",
+                "project_id": "proj_root",
+                "tenant_id": "tenant_root",
+                "role": "developer",
+            },
+            headers={**self.headers, "Idempotency-Key": "route-revoke-create-target-0001"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        key_id = created.json()["data"]["key_id"]
+        revoke_headers = {
+            **self.headers,
+            "Idempotency-Key": "route-revoke-operation-replay-0001",
+        }
+        first = self.client.post(
+            "/api/auth/keys/revoke", json={"key_id": key_id}, headers=revoke_headers
+        )
+        replay = self.client.post(
+            "/api/auth/keys/revoke", json={"key_id": key_id}, headers=revoke_headers
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["status"], "REVOKED")
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+    def test_rotate_route_requires_replacement_proof_and_confirms_idempotently(self):
+        created = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "route-rotate-target",
+                "organization_id": "org_root",
+                "project_id": "proj_root",
+                "tenant_id": "tenant_root",
+                "role": "developer",
+            },
+            headers={**self.headers, "Idempotency-Key": "route-rotate-create-target-0001"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        old_key_id = created.json()["data"]["key_id"]
+        rotate_headers = {
+            **self.headers,
+            "Idempotency-Key": "route-rotate-operation-replay-0001",
+        }
+        rotate_payload = {"key_id": old_key_id}
+        first = self.client.post(
+            "/api/auth/keys/rotate", json=rotate_payload, headers=rotate_headers
+        )
+        replay = self.client.post(
+            "/api/auth/keys/rotate", json=rotate_payload, headers=rotate_headers
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["status"], "PENDING_CONFIRMATION")
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertEqual(first_data["api_key"], replay_data["api_key"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+        replacement_headers = {
+            "X-Synapse-API-Key": first_data["api_key"],
+            "X-Tenant-ID": "tenant_root",
+        }
+        confirmation_url = (
+            "/api/auth/keys/operations/" + first_data["operation_id"] + "/confirm"
+        )
+        confirmed = self.client.post(confirmation_url, headers=replacement_headers)
+        replayed_confirmation = self.client.post(
+            confirmation_url, headers=replacement_headers
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(replayed_confirmation.status_code, 200, replayed_confirmation.text)
+        self.assertEqual(confirmed.json()["data"]["status"], "ROTATED")
+        self.assertEqual(
+            replayed_confirmation.json()["data"]["operation_id"],
+            first_data["operation_id"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
