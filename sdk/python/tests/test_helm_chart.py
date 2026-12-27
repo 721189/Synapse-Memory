@@ -276,6 +276,11 @@ class TestAPIKeyOperationRecoveryWiring(unittest.TestCase):
         self.assertRegex(values, r"(?m)^  apiKeyRecoveryKey: \"\"$")
         self.assertRegex(values, r"(?m)^  apiKeyRecoveryKeyId: \"v1\"$")
 
+    def test_helm_notes_document_recovery_key_requirement(self):
+        notes = read(NOTES)
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEY", notes)
+        self.assertIn("config.apiKeyRecoveryKeyId", notes)
+
     def test_compose_engine_receives_recovery_key_but_provisioner_does_not(self):
         compose = read(COMPOSE)
         engine = compose.split("  synapse-memory-engine:", 1)[1].split(
