@@ -167,7 +167,7 @@ To help us triage and resolve the issue quickly, please include:
 5. **Operational Security**:
    - Auth failures return generic messages (no internal reason leakage); audit log retains detail.
    - Rate limiting is in-process by default; set `REDIS_URL` for cluster-wide enforcement across replicas.
-   - Rotate API keys via create â†’ migrate â†’ revoke; revoke takes effect immediately.
+    - Use the durable API-key lifecycle protocol below. Create, revoke, and rotate require the same `Idempotency-Key` on retries. Rotation is prepare/confirm: keep the original key active until the exact replacement credential proves possession; only the confirmation transaction revokes the original key.
 
 
 ## Durable API-key lifecycle operations
