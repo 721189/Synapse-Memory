@@ -74,7 +74,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_restore_target_names_are_unique_and_sql_safe(self):
         first = drill._postgres_restore_target_name()
         second = drill._postgres_restore_target_name()
-        self.assertRegex(first, r"^synapse_drill_restore_[0-9a-f]{12}$")
+        self.assertRegex(first, r"^synapse_drill_restore_[0-9a-f]{32}$")
         self.assertNotEqual(first, second)
         self.assertNotEqual(first, "synapse_drill_restore")
 
@@ -122,7 +122,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             args[-1] for args in calls
             if args[0] == "psql" and args[-1].startswith("DROP DATABASE")
         )
-        match = re.search(r'"(synapse_drill_restore_[0-9a-f]{12})"', create_sql)
+        match = re.search(r'"(synapse_drill_restore_[0-9a-f]{32})"', create_sql)
         self.assertIsNotNone(match)
         created_name = match.group(1)
         self.assertEqual(drop_sql, f'DROP DATABASE "{created_name}";')
@@ -159,7 +159,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             args[-1] for args in calls
             if args[0] == "psql" and args[-1].startswith("DROP DATABASE")
         )
-        match = re.search(r'"(synapse_drill_restore_[0-9a-f]{12})"', create_sql)
+        match = re.search(r'"(synapse_drill_restore_[0-9a-f]{32})"', create_sql)
         self.assertIsNotNone(match)
         self.assertEqual(drop_sql, f'DROP DATABASE "{match.group(1)}";')
 
@@ -200,6 +200,54 @@ class TestBackupRestoreDrill(unittest.TestCase):
             args[0] == "psql" and args[-1].startswith("DROP DATABASE")
             for args in calls
         ))
+
+    def test_postgres_drill_closes_source_when_target_close_raises(self):
+        source = FakeConnection()
+
+        class FailingCloseConnection(FakeConnection):
+            def close(self):
+                super().close()
+                raise OSError("target close failed")
+
+        target = FailingCloseConnection()
+        fake_psycopg2 = types.SimpleNamespace(
+            connect=lambda dsn: source if dsn.endswith("/source") else target
+        )
+
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill.os.path, "getsize", return_value=128), \
+             patch.object(drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)), \
+             patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
+            with self.assertRaisesRegex(OSError, "target close failed"):
+                drill.postgres_drill("postgresql://user:secret@db.example/source")
+
+        self.assertTrue(target.closed)
+        self.assertTrue(source.closed)
+
+    def test_postgres_drill_reports_dump_tempdir_cleanup_failure(self):
+        source = FakeConnection(row_count=1)
+        target = FakeConnection(row_count=1)
+        fake_psycopg2 = types.SimpleNamespace(
+            connect=lambda dsn: source if dsn.endswith("/source") else target
+        )
+
+        with tempfile.TemporaryDirectory(prefix="pgdrill-parent-") as parent:
+            tempdir = os.path.join(parent, "scratch")
+            os.mkdir(tempdir)
+            with patch.object(drill, "_pg_tools_available", return_value=True), \
+                 patch.object(drill.tempfile, "mkdtemp", return_value=tempdir), \
+                 patch.object(drill.os.path, "getsize", return_value=128), \
+                 patch.object(drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)), \
+                 patch.object(drill.shutil, "rmtree", side_effect=OSError("cleanup denied")), \
+                 patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
+                with self.assertRaisesRegex(
+                    RuntimeError, "could not remove temporary dump directory"
+                ):
+                    drill.postgres_drill("postgresql://user:secret@db.example/source")
+
+            self.assertTrue(source.closed)
+            self.assertTrue(target.closed)
+            self.assertTrue(os.path.isdir(tempdir))
 
     def test_postgres_drill_removes_dump_tempdir_if_scratch_cleanup_fails(self):
         with tempfile.TemporaryDirectory(prefix="pgdrill-test-") as parent:
