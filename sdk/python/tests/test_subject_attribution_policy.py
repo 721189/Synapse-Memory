@@ -410,7 +410,8 @@ def test_subject_erasure_audit_persists_receipt_hash_without_raw_subject_id(tmp_
         rows = manager.get_audit_logs(limit=10, tenant_id="tenant-audit-test")
         assert len(rows) == 1
         assert rows[0]["action"] == "SUBJECT_ERASURE"
-        assert rows[0]["outcome"] == "SUBJECT_ERASURE:COMPLETED:receipt-audit-test"
+        assert rows[0]["outcome"] == "SUBJECT_ERASURE:COMPLETED:subject"
+        assert "receipt-audit-test" not in rows[0]["outcome"]
         assert json.loads(rows[0]["metadata_json"]) == {"receipt_hash": receipt_hash}
         assert "raw-subject-must-not-be-persisted" not in rows[0]["metadata_json"]
         assert "raw-subject-must-not-be-persisted" not in caplog.text
