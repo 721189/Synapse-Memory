@@ -235,6 +235,28 @@ class TestApiKeyMinting(unittest.TestCase):
         )
         self.assertEqual(invalid.status_code, 400, invalid.text)
 
+    def test_create_route_fails_closed_when_recovery_key_is_missing(self):
+        payload = {
+            "name": "route-missing-recovery-key-must-not-create",
+            "organization_id": "org_root",
+            "project_id": "proj_root",
+            "tenant_id": "tenant_root",
+            "role": "developer",
+        }
+        idem = "route-missing-recovery-key-operation-0001"
+        before = security_manager.list_api_keys(organization_id="org_root")
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json=payload,
+                headers={**self.headers, "Idempotency-Key": idem},
+            )
+        after = security_manager.list_api_keys(organization_id="org_root")
+        self.assertEqual(response.status_code, 503, response.text)
+        before_ids = {key["key_id"] for key in before}
+        after_ids = {key["key_id"] for key in after}
+        self.assertEqual(after_ids, before_ids)
+
     def test_create_route_replays_same_secret_and_rejects_payload_substitution(self):
         headers = {
             **self.headers,
