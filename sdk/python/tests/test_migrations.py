@@ -375,7 +375,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 25)
+            self.assertEqual(version, 26)
         finally:
             conn.close()
 
