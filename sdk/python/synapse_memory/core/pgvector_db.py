@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -159,6 +160,8 @@ class PGVectorMemoryStore:
         self.runtime_role = resolved_runtime
 
         self._pool: Optional[Any] = None
+        self._pool_lock = threading.RLock()
+        self._pool_connection_owners: Dict[int, Any] = {}
         self._connected = False
 
         if encryption_provider is not None:
@@ -1426,47 +1429,76 @@ class PGVectorMemoryStore:
         return mem
 
     def _get_connection(self) -> Any:
-        if self._pool is not None:
-            return self._pool.getconn()
+        with self._pool_lock:
+            active_pool = self._pool
+            if active_pool is not None:
+                conn = active_pool.getconn()
+                self._pool_connection_owners[id(conn)] = active_pool
+                return conn
         if psycopg2 is not None:
+            # Retired pool instances are not reused; preserve PostgreSQL/RLS
+            # semantics by opening a one-shot direct connection.
             return psycopg2.connect(self.connection_string, connect_timeout=5)
         raise RuntimeError("psycopg2 driver not installed.")
 
+    def _retire_connection_pool(self, pool_ref: Any, conn: Any) -> None:
+        # Called under _pool_lock. Detach before cleanup so new requests cannot
+        # borrow from a pool with potentially stale checkout bookkeeping.
+        if self._pool is pool_ref:
+            self._pool = None
+        for connection_id, owner in list(self._pool_connection_owners.items()):
+            if owner is pool_ref:
+                self._pool_connection_owners.pop(connection_id, None)
+        try:
+            # closeall() clears psycopg2's idle and checked-out maps.
+            # The failed pool object is permanently retired after this call.
+            pool_ref.closeall()
+        except Exception as exc:
+            logger.warning(
+                "Failed to close retired PostgreSQL memory pool (error_type=%s)",
+                type(exc).__name__,
+            )
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     def _return_connection(self, conn: Any) -> None:
-        if self._pool is not None:
+        with self._pool_lock:
+            pool_ref = self._pool_connection_owners.pop(id(conn), None)
+            if pool_ref is None or pool_ref is not self._pool:
+                # Direct connections and leases from retired pools cannot be
+                # returned to the active pool.
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
             try:
-                # Roll back any open transaction so SET LOCAL tenant context
-                # and failed statements never leak into the next checkout.
+                # Reset SET LOCAL tenant context and aborted transactions before reuse.
                 conn.rollback()
             except Exception as exc:
-                # A connection whose transaction state cannot be reset must
-                # never re-enter the pool: it may retain an aborted transaction
-                # or transaction-local security context. Ask psycopg2 to discard
-                # it explicitly, falling back to close() if pool disposal fails.
                 logger.warning(
                     "Discarding PostgreSQL connection after rollback failure (%s)",
                     type(exc).__name__,
                 )
                 try:
-                    self._pool.putconn(conn, close=True)
-                except Exception:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                    pool_ref.putconn(conn, close=True)
+                except Exception as discard_exc:
+                    logger.warning(
+                        "Failed to discard PostgreSQL connection (error_type=%s)",
+                        type(discard_exc).__name__,
+                    )
+                    self._retire_connection_pool(pool_ref, conn)
                 return
             try:
-                self._pool.putconn(conn)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-        else:
-            try:
-                conn.close()
-            except Exception:
-                pass
+                pool_ref.putconn(conn)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to return PostgreSQL connection (error_type=%s)",
+                    type(exc).__name__,
+                )
+                self._retire_connection_pool(pool_ref, conn)
 
     @staticmethod
     def _tenant_context_hmac_key() -> bytes:

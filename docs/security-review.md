@@ -42,20 +42,28 @@ compliance. Each item maps to the actual control in this repo. This review descr
 
 ## Pooled PostgreSQL connection reset boundary
 
-- Both `PGVectorMemoryStore` and `SecurityManager` use a strict reset-before-
-  reuse rule for pooled PostgreSQL connections.
-- A successful rollback is required before a connection is returned to the
-  pool. If rollback fails, the connection is discarded with
-  `putconn(connection, close=True)`; if pool disposal fails, the code falls
-  back to closing the connection directly. It is never returned as a normal
-  reusable connection.
+- Both `PGVectorMemoryStore` and `SecurityManager` require a successful rollback
+  before a pooled connection may be returned to another request.
+- If rollback fails, they request `putconn(connection, close=True)`. If that
+  operation or a normal `putconn` fails, the pool instance is detached and
+  `closeall()` is called to clear psycopg2's idle and checked-out registries.
+  The failed pool is never reused.
+- Connection leases track their owning pool. When a pool is retired, all lease
+  ownership records for that instance are cleared; late returns from in-flight
+  requests close their old connection directly rather than offering it to a
+  later pool.
+- Future requests retain PostgreSQL semantics using one-shot direct connections.
+  Auth storage never falls back to local SQLite after a PostgreSQL pool is
+  retired. If `closeall()` also fails, the pool remains detached and no new
+  checkout can use it.
 - Cleanup logs include only the exception class, not raw driver messages or
   connection details.
-- Dedicated unit tests cover rollback failure, successful rollback,
-  normal pool-return failure, and pool-discard fallback failure for
-  `SecurityManager`; the PGVector store has parallel regression coverage.
-  This prevents an aborted transaction or transaction-local signed tenant
-  context from crossing request boundaries through connection reuse.
+- Dedicated tests cover failed `putconn(close=True)`, pool-wide checkout-registry
+  cleanup, `closeall()` failure, direct-connection fallback, normal return
+  failure, late returns from retired pools, and both PostgreSQL store classes.
+  This prevents stale checkout entries from exhausting a pool and prevents
+  transaction-local signed tenant context from crossing request boundaries.
+
 
 ## Schema v24 trace-metadata database guard
 

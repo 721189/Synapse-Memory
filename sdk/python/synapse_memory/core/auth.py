@@ -458,6 +458,8 @@ class SecurityManager:
             validate_postgres_dsn(self.connection_string)
         self.fail_closed = fail_closed
         self._pool: Optional[Any] = None
+        self._pool_lock = threading.RLock()
+        self._pool_connection_owners: Dict[int, Any] = {}
         self._is_postgres = False
         # When validate_schema_only=True, the engine does not create auth tables
         # at startup; it only verifies they exist and are accessible. DDL must be
@@ -562,57 +564,88 @@ class SecurityManager:
             self._return_connection(conn)
 
     def _get_connection(self) -> Any:
-        if self._is_postgres and self._pool is not None:
-            return self._pool.getconn()
+        if self._is_postgres:
+            with self._pool_lock:
+                active_pool = self._pool
+                if active_pool is not None:
+                    conn = active_pool.getconn()
+                    self._pool_connection_owners[id(conn)] = active_pool
+                    return conn
+            # Keep PostgreSQL semantics if a pool was retired. Never downgrade
+            # auth storage to local SQLite after a PostgreSQL pool failure.
+            if psycopg2 is None:
+                raise RuntimeError(
+                    "PostgreSQL auth connection pool is unavailable and the driver is not installed."
+                )
+            return psycopg2.connect(self.connection_string, connect_timeout=5)
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _retire_connection_pool(self, pool_ref: Any, conn: Any) -> None:
+        # Called under _pool_lock. Detach first so no new checkout can use a
+        # pool whose internal checked-out registry may be inconsistent.
+        if self._pool is pool_ref:
+            self._pool = None
+        for connection_id, owner in list(self._pool_connection_owners.items()):
+            if owner is pool_ref:
+                self._pool_connection_owners.pop(connection_id, None)
+        try:
+            # psycopg2 closeall() clears both idle and checked-out registries.
+            # This instance is never reused; future requests connect directly.
+            pool_ref.closeall()
+        except Exception as exc:
+            logger.warning(
+                "Failed to close retired PostgreSQL auth pool (error_type=%s).",
+                type(exc).__name__,
+            )
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     def _return_connection(self, conn: Any) -> None:
-        if self._is_postgres and self._pool is not None:
-            try:
-                # Roll back any aborted or still-open transaction so the
-                # connection returned to the pool is clean for the next borrower.
-                # Without this, a failed query leaves the connection in a
-                # poisoned state (e.g. an aborted transaction) that breaks the
-                # next request that borrows it.
-                conn.rollback()
-            except Exception as exc:
-                # A failed rollback means transaction-local tenant context and
-                # transaction state are no longer trustworthy. Never let this
-                # connection re-enter the pool for another request.
-                logger.warning(
-                    "Discarding PostgreSQL auth connection after rollback failure (error_type=%s).",
-                    type(exc).__name__,
-                )
-                try:
-                    self._pool.putconn(conn, close=True)
-                except Exception as discard_exc:
-                    logger.warning(
-                        "Failed to discard PostgreSQL auth connection (error_type=%s).",
-                        type(discard_exc).__name__,
-                    )
+        if self._is_postgres:
+            with self._pool_lock:
+                pool_ref = self._pool_connection_owners.pop(id(conn), None)
+                if pool_ref is None or pool_ref is not self._pool:
+                    # Direct connections and leases from a retired pool are
+                    # closed directly, never offered to another pool instance.
                     try:
                         conn.close()
                     except Exception:
                         pass
-                return
-            try:
-                self._pool.putconn(conn)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to return PostgreSQL auth connection (error_type=%s).",
-                    type(exc).__name__,
-                )
+                    return
                 try:
-                    conn.close()
-                except Exception:
-                    pass
-        else:
-            try:
-                conn.close()
-            except Exception:
-                pass
+                    # A successful rollback is mandatory before pool reuse.
+                    conn.rollback()
+                except Exception as exc:
+                    logger.warning(
+                        "Discarding PostgreSQL auth connection after rollback failure (error_type=%s).",
+                        type(exc).__name__,
+                    )
+                    try:
+                        pool_ref.putconn(conn, close=True)
+                    except Exception as discard_exc:
+                        logger.warning(
+                            "Failed to discard PostgreSQL auth connection (error_type=%s).",
+                            type(discard_exc).__name__,
+                        )
+                        self._retire_connection_pool(pool_ref, conn)
+                    return
+                try:
+                    pool_ref.putconn(conn)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to return PostgreSQL auth connection (error_type=%s).",
+                        type(exc).__name__,
+                    )
+                    self._retire_connection_pool(pool_ref, conn)
+            return
+        try:
+            conn.close()
+        except Exception:
+            pass
 
     def has_api_keys(self) -> bool:
         """Return only the configured/not-configured bit, never key metadata."""
