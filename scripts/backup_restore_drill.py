@@ -309,14 +309,23 @@ def postgres_drill(database_url):
             raise RuntimeError(message)
 
 
+def _default_postgres_dsn():
+    """Prefer the credential-free drill DSN over the application's DATABASE_URL."""
+    return os.environ.get("SYNAPSE_DRILL_DATABASE_URL") or os.environ.get("DATABASE_URL", "")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="SynapseMemory backup/restore drill")
     parser.add_argument("--postgres", action="store_true",
                         help="also run the PostgreSQL drill (needs pg_dump/pg_restore/psql)")
     parser.add_argument("--keep", action="store_true",
                         help="keep the SQLite drill working directory for inspection")
-    parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""),
-                        help="Postgres DSN (defaults to $DATABASE_URL)")
+    parser.add_argument(
+        "--database-url",
+        default=_default_postgres_dsn(),
+        help="credential-free Postgres DSN (defaults to $SYNAPSE_DRILL_DATABASE_URL, "
+             "then $DATABASE_URL)",
+    )
     args = parser.parse_args(argv)
 
     ran = 0
