@@ -374,7 +374,7 @@ class TestMigrations(unittest.TestCase):
             version = conn.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            self.assertEqual(version, 24)
+            self.assertEqual(version, 25)
         finally:
             conn.close()
 
@@ -607,7 +607,7 @@ class TestMigrations(unittest.TestCase):
 
         with patch.object(migration_module, "MIGRATIONS", original_registry):
             applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
-            self.assertEqual(applied, 5)
+            self.assertEqual(applied, 6)
             self.assertEqual(
                 run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
                 0,
