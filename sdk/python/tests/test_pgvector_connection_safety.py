@@ -1,4 +1,5 @@
 """Unit tests for PostgreSQL connection-pool security cleanup."""
+import threading
 import unittest
 
 import synapse_memory.core.pgvector_db as pgvector_module
@@ -24,6 +25,7 @@ class FakePool:
     def __init__(self):
         self.returned = []
         self.discarded = []
+        self.closed_all = False
 
     def putconn(self, connection, close=False):
         if close:
@@ -31,6 +33,9 @@ class FakePool:
             self.discarded.append(connection)
         else:
             self.returned.append(connection)
+
+    def closeall(self):
+        self.closed_all = True
 
 
 class TestPostgresConnectionCleanup(unittest.TestCase):
@@ -48,7 +53,14 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
     def make_store(self, pool):
         store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
         store._pool = pool
+        store._pool_lock = threading.RLock()
+        store._pool_connection_owners = {}
         return store
+
+    @staticmethod
+    def register_lease(store, connection):
+        if store._pool is not None:
+            store._pool_connection_owners[id(connection)] = store._pool
 
     def test_direct_connection_uses_bounded_timeout_when_pool_unavailable(self):
         from types import SimpleNamespace
@@ -94,6 +106,7 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
         pool = FakePool()
         connection = FakeConnection(RuntimeError("transaction state unavailable"))
         store = self.make_store(pool)
+        self.register_lease(store, connection)
 
         store._return_connection(connection)
 
@@ -106,6 +119,7 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
         pool = FakePool()
         connection = FakeConnection()
         store = self.make_store(pool)
+        self.register_lease(store, connection)
 
         store._return_connection(connection)
 
@@ -121,6 +135,7 @@ class TestPostgresConnectionCleanup(unittest.TestCase):
 
         connection = FakeConnection()
         store = self.make_store(RejectingPool())
+        self.register_lease(store, connection)
 
         store._return_connection(connection)
 

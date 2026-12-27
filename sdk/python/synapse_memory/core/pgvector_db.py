@@ -1465,7 +1465,7 @@ class PGVectorMemoryStore:
 
     def _return_connection(self, conn: Any) -> None:
         with self._pool_lock:
-            pool_ref = self._pool_connection_owners.pop(id(conn), None)
+            pool_ref: Any = self._pool_connection_owners.pop(id(conn), None)
             if pool_ref is None or pool_ref is not self._pool:
                 # Direct connections and leases from retired pools cannot be
                 # returned to the active pool.
