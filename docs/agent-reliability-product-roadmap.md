@@ -298,4 +298,4 @@ The founder's primary near-term goal remains interview preparation and technical
 
 ---
 
-**Recommended first implementation:** after the Phase 0 discovery and architecture review, implement the event contract plus a Python run guard for bounded steps/time and repeated equivalent tool-call failures. That is the smallest path from the existing memory substrate toward a differentiated, testable reliability product.
+**Recommended next step:** execute Phase 0 customer discovery and validate the highest-priority agent reliability failure with real engineering teams. The event contract, tenant-scoped run ledger, metadata inspector, and opt-in Python guard already exist; do not restart that implementation work. Use the interviews to select one measurable workflow, then run a bounded design-partner evaluation before expanding the product surface.
