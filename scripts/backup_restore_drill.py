@@ -166,6 +166,17 @@ def _run_pg_command(args, operation):
         ) from None
 
 
+def _connect_pg(psycopg2, dsn, operation):
+    """Connect without allowing driver exceptions to echo credential-bearing DSNs."""
+    try:
+        return psycopg2.connect(dsn)
+    except Exception as exc:
+        raise RuntimeError(
+            "PostgreSQL " + operation + " connection failed (error type: "
+            + type(exc).__name__ + ")"
+        ) from None
+
+
 def postgres_drill(database_url):
     """Restore a dump into a unique scratch DB without touching existing DBs.
 
@@ -214,8 +225,8 @@ def postgres_drill(database_url):
         src_conn = None
         dst_conn = None
         try:
-            src_conn = psycopg2.connect(database_url)
-            dst_conn = psycopg2.connect(target_dsn)
+            src_conn = _connect_pg(psycopg2, database_url, "source")
+            dst_conn = _connect_pg(psycopg2, target_dsn, "scratch")
             cur_src = src_conn.cursor()
             cur_dst = dst_conn.cursor()
             cur_src.execute("SELECT count(*) FROM memories;")
