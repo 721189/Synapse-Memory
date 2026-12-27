@@ -163,6 +163,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             return types.SimpleNamespace(returncode=0)
 
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": fake_psycopg2}):
@@ -189,6 +190,75 @@ class TestBackupRestoreDrill(unittest.TestCase):
         self.assertTrue(source_connection.closed)
         self.assertTrue(target_connection.closed)
 
+    def test_postgres_drill_reconciles_lost_create_ack_and_drops_owned_database(self):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[0] == "psql" and args[-1].startswith("CREATE DATABASE"):
+                # The database was created, but psql lost its response.
+                raise drill.subprocess.CalledProcessError(2, args)
+            return types.SimpleNamespace(returncode=0)
+
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", side_effect=[False, True]) as exists, \
+             patch.object(drill.os.path, "getsize", return_value=128), \
+             patch.object(drill.subprocess, "run", side_effect=fake_run), \
+             patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
+            with self.assertRaisesRegex(RuntimeError, "scratch database creation failed"):
+                drill.postgres_drill("postgresql://db.example/source")
+
+        create_sql = next(
+            args[-1] for args in calls
+            if args[0] == "psql" and args[-1].startswith("CREATE DATABASE")
+        )
+        drop_sql = next(
+            args[-1] for args in calls
+            if args[0] == "psql" and args[-1].startswith("DROP DATABASE")
+        )
+        create_match = re.search(r'"(synapse_drill_restore_[0-9a-f]{32})"', create_sql)
+        self.assertIsNotNone(create_match)
+        self.assertEqual(drop_sql, f'DROP DATABASE "{create_match.group(1)}";')
+        self.assertEqual(exists.call_count, 2)
+
+    def test_postgres_drill_reports_ambiguous_create_when_reconciliation_fails(self):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[0] == "psql" and args[-1].startswith("CREATE DATABASE"):
+                raise drill.subprocess.CalledProcessError(2, args)
+            return types.SimpleNamespace(returncode=0)
+
+        def existence_check(*_args):
+            if existence_check.calls == 0:
+                existence_check.calls += 1
+                return False
+            raise ConnectionError("control connection lost")
+
+        existence_check.calls = 0
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", side_effect=existence_check), \
+             patch.object(drill.os.path, "getsize", return_value=128), \
+             patch.object(drill.subprocess, "run", side_effect=fake_run), \
+             patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
+            with self.assertRaisesRegex(RuntimeError, "outcome is ambiguous") as raised:
+                drill.postgres_drill("postgresql://db.example/source")
+
+        create_sql = next(
+            args[-1] for args in calls
+            if args[0] == "psql" and args[-1].startswith("CREATE DATABASE")
+        )
+        create_match = re.search(r'"(synapse_drill_restore_[0-9a-f]{32})"', create_sql)
+        self.assertIsNotNone(create_match)
+        self.assertIn(create_match.group(1), str(raised.exception))
+        self.assertIn("remove it manually if present", str(raised.exception))
+        self.assertFalse(any(
+            args[0] == "psql" and args[-1].startswith("DROP DATABASE")
+            for args in calls
+        ))
+        self.assertNotIn("db.example", str(raised.exception))
+
     def test_postgres_drill_cleans_scratch_database_when_restore_fails(self):
         calls = []
 
@@ -199,6 +269,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             return types.SimpleNamespace(returncode=0)
 
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
@@ -227,6 +298,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
         dsn = "postgresql://db.example/source"
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
@@ -239,6 +311,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
     def test_postgres_drill_skips_without_psycopg2_verification(self):
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.subprocess, "run") as run, \
              patch.dict(sys.modules, {"psycopg2": None}):
             self.assertFalse(
@@ -263,6 +336,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             return types.SimpleNamespace(returncode=0)
 
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace(connect=connect)}):
@@ -289,6 +363,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         )
 
         with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(
                  drill.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)
@@ -311,6 +386,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             tempdir = os.path.join(parent, "scratch")
             os.mkdir(tempdir)
             with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
                  patch.object(drill.tempfile, "mkdtemp", return_value=tempdir), \
                  patch.object(drill.os.path, "getsize", return_value=128), \
                  patch.object(
@@ -343,6 +419,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 return types.SimpleNamespace(returncode=0)
 
             with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", return_value=False), \
                  patch.object(drill.tempfile, "mkdtemp", return_value=tempdir), \
                  patch.object(drill.os.path, "getsize", return_value=128), \
                  patch.object(drill.subprocess, "run", side_effect=fake_run), \
