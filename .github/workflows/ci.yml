@@ -367,6 +367,8 @@ jobs:
           python-version: "3.11"
       - name: SDK and deployment versions must each be consistent
         run: python scripts/check_version_consistency.py
+      - name: Validate repository documentation links
+        run: python scripts/validate_docs.py
 
   production-startup:
     name: Production Startup Guard
