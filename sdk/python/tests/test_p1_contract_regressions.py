@@ -328,6 +328,14 @@ class TestApiKeyMinting(unittest.TestCase):
         self.assertFalse(first_data["replayed"])
         self.assertTrue(replay_data["replayed"])
 
+    def test_rotate_route_requires_idempotency_key_before_target_lookup(self):
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": "key_does_not_exist_for_rotation_idempotency_test"},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+
     def test_rotate_route_requires_replacement_proof_and_confirms_idempotently(self):
         created = self.client.post(
             "/api/auth/keys/create",
