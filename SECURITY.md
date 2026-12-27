@@ -189,8 +189,10 @@ replacement credential to call
 the old key and writes a second audit event atomically. If the prepare response
 is lost, retry with the same Idempotency-Key to recover the same replacement
 credential during the recovery window. Unconfirmed replacements have a
-maximum 24-hour validity window; expired pending rotations are revoked on
-subsequent idempotent lookup/confirmation.
+maximum 24-hour validity window. A bounded background worker purges expired
+create envelopes and expires pending rotations at startup and every five minutes
+while the engine is running. During an outage or purge backlog, physical cleanup
+may occur later; expiry blocks API recovery but is not exact-time byte deletion.
 
 Configure `SYNAPSE_API_KEY_RECOVERY_KEY` as a 32-byte (64 hex character)
 secret outside the database, and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` as its
