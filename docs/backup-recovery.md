@@ -113,8 +113,8 @@ python scripts/backup_restore_drill.py
 # Keep the password out of shell commands/history and restrict the file to 0600.
 chmod 600 "$HOME/.pgpass"
 export PGPASSFILE="$HOME/.pgpass"
-python scripts/backup_restore_drill.py --postgres --database-url \
-  "postgresql://<operator>@<host>:5432/<source-database>?sslmode=require"
+export SYNAPSE_DRILL_DATABASE_URL="postgresql://<operator>@<host>:5432/<source-database>?sslmode=require"
+python scripts/backup_restore_drill.py --postgres
 ```
 
 The PostgreSQL DSN must be credential-free. The script rejects passwords in
