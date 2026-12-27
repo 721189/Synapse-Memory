@@ -109,6 +109,17 @@ class TestBackupRestoreDrill(unittest.TestCase):
         )
         self.assertNotIn("dbname", parsed.query.lower())
 
+    def test_postgres_drill_rejects_password_before_opening_control_connection(self):
+        probe = Mock()
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill, "_postgres_database_exists", probe), \
+             patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
+            with self.assertRaisesRegex(ValueError, "must not contain a password"):
+                drill.postgres_drill(
+                    "postgresql://user@db.example/source?PASSWORD="
+                )
+        probe.assert_not_called()
+
     def test_postgres_restore_dsn_rejects_passwords_in_uri_or_query(self):
         dsns = (
             "postgresql://user:@db.example/source",
