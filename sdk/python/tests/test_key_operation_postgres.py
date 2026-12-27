@@ -953,6 +953,26 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_recovery_purge_uses_database_clock_not_caller_future_time(self):
+        created = self._create("postgres-recovery-purge-db-clock-0001")
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "SELECT public.synapse_auth_purge_expired_key_recovery_secrets(%s, %s)",
+                    (time.time() + 172800, 100),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+            conn.commit()
+        finally:
+            conn.close()
+        envelope = self._admin_rows(
+            "SELECT secret_ciphertext FROM public.auth_key_operations WHERE operation_id = %s",
+            (created["operation_id"],),
+        )[0][0]
+        self.assertIsNotNone(envelope)
+
     def test_expired_create_recovery_envelope_is_purged_and_audited(self):
         idem = "postgres-create-recovery-expiry-0001"
         first = self._create(idem)
