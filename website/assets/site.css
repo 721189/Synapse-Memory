@@ -1046,3 +1046,29 @@ kbd { font-size: 11px; color: #3f4e66; border-color: #cbd5e4; }
   .endpoint-list code { overflow-wrap: anywhere; }
   .reference-grid { grid-template-columns: 1fr; }
 }
+
+
+/* Final legibility floor for labels and supporting metadata. */
+.eyebrow, .section-kicker, .section-intro .section-kicker,
+.window-topbar, .micro-label, .status-pill, .trace-metrics span,
+.event-copy small, .trace-event time, .trace-foot,
+.floating-chip small, .hero-bottom, .stack-list,
+.problem-number, .capability-tag, .mini-flow span,
+.architecture-label, .app-chips span, .synapse-modules span,
+.data-note, .architecture-connector, .architecture-caption,
+.start-copy .start-note, .code-card-head, .code-panel-head,
+.copy-button, .code-card-foot, .security-symbol,
+.status-row, .status-row strong, .status-row em, .status-foot,
+.footer-column b, .footer-bottom, .docs-hero-meta span,
+.docs-sidebar b, .docs-index, .security-detail-grid p,
+.feedback-prompt-card small, .feedback-reassurance,
+.feedback-channels span, .optional-label, .field-hint,
+.form-status, .prompt-number, .endpoint-list > div > span,
+.endpoint-list small, .reference-grid span, kbd {
+  font-size: 12px;
+}
+.floating-chip b { font-size: 13px; }
+@media (max-width: 430px) {
+  .floating-chip small { font-size: 12px; }
+  .stack-list, .hero-bottom { font-size: 11.5px; }
+}
