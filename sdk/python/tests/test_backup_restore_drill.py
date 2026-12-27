@@ -148,7 +148,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
              patch.object(drill.os.path, "getsize", return_value=128), \
              patch.object(drill.subprocess, "run", side_effect=fake_run), \
              patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
-            with self.assertRaises(drill.subprocess.CalledProcessError):
+            with self.assertRaisesRegex(RuntimeError, "PostgreSQL restore failed"):
                 drill.postgres_drill("postgresql://user:secret@db.example/source")
 
         create_sql = next(
@@ -179,7 +179,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with self.assertRaises(RuntimeError) as raised:
                 drill.postgres_drill(dsn)
 
-        self.assertIn("original operation failure type: CalledProcessError", str(raised.exception))
+        self.assertIn("original operation failure type: RuntimeError", str(raised.exception))
         self.assertNotIn("topsecret", str(raised.exception))
         self.assertNotIn("operator:topsecret", str(raised.exception))
 
