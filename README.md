@@ -620,7 +620,7 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 |---|---|---|
 | `SYNAPSE_API_KEY` | âœ… | Root API key bootstrapped on first start (hashed at rest). `python -c "import secrets; print('syn_live_'+secrets.token_hex(24))"` |
 | `SYNAPSE_API_KEY_RECOVERY_KEY` | required for API-key create/rotate recovery | 32 random bytes encoded as 64 hex characters; generate with `python -c "import secrets; print(secrets.token_hex(32))"`; store only in a secret manager. |
-| `SYNAPSE_API_KEY_RECOVERY_KEY_ID` | `v1` | Non-secret key version identifier; must match the version used to encrypt pending recovery envelopes. |
+| `SYNAPSE_API_KEY_RECOVERY_KEY_ID` | `v1` | Non-secret key version identifier; keep stable until all envelopes encrypted under the key are physically purged. |
 | `SYNAPSE_ENCRYPTION_KEY` | âœ… | Fernet 32-byte urlsafe-base64 data-at-rest key. `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. In prod source from KMS/Vault |
 | `POSTGRES_PASSWORD` | âœ… (Compose) | Bootstrap PostgreSQL superuser password used only to install extensions and provision roles; **not** the API runtime password |
 | `SYNAPSE_ADMIN_DB_PASSWORD` | âœ… (Compose/provisioning) | Password for the distinct non-superuser migration role (`SYNAPSE_DB_ADMIN_ROLE`); do not expose to API pods |
