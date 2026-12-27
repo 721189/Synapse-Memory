@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union, cast
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.postgres_security import validate_postgres_dsn
@@ -1465,7 +1465,7 @@ class PGVectorMemoryStore:
 
     def _return_connection(self, conn: Any) -> None:
         with self._pool_lock:
-            pool_ref: Any = self._pool_connection_owners.pop(id(conn), None)
+            pool_ref = cast(Any, self._pool_connection_owners.pop(id(conn), None))
             if pool_ref is None or pool_ref is not self._pool:
                 # Direct connections and leases from retired pools cannot be
                 # returned to the active pool.
