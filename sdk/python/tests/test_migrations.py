@@ -608,7 +608,7 @@ class TestMigrations(unittest.TestCase):
 
         with patch.object(migration_module, "MIGRATIONS", original_registry):
             applied = run_migrations(self._get_conn, is_postgres=False, fail_closed=True)
-            self.assertEqual(applied, 6)
+            self.assertEqual(applied, 7)
             self.assertEqual(
                 run_migrations(self._get_conn, is_postgres=False, fail_closed=True),
                 0,
