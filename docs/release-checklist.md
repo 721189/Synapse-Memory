@@ -27,13 +27,19 @@ container images.
 1. **Audit the exact source commit.** Check the diff, migration compatibility,
    API contract, security boundaries, documentation, and release notes. Confirm
    no secret, local database, or generated customer data is included.
-2. **Pass the protected-branch checks on the exact commit.** The current main
-   rule requires the Python 3.10/3.11/3.12 test and lint jobs, Python PGVector
-   integration, Node 20/22 builds, Docker validation, split-image build and
-   scans, Helm validation, and secret scan. The CI workflow also runs
-   production-startup, Compose deployment, deterministic fault-injection,
-   and retrieval/semantic benchmark jobs; review their outcomes too.
-   A pending, cancelled, skipped-required, or red required check is not green.
+2. **Verify branch protection, then pass checks on the exact commit.** The
+   checked-in [`docs/branch-protection.md`](branch-protection.md) currently
+   records that CI is not yet enforced on `main`; no `.github/CODEOWNERS` file
+   is present on the base branch. Verify the live GitHub settings rather than
+   assuming a rule exists. Before treating CI as a merge gate, configure a PR
+   requirement, an eligible independent approval/CODEOWNERS reviewer, stale-
+   approval dismissal, required status checks, up-to-date branches, conversation
+   resolution, and no admin bypass. Then require the Python 3.10/3.11/3.12 test
+   and lint jobs, PostgreSQL/pgvector integration, Node 20/22 builds, Docker
+   validation, split-image build and smoke, Helm validation, and secret scan.
+   Also review production-startup, Compose deployment, deterministic fault-
+   injection, and retrieval/semantic benchmark outcomes. Pending, cancelled,
+   skipped-required, or red checks are not green.
 3. **Review migration, recovery, and audit-evidence paths.** Test a fresh
    schema-v7 install and upgrade from each supported prior schema. Verify
    RLS/runtime-role invariants, backup/restore, and the exact encryption-key
