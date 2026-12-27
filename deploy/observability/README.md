@@ -2,6 +2,12 @@
 
 > **Compatibility:** this monitoring configuration uses the metrics exposed by the Synapse Memory 1.5.2 API contract. SDK, gateway/image and Helm versions are independent; see the [API reference](../../docs/api-reference.md) for the metrics contract. See the [API reference](../../docs/api-reference.md) for the metrics contract.
 
+Before starting, set a unique Grafana admin password in the shell used for the
+observability Compose file. The Compose fallback `admin` is only for a disposable
+localhost demonstration; never expose Grafana with the default credentials.
+Restrict the Prometheus/Grafana ports at the host/network layer and use TLS and
+an authenticated ingress if they must be accessed beyond localhost.
+
 Basic monitoring stack for the Synapse Memory engine. The engine already exposes a
 dependency-free Prometheus text endpoint at `GET /metrics` (port `8008`); this stack
 just scrapes it and renders a dashboard.
@@ -26,13 +32,14 @@ network layer and use TLS/authentication when exposing them beyond localhost.
 
 ```bash
 # 1. Start the application stack (creates the shared network)
-docker compose -f deploy/docker-compose.yml up -d
+docker compose -p synapse -f deploy/docker-compose.yml up -d
 
 # 2. Start monitoring
-GRAFANA_ADMIN_PASSWORD='<generate-a-unique-password>' docker compose -f deploy/observability/docker-compose.yml up -d
+export GRAFANA_ADMIN_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker compose -p synapse -f deploy/observability/docker-compose.yml up -d
 
 # Grafana: http://localhost:3001
- # Prometheus: http://localhost:9090
+# Prometheus: http://localhost:9090
 ```
 
 If the shared network name does not resolve, run both stacks with the same project
