@@ -3321,14 +3321,19 @@ class SecurityManager:
         returns False and leaves the row buffered for retry; the signed erasure
         receipt remains the authoritative durable evidence.
         """
-        outcome = f"{action}:{status}" if resource == "memories" else f"{action}:{status}:{resource}"
-        # Persist only the receipt digest for subject-erasure events. Other
-        # action metadata may contain free-form/user-derived values and remains
-        # out of the structured audit table unless explicitly classified safe.
-        persisted_metadata_json = None
-        safe_metadata = metadata
+        # Subject identifiers are sensitive: retain only the event class, never
+        # the caller-provided resource value, in the durable audit outcome.
         if action == "SUBJECT_ERASURE":
-            safe_metadata = None
+            outcome = f"{action}:{status}:subject"
+        elif resource == "memories":
+            outcome = f"{action}:{status}"
+        else:
+            outcome = f"{action}:{status}:{resource}"
+        # Persist only a validated receipt digest for subject-erasure events.
+        # Other metadata may contain free-form/user-derived values.
+        persisted_metadata_json = None
+        safe_metadata: Dict[str, str] = {}
+        if action == "SUBJECT_ERASURE":
             if isinstance(metadata, dict):
                 receipt_hash = metadata.get("receipt_hash")
                 if (
@@ -3348,11 +3353,7 @@ class SecurityManager:
                 actor_key_id, tenant_id, route, action, outcome, client_ip,
                 metadata_json=persisted_metadata_json,
             )
-            if safe_metadata:
-                logger.info(
-                    "audit action=%s actor=%s tenant=%s meta=%s",
-                    action, actor_key_id, tenant_id, safe_metadata,
-                )
+
             if not force_flush:
                 return True
             with self._auth_lock:
