@@ -293,7 +293,7 @@ was synchronously committed to the database.
   semantic checks (empty content, non-numeric retention window).
 - **Pagination** — list endpoints take `limit`/`offset` and return `total`;
   key/audit listings are bounded server-side (200 / 20000 caps).
-- **Rate limits** — mutating + heavy retrieval paths (`/ingest`,
+- **Rate limits** — memory mutation/heavy retrieval paths and all agent-run methods (`/ingest`,
   `/api/memories*`, `/query`, `/api/retrieval*`, `/api/agent-runs*`):
   **120 req/min** per client IP + truncated `X-Synapse-API-Key` hash + route
   bucket when that header is supplied. `Authorization: Bearer`-only and
