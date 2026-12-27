@@ -243,3 +243,41 @@ This document describes the project's intended licensing model; it is not
 legal advice. Obtain qualified legal review of the final release, third-party
 dependency inventory, trademark policy, and any separate hosted-service or
 enterprise agreements.
+
+
+### Follow-up exact-head inventory — 2026-12-27
+
+A second clean-environment inventory was generated on PR #155 head
+`750f7634b4d4bc2ea4650b32b8a5557fd4dda265`. The
+[License and SDK Distribution Check run](https://github.com/721189/Synapse-Memory/actions/runs/52110507736)
+completed both jobs successfully. Its
+[third-party license inventory artifact](https://github.com/721189/Synapse-Memory/actions/runs/52110507736/artifacts/17976068173)
+contains 131 Python distribution records and 190 Node package records
+(189 third-party entries plus the private first-party gateway workspace).
+The ZIP SHA-256 is
+`895ee5e16e6442e8522a147a4df9be3eaec1a0b0e35eeae456861800384daee7`.
+
+The fresh report reproduces the material findings above:
+
+- Python: 14 NVIDIA proprietary-labelled distributions, one
+  `NVIDIA Proprietary Software` label, and `cuda-toolkit==13.2.2` marked
+  `UNKNOWN`. These arrive through the opt-in local-model dependency graph,
+  not the base SDK dependencies. `scipy==1.18.1` lists bundled OpenBLAS,
+  LAPACK, GCC Runtime Library Exception and LGPL components in its wheel
+  notices. The report also confirms `psycopg2-binary==2.9.13`,
+  `certifi==2026.11.20`, `dirtyjson==1.0.8`,
+  `meteorjson==3.13.0`, and `tqdm==4.70.2` for manual notice review.
+- Node: 189 third-party package records: MIT 152, BSD-3-Clause 13,
+  Apache-2.0 11, ISC 6, MPL-2.0 4, CC-BY-4.0 1, BSD-2-Clause 1, and
+  0BSD 1. The remaining record is the first-party private workspace, not a
+  third-party package; root `package.json` declares Apache-2.0.
+- The separate SDK build job passed its Apache-2.0 package metadata check.
+  That check verifies package metadata/build output, not dependency-license
+  compatibility, legal acceptance, or inclusion of all-extras dependencies
+  in the published SDK wheel.
+
+This is a reproducibility and metadata check at the current candidate head,
+not an independent legal review. The CUDA unknown/proprietary entries remain
+a hold for any GPU/local-model image or distribution that redistributes those
+components. Qualified legal review is still required for special-license
+obligations and final artifact scope before release approval.
