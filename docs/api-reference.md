@@ -269,11 +269,20 @@ Response: `{status: "REVOKED"|"NOT_FOUND"|"ALREADY_REVOKED", key_id}`.
 
 ### POST /api/auth/keys/rotate
 Required scope: `auth:keys:rotate`. Body `{key_id}`. The target must be
-visible and within the caller's delegation ceiling. Rotation revokes the old
-key and issues a replacement with the same role, scopes and bindings while
-preserving its original expiry semantics. It is non-idempotent — each
-successful call issues a fresh secret.
-Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
+visible and within the caller's delegation ceiling. The request requires an
+`Idempotency-Key` and prepares a replacement with the same effective role,
+scopes and bindings. Prepare leaves the original key active and returns
+`{status: "PENDING_CONFIRMATION", operation_id, replayed, old_key_id, api_key, key_id, expires_at}`.
+
+After securely receiving the replacement credential, authenticate with it and
+call `POST /api/auth/keys/operations/{operation_id}/confirm`. The confirmation
+transaction verifies the exact replacement key ID/hash, revokes the original
+key and records the confirmation audit event. Duplicate confirmation is
+idempotent. Retry a lost prepare response with the same idempotency key and
+identical request to recover the same replacement credential for up to 24
+hours; a different request with that key returns 409. An unconfirmed
+replacement expires after at most 24 hours while the original key remains
+active. Confirmation response: `{status: "ROTATED", operation_id, old_key_id, replacement_key_id}`.
 
 ### GET /api/auth/audit
 Required scope: `security:audit:read`. Tenant-scoped audit trail;
@@ -319,9 +328,11 @@ audit_logged: true}`.
   Redis sorted-set window when `REDIS_URL` is set, per-process otherwise.
   429 envelope: `{"success": false, "error": "Rate limit exceeded. Retry after
   60s.", "request_id": "..."}`.
-- **Idempotency** — safe to retry: `DELETE` is idempotent; bulk ingest skips
-  blanks; feedback recomputes from stored confidence; only key rotation is
-  non-idempotent (rotate once, then distribute).
+- **Idempotency** — `DELETE` is idempotent; bulk ingest skips blanks; feedback
+  recomputes from stored confidence. API-key create, revoke and rotation
+  preparation require an `Idempotency-Key`; reuse the same value and request
+  after uncertain outcomes. Rotation confirmation is keyed by operation ID
+  and authenticated by the exact replacement credential.
 - **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
   blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
   gateway → engine.
