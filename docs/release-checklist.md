@@ -1,9 +1,12 @@
 # Release checklist
 
-`main` is protected: changes land through a pull request with review and green
-CI. A commit on `main` is **not** a release. The Python SDK is published
-independently from the Node gateway and container images; each version group
-must be internally consistent, and the tests for the exact release commit must pass.
+A merge to `main` is a source-code change, not a product release. The live
+GitHub branch-protection/ruleset configuration must be verified by a maintainer
+with repository administration access; do not assume that CI or CODEOWNERS
+settings are enforced from a green workflow badge. A commit on `main` is **not**
+a release. The Python SDK is published independently from the Node gateway and
+container images; each version group must be internally consistent, and the
+tests for the exact release commit must pass.
 
 ## Version map (must match)
 
