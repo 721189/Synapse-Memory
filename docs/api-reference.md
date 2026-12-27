@@ -238,8 +238,10 @@ new_confidence, tenant_id}`.
 ## Enterprise security — operation-specific scopes
 
 ### POST /api/auth/keys/create
-Required scope: `auth:keys:create`. Issues an API key; the secret `api_key`
-is returned **once** at creation. `name` (1–128 chars, required).
+Required scope: `auth:keys:create`. Requires an `Idempotency-Key` header (16–200
+printable characters). Issues an API key; the secret `api_key` is returned only
+for the original operation or an exact retry within the 24-hour recovery window.
+`name` (1–128 chars, required).
 Optional: `organization_id`, `project_id`, and `tenant_id` (omitted values
 inherit the caller's bindings); `scopes` (default
 `["memories:read","memories:write"]`, 1–16 items); `role` (canonical roles:
@@ -252,8 +254,7 @@ keys are not grandfathered: all requests are denied, including requests that
 omit the tenant selector; denials are attributed to the caller's organization,
 never the global `*` tenant partition. Operators must rotate or revoke those credentials
 before upgrading.
-Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
-expires_at}`.
+Response: `{status: "CREATED", operation_id, replayed, api_key, key_id, name, scopes, tenant_id, expires_at}`.
 
 ### GET /api/auth/keys
 Required scope: `auth:keys:list`. Key metadata only — never secrets.
@@ -262,10 +263,14 @@ administrators see keys within their organization; platform administrators
 may list deployment-wide keys.
 
 ### POST /api/auth/keys/revoke
-Required scope: `auth:keys:revoke`. Body `{key_id}` (1–128 chars).
-Only visible targets whose role/scopes are within the caller's delegation
-ceiling may be revoked. Revocation is a one-time state transition.
-Response: `{status: "REVOKED"|"NOT_FOUND"|"ALREADY_REVOKED", key_id}`.
+Required scope: `auth:keys:revoke`. Requires an `Idempotency-Key` header and
+body `{key_id}` (1–128 chars). Only visible targets whose role/scopes are
+within the caller's delegation ceiling may be revoked. The key-state change,
+operation record and audit row commit together; an exact retry returns the
+same operation result. A missing/invisible target returns `NOT_FOUND` and
+records the attempt without exposing whether an out-of-scope key exists.
+Response for a visible target: `{status: "REVOKED"|"ALREADY_REVOKED", operation_id, replayed, key_id}`;
+not-found response: `{status: "NOT_FOUND", key_id}`.
 
 ### POST /api/auth/keys/rotate
 Required scope: `auth:keys:rotate`. Body `{key_id}`. The target must be
