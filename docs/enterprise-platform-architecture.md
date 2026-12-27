@@ -148,6 +148,8 @@ Deliver auditor UX, evidence export, retention controls, access/export audit, op
 
 ## 11. Immediate implementation sequence
 
-The next engineering change should be a **control-plane foundation RFC**, followed by OpenAPI contracts and a threat-model review. Then implement organization/workspace RBAC and connector registry before any deletion orchestration.
+The database boundary is decided in [ADR-001](decisions/ADR-001-control-plane-database-isolation.md): the proprietary control plane uses its own PostgreSQL database, migration principal and runtime principal. It does not share the engine's `public` schema, migration ledger or database credentials.
 
-Keep this work on a branch separate from the 1.5.3 release candidate. Do not merge this architecture document into `main` until the product boundary and first workflow are reviewed.
+Implementation of the control-plane service, migrations, authorization and dashboard belongs in a **separate private enterprise-product repository**. This public repository remains the open-source engine and publishes only reviewed contracts and integration requirements. The first private implementation milestone is the PostgreSQL foundation: organization-scoped schema, composite relational constraints, RLS, least-privilege roles, and real-runtime cross-organization negative tests.
+
+Keep this work separate from the 1.5.3 engine release candidate. Do not merge the architecture docs into `main` until the product boundary, contracts and database decision have been reviewed.
