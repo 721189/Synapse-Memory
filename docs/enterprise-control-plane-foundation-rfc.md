@@ -274,7 +274,7 @@ Do not start deletion orchestration until Stage 1 is accepted and the engine ada
 
 - Which OIDC providers must be supported for the first pilot?
 - Is organization onboarding self-service, invitation-only, or provisioned by the operator?
-- Separate control-plane database versus dedicated schema/database role in an existing PostgreSQL cluster?
+- Control-plane database topology: resolved by [ADR-001](decisions/ADR-001-control-plane-database-isolation.md): use a dedicated PostgreSQL database with independent migration and runtime roles.
 - Which secret manager is available in the target hosting environment?
 - Can the current engine issue connector credentials with the required narrow scope, expiry and rotation semantics, or is a backward-compatible engine change required?
 - What customer-hosted engine network patterns must be supported, and what egress policy is acceptable?
