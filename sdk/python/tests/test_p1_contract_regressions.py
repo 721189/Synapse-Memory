@@ -215,6 +215,56 @@ class TestApiKeyMinting(unittest.TestCase):
         self.assertNotEqual(resp.status_code, 500, resp.text)
         self.assertIn(resp.status_code, (200, 201), resp.text)
 
+    def test_create_route_requires_a_valid_idempotency_key(self):
+        payload = {
+            "name": "minted-child-key-idempotency-required",
+            "organization_id": "org_root",
+            "project_id": "proj_root",
+            "tenant_id": "tenant_root",
+            "role": "developer",
+        }
+        missing = self.client.post(
+            "/api/auth/keys/create", json=payload, headers=self.headers
+        )
+        self.assertEqual(missing.status_code, 400, missing.text)
+
+        invalid = self.client.post(
+            "/api/auth/keys/create",
+            json=payload,
+            headers={**self.headers, "Idempotency-Key": "too-short"},
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+
+    def test_create_route_replays_same_secret_and_rejects_payload_substitution(self):
+        headers = {
+            **self.headers,
+            "Idempotency-Key": "route-create-replay-operation-0001",
+        }
+        payload = {
+            "name": "minted-child-key-route-replay",
+            "organization_id": "org_root",
+            "project_id": "proj_root",
+            "tenant_id": "tenant_root",
+            "role": "developer",
+        }
+        first = self.client.post("/api/auth/keys/create", json=payload, headers=headers)
+        replay = self.client.post("/api/auth/keys/create", json=payload, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertEqual(first_data["key_id"], replay_data["key_id"])
+        self.assertEqual(first_data["api_key"], replay_data["api_key"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+        substituted = {**payload, "name": "different-child-key-same-idempotency"}
+        conflict = self.client.post(
+            "/api/auth/keys/create", json=substituted, headers=headers
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+
 
 if __name__ == "__main__":
     unittest.main()
