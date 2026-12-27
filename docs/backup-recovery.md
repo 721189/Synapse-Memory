@@ -118,8 +118,9 @@ python scripts/backup_restore_drill.py --postgres
 ```
 
 The PostgreSQL DSN must be credential-free. The script rejects passwords in
-URI user-info or a password query parameter because pg_dump and psql receive
-DSNs in process arguments. Use a mode-0600 libpq password file instead.
+URI user-info, password query parameters, and an inherited `PGPASSWORD`
+environment variable. Client tools receive DSNs in process arguments; use a
+mode-0600 libpq password file via `PGPASSFILE` instead.
 The wildcard database field in .pgpass is needed because the drill restores
 into a newly generated scratch database name.
 In `.pgpass`, escape a colon as `\:` and a backslash as `\\`.
