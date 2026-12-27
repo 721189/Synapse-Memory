@@ -197,9 +197,10 @@ may occur later; expiry blocks API recovery but is not exact-time byte deletion.
 Configure `SYNAPSE_API_KEY_RECOVERY_KEY` as a 32-byte (64 hex character)
 secret outside the database, and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` as its
 version identifier. This key encrypts the one-time response envelope using
-AES-256-GCM. Do not rotate the recovery key while unexpired recovery envelopes
-remain unless the application is extended to load both key versions. Never put
-the recovery key in source control or logs.
+AES-256-GCM. Do not rotate the recovery key until every envelope encrypted
+under that key has been physically purged from the database and the cleanup
+backlog is drained; an expired envelope may remain during an engine outage.
+Never put the recovery key in source control or logs.
 
 ## Operational limits you must plan for
 
