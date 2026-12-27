@@ -156,6 +156,16 @@ def _postgres_restore_dsn(database_url, target_db):
     return urlunsplit((parsed.scheme, parsed.netloc, "/" + target_db, parsed.query, ""))
 
 
+def _run_pg_command(args, operation):
+    """Run a PostgreSQL client command without exposing DSNs in exceptions."""
+    try:
+        return subprocess.run(args, check=True)  # nosec
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "PostgreSQL " + operation + " failed (exit code " + str(exc.returncode) + ")"
+        ) from None
+
+
 def postgres_drill(database_url):
     """Restore a dump into a unique scratch DB without touching existing DBs.
 
@@ -184,7 +194,7 @@ def postgres_drill(database_url):
     created = False
     try:
         print("[postgres] pg_dump -> " + dump)
-        subprocess.run(["pg_dump", "-Fc", "-d", database_url, "-f", dump], check=True)  # nosec
+        _run_pg_command(["pg_dump", "-Fc", "-d", database_url, "-f", dump], "dump")
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
 
         # Never drop a fixed/shared name. CREATE DATABASE must fail safely if
@@ -192,14 +202,14 @@ def postgres_drill(database_url):
         # database this invocation successfully created.
         print("[postgres] creating unique scratch database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        subprocess.run(
+        _run_pg_command(
             ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
-            check=True,
-        )  # nosec
+            "scratch database creation",
+        )
         created = True
 
         print("[postgres] pg_restore into " + target_db)
-        subprocess.run(["pg_restore", "-d", target_dsn, dump], check=True)  # nosec
+        _run_pg_command(["pg_restore", "-d", target_dsn, dump], "restore")
 
         src_conn = None
         dst_conn = None
@@ -235,10 +245,10 @@ def postgres_drill(database_url):
         if created:
             drop_sql = 'DROP DATABASE "' + target_db + '";'
             try:
-                subprocess.run(
+                _run_pg_command(
                     ["psql", "-d", database_url, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
-                    check=True,
-                )  # nosec
+                    "scratch database cleanup",
+                )
                 print("[postgres] removed scratch database " + target_db)
             except Exception as exc:
                 # CalledProcessError includes argv, which contains the DSN.
