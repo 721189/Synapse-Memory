@@ -1,6 +1,6 @@
 # Observability — Prometheus + Grafana
 
-> **Compatibility:** this monitoring configuration uses the metrics exposed by the Synapse Memory 1.5.2 API contract. SDK, gateway/image and Helm versions are independent; see the [API reference](../../docs/api-reference.md) for the metrics contract. See the [API reference](../../docs/api-reference.md) for the metrics contract.
+> **Compatibility:** this monitoring configuration uses the metrics exposed by the current HTTP API v1 contract. SDK, gateway/image and Helm versions are independent; see the [API reference](../../docs/api-reference.md) for the metrics contract.
 
 Before starting, set a unique Grafana admin password in the shell used for the
 observability Compose file. The Compose fallback `admin` is only for a disposable
@@ -13,12 +13,6 @@ dependency-free Prometheus text endpoint at `GET /metrics` (port `8008`); this s
 just scrapes it and renders a dashboard.
 
 ## What you get
-
-**Before starting:** set a unique `GRAFANA_ADMIN_PASSWORD` in the environment
-used by the observability Compose file. The Compose default `admin` password
-is for a localhost-only disposable demonstration; do not expose Grafana with
-the default credentials. Restrict the Grafana/Prometheus ports at the host or
-network layer and use TLS/authentication when exposing them beyond localhost.
 
 - **Prometheus** scrapes the engine every 15s.
 - **Grafana** (port `3001`) auto-loads a "Synapse Memory" dashboard with:
