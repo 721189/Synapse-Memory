@@ -36,6 +36,10 @@
 - **Protected run constraints:** preserve bounded caller-supplied goals, authorization, safety, and invariant context in a separate required section; reserve its estimated token cost before packing optional memories, reject over-budget requests with HTTP 422, and record only constraint count/token cost in run traces.
 
 - **Memory provenance foundation:** add schema v7 source, observation-time, validity-window, trust-classification, supersession-reason, and retraction metadata for SQLite and PostgreSQL; temporal filtering and tenant-scoped soft retraction are now enforced by retrieval APIs.
+- **Audit and erasure hardening (unreleased source changes):** persist allow-listed audit metadata, provide an explicit force-flush result for direct library callers, redact erased subject identifiers from audit outcomes, and add commit-failure/redaction regressions. Normal HTTP audit calls remain buffered; this is not a compliance certification or proof that every response waits for an audit commit.
+- **Gateway runtime and supply-chain hardening:** update Vite to 8.4.6, keep build tools out of the production dependency set, and dynamically import Vite only in development so the pruned production gateway starts correctly.
+- **Operational safety:** make the PostgreSQL backup/restore drill use a unique scratch database, never drop a fixed/shared database, and report skipped verification honestly.
+- **Documentation maintenance:** align the API/security/operations/release docs with SDK 1.5.2 publication, schema v7, independent container version tracks, and current security/PII/audit limitations.
 
 ## 1.4.0 — released 2026-10-30
 
