@@ -5,7 +5,7 @@
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
 
 Field-level encryption on `content` at rest (the `content_plain` search projection is plaintext â€” see [SECURITY.md](SECURITY.md)) Â· Hybrid retrieval (BM25 + pgvector HNSW + RRF) Â· Token-budgeted context packing (0/1 Knapsack DP)
-Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI 1.5.2 published under Apache 2.0; the older 1.4.0 artifact retains its original proprietary terms
+Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI SDK 1.5.2 published under Apache 2.0; 1.4.0 retains its original proprietary terms. Current `main` includes changes made after the 1.5.2 wheel was published.
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/721189/badge.svg)](https://hub.xerj.org/contributors/721189)
 [![CI/CD Pipeline](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml/badge.svg)](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml)
@@ -53,7 +53,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (v1.5.2) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** is a persistent, encrypted, multi-tenant memory layer. The latest published Python SDK is v1.5.2; the HTTP API compatibility track is v1 and the default container image track remains v1.3.1. The current source tree may contain changes made after the published SDK artifact. It that solves the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
