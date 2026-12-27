@@ -163,6 +163,26 @@ class TestBackupRestoreDrill(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(drop_sql, f'DROP DATABASE "{match.group(1)}";')
 
+    def test_postgres_cleanup_error_does_not_leak_database_credentials(self):
+        def fake_run(args, **kwargs):
+            if args[0] == "pg_restore" or (
+                args[0] == "psql" and args[-1].startswith("DROP DATABASE")
+            ):
+                raise drill.subprocess.CalledProcessError(1, args)
+            return types.SimpleNamespace(returncode=0)
+
+        dsn = "postgresql://operator:topsecret@db.example/source"
+        with patch.object(drill, "_pg_tools_available", return_value=True), \
+             patch.object(drill.os.path, "getsize", return_value=128), \
+             patch.object(drill.subprocess, "run", side_effect=fake_run), \
+             patch.dict(sys.modules, {"psycopg2": types.SimpleNamespace()}):
+            with self.assertRaises(RuntimeError) as raised:
+                drill.postgres_drill(dsn)
+
+        self.assertIn("original operation failure type: CalledProcessError", str(raised.exception))
+        self.assertNotIn("topsecret", str(raised.exception))
+        self.assertNotIn("operator:topsecret", str(raised.exception))
+
     def test_postgres_drill_skips_without_psycopg2_verification(self):
         with patch.object(drill, "_pg_tools_available", return_value=True), \
              patch.object(drill.subprocess, "run") as run, \
