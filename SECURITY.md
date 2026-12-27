@@ -25,9 +25,13 @@ To help us triage and resolve the issue quickly, please include:
 
 ## Supported Versions
 
+The published SDK version and the repository's current source revision are
+separate identifiers. The source tree may contain changes made after the
+latest PyPI release; verify the exact package version or image tag deployed.
+
 | Version | Status | Guidance |
 | :--- | :--- | :--- |
-| `1.5.1` (current published SDK) | Current release; pre-production caveats remain | Published to PyPI on 2026-12-01 under Apache 2.0. The release workflow verifies package build, metadata/version consistency, fresh-environment installation, and trusted publishing. Workload-specific validation, an independent security review, and customer usage remain outstanding. |
+| `1.5.2` (current published SDK) | Current published release; pre-production caveats remain | Published to PyPI on 2026-12-07 under Apache 2.0. The current `main` source contains later unreleased commits; do not assume every source-tree fix is in the 1.5.2 wheel. Workload-specific validation, an independent security review, and customer usage remain outstanding. |
 | `1.4.0` | Legacy; original artifact terms remain in force | This published artifact retains the proprietary terms included at release. The later Apache 2.0 licensing change does not apply retroactively. Review its release notes before upgrading. |
 | `1.3.x` | Legacy | Superseded by later releases. Review the release notes and deployment prerequisites before upgrading. |
 | `1.2.x` | Legacy | No new feature work; upgrade only after checking the release notes and deployment prerequisites. |
@@ -78,8 +82,8 @@ To help us triage and resolve the issue quickly, please include:
    - Because a non-owner role cannot run DDL, the engine must be started with
      `SYNAPSE_APPLY_DB_SCHEMA=false`. It then refuses to start if `memories` is missing
      rather than silently falling back to in-memory storage.
-   - **Row-Level Security (RLS) Policy Mechanics (v1.3.1):**
-     The PostgreSQL RLS policy `tenant_isolation_policy` on `memories` enforces strict tenant isolation:
+   - **Row-Level Security (RLS) Policy Mechanics (schema v7):**
+     The PostgreSQL RLS policy `tenant_isolation_policy` on `memories`, `agent_runs`, and `agent_run_events` enforces tenant isolation:
      `tenant_id = NULLIF(current_setting('app.current_tenant', true), '') AND tenant_id IS NOT NULL`
      with identical `USING` and `WITH CHECK` clauses.
      - **Reads (`SELECT`):** Rows belonging to other tenants (or all rows if `app.current_tenant` is empty/unset) are filtered out by the `USING` clause, returning zero unauthorized rows.
@@ -100,8 +104,8 @@ To help us triage and resolve the issue quickly, please include:
    | Notes | `content_plain` is stored plaintext â€” database dumps and backups expose it; protect with DB access controls + volume encryption, not field encryption | | | |
    - Volume/database encryption must be enabled by the operator for at-rest coverage.
    - **Database dump exposure:** `pg_dump` / logical backups expose `content_plain`, `search_vector`, and `embedding` in readable form; only `content` is Fernet ciphertext. Treat dumps as regulated-data artifacts: encrypt at rest, restrict restore access, and never ship dumps to untrusted environments. Encryption keys must be backed up separately from data (key loss = unrecoverable ciphertext; see `docs/backup-recovery.md`).
-4. **Model & Ingestion Sanitization**:
-   - Run untrusted third-party prompts through the built-in PII and prompt injection quarantine scrubber (`/api/security/scrub`) before indexing into cognitive graphs.
+4. **Input handling and PII masking**:
+   - `/api/security/scrub` is a best-effort regex-v2 masking helper for selected common patterns. It is not a prompt-injection detector, quarantine system, complete DLP product, or security boundary. It can miss sensitive data and can also redact ordinary text. Do not submit secrets on the assumption that every occurrence will be found; apply application-specific validation and redaction before indexing.
 5. **Operational Security**:
    - Auth failures return generic messages (no internal reason leakage); audit log retains detail.
    - Rate limiting is in-process by default; set `REDIS_URL` for cluster-wide enforcement across replicas.
@@ -116,7 +120,7 @@ against them.
 | Limit | Behaviour | How to tighten |
 |---|---|---|
 | **Revocation across replicas** | `revoke_api_key()` evicts the local cache immediately. Other replicas re-read the database at most `SYNAPSE_AUTH_REVALIDATE_SECONDS` (default **5s**) later, because cached keys are periodically revalidated. | Set `SYNAPSE_AUTH_REVALIDATE_SECONDS` to 0.5 for near-immediate propagation (costs one key lookup per request per replica). |
-| **Audit durability** | Audit rows are buffered in memory and flushed on batch/interval, and on graceful shutdown (`SecurityManager.close()`). An ungraceful kill (SIGKILL, node crash, power loss) can lose the pending batch. | Treat the audit log as best-effort on the same host; ship it to a durable sink (stdout ? log pipeline, or a queue) if it is compliance-relevant. A synchronous write mode is not implemented. |
+| **Audit durability** | By default, audit rows are buffered in memory and flushed at a batch threshold of 50 entries, on an approximately 2-second interval, and on graceful shutdown (`SecurityManager.close()`). SIGKILL, process crash, or power loss can lose the pending batch. | The library exposes `force_flush=True` for direct callers that need a commit result, but the HTTP handlers currently use the default buffered path. Do not treat an HTTP success response as proof that an audit row is durably committed. Export/ship events to an independently durable sink if the deployment requires stronger evidence retention. |
 | **Per-IP state** | Failure windows and audit caps are bounded (`_MAX_TRACKED_IPS`, 8192 sources) and expire with the rate-limit window. | Lower the cap if you front the engine with a known number of proxies; ensure `X-Forwarded-For` is set by a trusted proxy, otherwise all traffic shares one bucket. |
 | **Searchable plaintext** | `content_plain` (and the tsvector built from it) is plaintext so lexical search works. A database dump exposes memory text. | `SYNAPSE_STORE_SEARCHABLE_PLAINTEXT=false` stores no plaintext and disables lexical/FTS matching. |
 | **Deterministic embeddings** | The hash provider is not semantic; production refuses to start with it unless `SYNAPSE_ALLOW_DETERMINISTIC_EMBEDDING=true`. | Use `gemini`, `openai` or `sentence-transformers`; `/readiness` reports `embedding_is_semantic`. |
