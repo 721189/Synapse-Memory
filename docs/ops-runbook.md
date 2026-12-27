@@ -117,8 +117,12 @@ inside the dump; current schema is v7: `SELECT max(version) FROM schema_migratio
 Drill before every release:
 `python scripts/backup_restore_drill.py` (SQLite, anywhere) and
 `python scripts/backup_restore_drill.py --postgres` (+ client tools).
-Exit `0` = pass, `1` = failed check, `2` = nothing runnable (never a silent
-pass). Retention: `clear_memories(tenant_id)` / GDPR delete
+For PostgreSQL, set `SYNAPSE_DRILL_DATABASE_URL` to a credential-free URI and
+`PGPASSFILE` to a mode-0600 password file with a host/port/`*`/user entry.
+Do not reuse an application `DATABASE_URL` that embeds its password; the drill
+rejects password-bearing DSNs. See [the backup/restore drill guide](backup-recovery.md)
+for the exact setup. Exit `0` = pass, `1` = failed check, `2` = nothing
+runnable (never a silent pass). Retention: `clear_memories(tenant_id)` / GDPR delete
 (`POST /api/security/gdpr-delete`) delete only that tenant's rows and return
 the real `deleted_count`; no background hard-delete job ships — retention
 windows are operator policy.
