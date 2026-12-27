@@ -283,7 +283,9 @@ Scope: `memories:delete`. Body `{"tenant_id" | "tenantId": ...}`. Deletes
 only that tenant's rows, returns the real `deleted_count`, audited as
 `GDPR_RIGHT_TO_BE_FORGOTTEN_DELETE`.
 Response: `{status: "SUCCESS", tenant_id, deleted_count, timestamp,
-audit_logged: true}`.
+audit_logged: true}`. The audit logging call is buffered by default; `audit_logged`
+means the event was submitted to the in-process audit logger, not that its row
+was synchronously committed to the database.
 
 ## Validation, pagination, rate limits, retries
 
@@ -297,9 +299,10 @@ audit_logged: true}`.
   Redis sorted-set window when `REDIS_URL` is set, per-process otherwise.
   429 envelope: `{"success": false, "error": "Rate limit exceeded. Retry after
   60s.", "request_id": "..."}`.
-- **Idempotency** — safe to retry: `DELETE` is idempotent; bulk ingest skips
-  blanks; feedback recomputes from stored confidence; only key rotation is
-  non-idempotent (rotate once, then distribute).
+- **Idempotency** — `DELETE` is idempotent; agent-run event uploads use stable
+  event IDs for deduplication. `POST /query` updates access metadata and should
+  not be blindly retried after an ambiguous failure. Key rotation is
+  non-idempotent: it issues a new secret and immediately revokes the old key.
 - **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
   blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
   gateway → engine.
