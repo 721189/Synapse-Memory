@@ -1,6 +1,7 @@
 # Synapse Memory API Contract
 
-**Engine version:** 1.5.1 — **HTTP API compat:** v1
+**Published Python SDK:** 1.5.2 (PyPI, 2026-12-07) — **HTTP API compat:** v1
+**Deployment images:** the checked-in Compose/Helm defaults still use engine/gateway image tag v1.3.1. PyPI SDK and container image versions are separate release tracks. The current source tree includes changes after the published 1.5.2 artifact; verify the exact package/tag before assuming a source-tree fix is present in a published wheel or image.
 **Base URL:** `http://<host>:8008` (engine); the gateway proxies `/api/*` to it.
 **Auth:** `X-Synapse-API-Key` header (or `Authorization: Bearer <key>`) on all
 endpoints except the unauthenticated telemetry probes (`/liveness`, `/readiness`,
@@ -76,7 +77,7 @@ The Node/React dashboard exposes a metadata-only run inspector through the gatew
 
 Event sequence numbers are assigned transactionally per run. Duplicate event IDs are accepted only when the persisted event fields match; conflicting reuse returns HTTP 409. Missing runs return 404; invalid payloads return 422; database failures return 503. Event listing defaults to 100 and caps at 500; run listing defaults to 50 and caps at 100. The API rate limiter uses a normalized run-route bucket so arbitrary run IDs do not create unlimited rate-limit entries.
 
-On PostgreSQL, agent_runs and agent_run_events have ENABLE/FORCE RLS policies tied to app.current_tenant; every SQL operation also includes an explicit tenant predicate. SQLite uses tenant predicates in every operation. Schema migration v6 creates these tables. Apply migrations before booting a least-privilege PostgreSQL runtime role.
+On PostgreSQL, agent_runs and agent_run_events have ENABLE/FORCE RLS policies tied to app.current_tenant; every SQL operation also includes an explicit tenant predicate. SQLite uses tenant predicates in every operation. Migration v6 introduced these tables; the current overall schema is v7. Apply all migrations through the current schema version before booting a least-privilege PostgreSQL runtime role.
 
 ## Telemetry (no auth)
 
@@ -233,7 +234,7 @@ Issues an API key; the secret `api_key` is returned **once** at creation.
 (id pattern, ≤128 chars, default `org_default` / `proj_default`),
 `tenant_id` (id pattern or `"*"`, default `"default"`),
 `scopes` (default `["memories:read","memories:write"]`, 1–16 items),
-`role` (`admin|developer|service|viewer`, default `developer`),
+`role` (`platform_admin|organization_admin|workspace_admin|admin|developer|service|viewer`, default `developer`),
 `ttl_days` (1–3650, default 365).
 Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
 expires_at}`.
@@ -246,9 +247,14 @@ Body `{key_id}` (1–128 chars). Immediate effect.
 Response: `{status: "REVOKED"|"NOT_FOUND", key_id}`.
 
 ### POST /api/auth/keys/rotate
-Body `{key_id}`. Revokes the old key, issues a new one with the same metadata
-(zero-downtime rotation; non-idempotent — each call issues a fresh secret).
-Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
+Body `{key_id}`. Issues a new secret with the target key's metadata and then
+immediately revokes the old key. This is **not a staged zero-downtime rotation**:
+clients still using the old key will fail as soon as revocation propagates.
+The endpoint is non-idempotent — each call issues a fresh secret. For a staged
+rollout, create a replacement key, distribute and verify it with all consumers,
+then revoke the old key. Other replicas revalidate cached key state within the
+configured `SYNAPSE_AUTH_REVALIDATE_SECONDS` interval (default 5 seconds,
+minimum 0.5 seconds). Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
 
 ### GET /api/auth/audit
 Tenant-scoped audit trail, `limit` capped at 200. Response: `{audit_logs}`.
@@ -265,9 +271,12 @@ Body `{"older_than_days": 90}` (must be a number). Audited itself as
 
 ### POST /api/security/scrub (alias: /api/security/scrub-pii)
 Scope: `memories:read`. Body `{"text": "..."}` (400 when missing). Returns
-`{detectedPII, scrubbedText, redactionCount, encryptionCMEK}` without echoing
-raw sensitive input. Redacts emails, phones, cloud API keys, SSNs, cards,
-Aadhaar groups, and India PANs.
+`{detectedPII, scrubbedText, redactionCount, scrubber}`. The current regex-v2
+implementation attempts to mask several common patterns (emails, phone-like
+strings, selected API-key formats, SSNs, card-like numbers, Aadhaar-like
+groups, and India PANs). This is best-effort pattern masking, not complete DLP,
+not prompt-injection detection/quarantine, and not a security boundary. Do not
+send raw secrets or rely on the result as proof that all sensitive data was removed.
 
 ### POST /api/security/gdpr-delete
 Scope: `memories:delete`. Body `{"tenant_id" | "tenantId": ...}`. Deletes
@@ -294,13 +303,14 @@ audit_logged: true}`.
 - **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
   blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
   gateway → engine.
-- **Error taxonomy** — 400 bad request · 401/403 auth (generic message) ·
+- **Error taxonomy** — 400 bad request · 403 protected-route auth denial (generic message) ·
   404 unknown id · 413 bulk oversize · 422 schema violation · 429 rate limit ·
   503 DB unavailable. No stack traces or credentials in error payloads.
 
 ## Security notes
 
-- `SYNAPSE_ENCRYPTION_KEY` never logged or returned.
+- `SYNAPSE_ENCRYPTION_KEY` never logged or returned. Keep the exact key stable for existing encrypted data; no supported in-place data-key rotation utility currently ships.
+- **Audit durability:** ordinary security audit calls are buffered (flush at 50 entries or after about 2 seconds, plus graceful shutdown). Abrupt termination can lose the pending batch. The library has a `force_flush=True` option for callers that need a commit result, but the HTTP route handlers currently use the default buffered path; an HTTP response is not a durable-commit receipt.
 - Tenant isolation via PostgreSQL RLS (pgvector) + `resolve_tenant()`.
   Cross-tenant resource-ID access is rejected (403).
 - Fail-closed: engine refuses to start with missing schema
