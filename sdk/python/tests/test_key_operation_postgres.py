@@ -872,7 +872,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             f"SELECT count(*) FROM public.auth_audit_logs WHERE operation_id IN ({placeholders})",
             tuple(operation_ids),
         )[0][0]
-        self.assertEqual(audit_count, 4)
+        self.assertEqual(audit_count, 8)
 
     def test_periodic_purge_respects_one_total_batch_across_create_and_rotation(self):
         created = self._create("postgres-create-before-mixed-purge-batch-0001")
@@ -936,7 +936,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id IN (%s, %s)",
                 (created["operation_id"], pending["operation_id"]),
             )[0][0],
-            2,
+            4,
         )
 
     def test_recovery_purge_function_rejects_non_system_context(self):
