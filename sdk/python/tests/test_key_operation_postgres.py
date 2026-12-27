@@ -152,6 +152,37 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_operation_function_rejects_invalid_action_outcome_pair(self):
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "SELECT public.synapse_auth_record_key_operation("
+                    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        "op_" + uuid.uuid4().hex, self.actor_key_id,
+                        self.organization_id, self.tenant_id,
+                        "a" * 64, "b" * 64,
+                        "API_KEY_CREATE", "REVOKED",
+                        "missing-target-key", None, "{}",
+                        None, None, None, None,
+                        "/test/invalid-operation-state", None, time.time(),
+                    ),
+                )
+                result = self.manager._decode_operation_json(cur.fetchone()[0])
+                self.assertTrue(result.get("denied"))
+            conn.rollback()
+        finally:
+            conn.close()
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0],
+            0,
+        )
+
     def test_create_replay_and_cross_organization_idempotency_conflict(self):
         idem = "postgres-create-operation-000001"
         first = self._create(idem)
