@@ -1380,11 +1380,10 @@ class SecurityManager:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         expires_at = operation.get("secret_expires_at")
-        # PostgreSQL lookup/expiry functions have already checked this envelope
-        # against clock_timestamp() in the same transaction. Rechecking with a
-        # replica's local clock can prematurely destroy recovery on a fast host.
-        # SQLite is local to the process host, so its system clock remains the
-        # applicable clock for the embedded backend.
+        # The PostgreSQL lookup path checks this envelope against
+        # clock_timestamp() using a read-only query under the caller's signed
+        # tenant context. Rechecking with a replica's local clock could reject
+        # a valid recovery on a fast host. SQLite uses its local host clock.
         if not expires_at or (
             not self._is_postgres and time.time() >= float(expires_at)
         ):
