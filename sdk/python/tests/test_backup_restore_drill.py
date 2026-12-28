@@ -196,6 +196,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 )
         run.assert_not_called()
 
+    def test_postgres_scratch_create_uses_autocommit_helper_and_verifies_catalog(self):
+        target = "synapse_drill_restore_" + ("f" * 32)
+        with patch.object(
+            drill, "_postgres_database_exists", side_effect=[False, True]
+        ) as exists, patch.object(
+            drill, "_execute_postgres_scratch_create"
+        ) as create:
+            drill._create_postgres_scratch_database(
+                "postgresql://db.example/source", target, {}
+            )
+
+        create.assert_called_once_with("postgresql://db.example/source", target)
+        self.assertEqual(exists.call_count, 2)
+
     def test_postgres_scratch_create_reconciles_lost_create_acknowledgement(self):
         target = "synapse_drill_restore_" + ("a" * 32)
         with patch.object(
@@ -203,18 +217,15 @@ class TestBackupRestoreDrill(unittest.TestCase):
             "_postgres_database_exists",
             side_effect=[False, True],
         ), patch.object(
-            drill, "_psql_executable", return_value="/usr/bin/psql"
-        ), patch.object(
-            drill.subprocess,
-            "run",
-            side_effect=subprocess.CalledProcessError(1, ["/usr/bin/psql"]),
-        ) as run:
+            drill,
+            "_execute_postgres_scratch_create",
+            side_effect=RuntimeError("simulated lost CREATE acknowledgement"),
+        ) as create:
             drill._create_postgres_scratch_database(
                 "postgresql://db.example/source", target, {}
             )
 
-        run.assert_called_once()
-        self.assertIn("CREATE DATABASE", run.call_args.args[0][-1])
+        create.assert_called_once_with("postgresql://db.example/source", target)
 
     def test_postgres_scratch_create_refuses_preexisting_name(self):
         target = "synapse_drill_restore_" + ("b" * 32)
@@ -236,11 +247,9 @@ class TestBackupRestoreDrill(unittest.TestCase):
             "_postgres_database_exists",
             side_effect=[False, OSError("private connection details must not leak")],
         ), patch.object(
-            drill, "_psql_executable", return_value="/usr/bin/psql"
-        ), patch.object(
-            drill.subprocess,
-            "run",
-            side_effect=subprocess.CalledProcessError(1, ["/usr/bin/psql"]),
+            drill,
+            "_execute_postgres_scratch_create",
+            side_effect=RuntimeError("simulated lost CREATE acknowledgement"),
         ):
             with self.assertRaises(drill._ScratchDatabaseCreationAmbiguous) as raised:
                 drill._create_postgres_scratch_database(
