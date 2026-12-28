@@ -19,7 +19,13 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
   engine degrades to a per-replica in-process window — requests never fail.
 - **Fail-closed defaults**: DB outage → 503 (never fake success); missing
   schema with `SYNAPSE_APPLY_DB_SCHEMA=false` → refuse to start; demo routes
-  off (`ENABLE_DEMO_ROUTES=false`).
+  off (`ENABLE_DEMO_ROUTES=false`). In production/fail-closed mode, every
+  authentication/access audit event is committed to the auth database before
+  the audit call returns. If the audit store is unavailable or the commit fails,
+  the request fails closed. This adds a database write to authenticated requests
+  (including cache hits); monitor auth-database latency, pool saturation and
+  audit-write failures. Do not switch off fail-closed mode to mask an audit-store
+  outage. Non-fail-closed development mode keeps best-effort buffered writes.
 
 ## 1b. PostgreSQL security drift checks
 
