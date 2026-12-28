@@ -23,7 +23,7 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
   emitted by `SecurityManager` is committed to the auth database before the
   audit call returns. Repetitive unauthenticated failures remain subject to
   the documented per-IP audit caps. If the audit store is unavailable or the commit fails,
-  the request fails closed. This adds a database write to authenticated requests
+  the API returns a sanitized HTTP 503 and rejects the request. This adds a database write to authenticated requests
   (including cache hits); monitor auth-database latency, pool saturation and
   audit-write failures. Do not switch off fail-closed mode to mask an audit-store
   outage. Non-fail-closed development mode keeps best-effort buffered writes.
