@@ -212,11 +212,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
         connect.assert_called_once_with(
             "postgresql://db.example/source", {"PGPASSFILE": "/tmp/pgpass"}
         )
-        self.assertTrue(connection.autocommit)
-        connection.cursor.return_value.execute.assert_called_once_with(
-            'CREATE DATABASE "' + target + '"'
+        connection.set_session.assert_called_once_with(autocommit=True)
+        cursor = connection.cursor.return_value
+        self.assertEqual(
+            cursor.execute.call_args_list[0].args,
+            ('CREATE DATABASE "' + target + '"',),
         )
-        connection.cursor.return_value.close.assert_called_once()
+        self.assertEqual(
+            cursor.execute.call_args_list[1].args,
+            (
+                "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s LIMIT 1",
+                (target,),
+            ),
+        )
+        cursor.close.assert_called_once()
         connection.close.assert_called_once()
 
     def test_postgres_scratch_create_uses_autocommit_helper_and_verifies_catalog(self):
