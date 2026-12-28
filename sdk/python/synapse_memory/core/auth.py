@@ -3345,7 +3345,12 @@ class SecurityManager:
 
         with self._auth_lock:
             if require_durable_audit:
-                has_pending = bool(self._audit_buffer)
+                # A retry batch is temporarily removed from the buffer while
+                # its database commit runs. Treat an active retry flush as
+                # pending so new strict-mode events cannot bypass it.
+                has_pending = (
+                    bool(self._audit_buffer) or self._audit_flush_lock.locked()
+                )
                 should_flush = False
             else:
                 self._audit_buffer.append(record)
