@@ -449,58 +449,67 @@ def _postgres_restore_target_name():
     return "synapse_drill_restore_" + uuid.uuid4().hex
 
 
+def _postgres_connect_with_env(source_dsn, pg_env):
+    """Connect using the drill's temporary libpq passfile without leaking env state."""
+    try:
+        import psycopg2
+    except ImportError as exc:  # pragma: no cover - guarded by postgres_drill
+        raise RuntimeError(
+            "psycopg2 is required for PostgreSQL scratch database operations"
+        ) from exc
+
+    had_passfile = "PGPASSFILE" in os.environ
+    original_passfile = os.environ.get("PGPASSFILE")
+    requested_passfile = pg_env.get("PGPASSFILE")
+    if requested_passfile:
+        os.environ["PGPASSFILE"] = requested_passfile
+    else:
+        os.environ.pop("PGPASSFILE", None)
+    try:
+        return psycopg2.connect(source_dsn)
+    finally:
+        if had_passfile and original_passfile is not None:
+            os.environ["PGPASSFILE"] = original_passfile
+        else:
+            os.environ.pop("PGPASSFILE", None)
+
+
 def _postgres_database_exists(source_dsn, target_db, pg_env):
     """Check the scratch name through the sanitized admin DSN."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
         raise ValueError("refusing to inspect an invalid PostgreSQL drill target database name")
-    query = (
-        "SELECT 1 FROM pg_catalog.pg_database "
-        "WHERE datname = '" + target_db + "' LIMIT 1"
-    )
-    result = subprocess.run(
-        [
-            _psql_executable(), "-X", "-w", "-d", source_dsn,
-            "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-        env=pg_env,
-    )  # nosec B603 - fixed executable/SQL, shell=False, sanitized DSN
-    value = result.stdout.strip()
-    if value == "1":
-        return True
-    if value == "":
-        return False
-    # Query output should be exactly one scalar or empty. Do not surface
-    # unexpected output that could contain deployment-specific details.
-    raise RuntimeError(
-        "could not determine whether the PostgreSQL scratch database exists "
-        "(unexpected catalog-query output)"
-    )
+    connection = _postgres_connect_with_env(source_dsn, pg_env)
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s LIMIT 1",
+                (target_db,),
+            )
+            return cursor.fetchone() is not None
+        finally:
+            cursor.close()
+    finally:
+        connection.close()
 
 
 class _ScratchDatabaseCreationAmbiguous(RuntimeError):
     """CREATE may have committed, but the follow-up ownership check failed."""
 
 
-def _execute_postgres_scratch_create(source_dsn, target_db):
-    """Create a generated scratch DB with explicit psycopg2 autocommit semantics."""
+def _execute_postgres_scratch_create(source_dsn, target_db, pg_env):
+    """Create a generated scratch DB with explicit libpq autocommit semantics."""
     # The caller validates target_db against the fixed random-name grammar.
     # CREATE DATABASE is prohibited inside a transaction block, so autocommit
     # is explicit rather than dependent on psqlrc or client startup settings.
-    try:
-        import psycopg2
-    except ImportError as exc:  # pragma: no cover - guarded by postgres_drill
-        raise RuntimeError(
-            "psycopg2 is required for PostgreSQL scratch database creation"
-        ) from exc
-
-    connection = psycopg2.connect(source_dsn)
+    connection = _postgres_connect_with_env(source_dsn, pg_env)
     try:
         connection.autocommit = True
-        with connection.cursor() as cursor:
+        cursor = connection.cursor()
+        try:
             cursor.execute('CREATE DATABASE "' + target_db + '"')
+        finally:
+            cursor.close()
     finally:
         connection.close()
 
@@ -515,7 +524,7 @@ def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
         )
 
     try:
-        _execute_postgres_scratch_create(source_dsn, target_db)
+        _execute_postgres_scratch_create(source_dsn, target_db, pg_env)
         if not _postgres_database_exists(source_dsn, target_db, pg_env):
             raise RuntimeError(
                 "PostgreSQL reported scratch database creation success, "
