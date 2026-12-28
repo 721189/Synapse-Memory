@@ -4,6 +4,25 @@ Assessment baseline against the OWASP API Security Top 10 (2023). This is a
 threat checklist used during hardening, not a claim of certification or
 compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v26. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements; v26 adds scheduled physical cleanup of expired API-key recovery envelopes.
 
+## PostgreSQL clock authority for rotation recovery deadlines
+
+- **Runtime binding:** PostgreSQL key-operation writes, pending-rotation expiry
+  cleanup, and replacement-key confirmation now pass
+  `EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())` as the database function's
+  timestamp argument. PostgreSQL therefore makes the deadline decision using
+  its own clock rather than the API replica's wall clock.
+- **Retry path:** pending-rotation idempotency lookups invoke the database expiry
+  function without a local-clock pre-check. A replica with a clock that is
+  behind cannot recover or confirm an envelope that PostgreSQL considers
+  expired.
+- **SQLite:** uses the host clock because the database is embedded on the same
+  host; multi-replica PostgreSQL deployments use the database clock for the
+  security-sensitive deadline.
+- **Evidence:** live PostgreSQL tests deliberately move the API process clock
+  backwards while the stored recovery deadline is already past. Both
+  confirmation and idempotent prepare retry must expire the replacement,
+  preserve the original key, and write one terminal audit event.
+
 ## Schema v26 scheduled recovery-envelope purge
 
 - **Purpose:** schema v26 installs a bounded maintenance function that physically
