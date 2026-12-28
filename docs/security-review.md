@@ -14,14 +14,17 @@ recovery envelopes.
 ## PostgreSQL clock authority for rotation recovery deadlines
 
 - **Runtime binding:** PostgreSQL key-operation writes, pending-rotation expiry
-  cleanup, and replacement-key confirmation now pass
-  `EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())` as the database function's
-  timestamp argument. PostgreSQL therefore makes the deadline decision using
-  its own clock rather than the API replica's wall clock.
+  cleanup, and replacement-key confirmation use
+  `EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())`. CREATE-envelope recovery
+  lookups execute a read-only database-clock query under the caller's signed
+  tenant context; they do not directly update the protected operation ledger.
 - **Retry path:** pending-rotation idempotency lookups invoke the database expiry
-  function without a local-clock pre-check. A replica with a clock that is
-  behind cannot recover or confirm an envelope that PostgreSQL considers
-  expired.
+  function without a local-clock pre-check. CREATE-envelope retries compare the
+  stored deadline to PostgreSQL time and suppress expired secret recovery. The
+  v26 signed system-scope purge remains responsible for physical envelope
+  removal and the corresponding audit event. A replica clock behind cannot
+  recover an expired secret, and a fast replica cannot prematurely clear a
+  still-valid envelope.
 - **SQLite:** uses the host clock because the database is embedded on the same
   host; multi-replica PostgreSQL deployments use the database clock for the
   security-sensitive deadline.
