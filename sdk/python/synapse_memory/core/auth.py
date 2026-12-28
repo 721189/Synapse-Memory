@@ -484,6 +484,8 @@ class SecurityManager:
             ]
         ] = []
         self._auth_lock = threading.Lock()
+        # Serialize database flushes without holding the auth/cache lock during I/O.
+        self._audit_flush_lock = threading.Lock()
         self._last_audit_flush = 0.0
         self._ip_failures: Dict[str, List[float]] = defaultdict(list)
         self._ip_audited_failures: Dict[str, int] = defaultdict(int)
@@ -3337,45 +3339,67 @@ class SecurityManager:
         )
         with self._auth_lock:
             self._audit_buffer.append(record)
-
-            # Production/fail-closed mode must not acknowledge an audit event
-            # while it exists only in process memory. Commit it before returning
-            # from the call; the existing batch/replay path preserves the same
-            # event ID if the database commits but its acknowledgement is lost.
+            # Production/fail-closed mode must not acknowledge an emitted audit
+            # row while it exists only in process memory.
             require_durable_audit = bool(getattr(self, "fail_closed", False))
             should_flush = (
                 require_durable_audit
                 or len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
                 or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
             )
-            if should_flush:
-                committed = self._flush_audit_buffer_locked(connection=connection)
-                if require_durable_audit and not committed:
-                    # Keep the event in the retry buffer, but fail the operation
-                    # closed. Callers must not treat an uncommitted event as
-                    # durable evidence.
-                    raise RuntimeError(
-                        "Required security audit persistence failed; operation aborted."
-                    )
+
+        if should_flush:
+            # Database I/O runs outside _auth_lock. The dedicated flush lock
+            # serializes snapshots/retries while unrelated auth/cache work
+            # continues. A caller-owned connection avoids a second pool lease.
+            committed = self._flush_audit_buffer(connection=connection)
+            if require_durable_audit and not committed:
+                raise RuntimeError(
+                    "Required security audit persistence failed; operation aborted."
+                )
         return record_id
+
+    def _flush_audit_buffer(self, connection: Optional[Any] = None) -> bool:
+        """Flush a stable batch without holding the auth/cache lock during I/O."""
+        with self._audit_flush_lock:
+            with self._auth_lock:
+                if not self._audit_buffer:
+                    return True
+                batch = self._audit_buffer
+                self._audit_buffer = []
+                self._last_audit_flush = time.time()
+
+            committed = self._persist_audit_batch(batch, connection)
+            if not committed:
+                with self._auth_lock:
+                    # Preserve FIFO order ahead of events appended during I/O.
+                    self._audit_buffer = batch + self._audit_buffer
+            return committed
 
     def _flush_audit_buffer_locked(
         self, connection: Optional[Any] = None
     ) -> bool:
-        """Commit the current audit batch; retain it in memory on any failure.
+        """Compatibility helper for callers already holding _auth_lock.
 
-        Must be called with self._auth_lock held. An optional checked-out
-        connection lets authentication paths persist audit rows without taking
-        a second pool lease. A supplied connection remains owned by its caller.
-        Returning True means the batch committed. A failed connection
-        acquisition, insert, or commit restores the full batch at the head of
-        the buffer for a later retry.
+        New runtime paths should use _flush_audit_buffer(), which releases the
+        auth/cache lock before doing database I/O.
         """
         if not self._audit_buffer:
             return True
         batch = self._audit_buffer
         self._audit_buffer = []
         self._last_audit_flush = time.time()
+        committed = self._persist_audit_batch(batch, connection)
+        if not committed:
+            self._audit_buffer = batch + self._audit_buffer
+        return committed
+
+    def _persist_audit_batch(
+        self, batch: List[Tuple[Any, ...]], connection: Optional[Any] = None
+    ) -> bool:
+        """Persist one stable audit batch using an owned or caller-owned connection."""
+        if not batch:
+            return True
         conn = connection
         owns_connection = connection is None
         committed = False
@@ -3403,9 +3427,6 @@ class SecurityManager:
                             raise RuntimeError("database rejected an unattributed authentication audit event")
                     else:
                         if tenant_id == "*":
-                            # System-level operations are recorded under the
-                            # explicit signed wildcard scope. The stored "*" is
-                            # a system audit partition, not a tenant selector.
                             self._set_auth_context(cur, None, system_scope=True)
                         elif isinstance(tenant_id, str) and tenant_id:
                             self._set_auth_context(cur, tenant_id)
@@ -3419,11 +3440,6 @@ class SecurityManager:
                         ))
                         inserted = cur.fetchone()
                         if inserted is None:
-                            # A replay is successful only when the row protected
-                            # by the current signed tenant/system scope is exactly
-                            # the event being retried. A collision in another
-                            # tenant is invisible under RLS and therefore fails
-                            # closed here as well.
                             cur.execute(
                                 "SELECT timestamp, key_id, tenant_id, route, action, "
                                 "outcome, client_ip, metadata_json, operation_id "
@@ -3446,10 +3462,6 @@ class SecurityManager:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
                 )
                 cur.executemany(insert_sql, batch)
-
-                # SQLite has no row-level security boundary. Verify the complete
-                # stored event after insert/replay so an unrelated row that
-                # reuses the stable audit ID cannot be acknowledged as success.
                 verify_sql = self._format_sql(
                     "SELECT id, timestamp, key_id, tenant_id, route, action, "
                     "outcome, client_ip, metadata_json, operation_id "
@@ -3466,7 +3478,6 @@ class SecurityManager:
             conn.commit()
             committed = True
         except Exception as e:
-            self._audit_buffer = batch + self._audit_buffer
             logger.warning(
                 "Failed to flush auth audit batch (%d rows, error_type=%s).",
                 len(batch), _safe_error_type(e),
@@ -3476,9 +3487,6 @@ class SecurityManager:
                 try:
                     self._return_connection(conn)
                 except Exception as e:
-                    # The commit outcome is already known; a pool-release
-                    # problem must not cause a successfully committed batch to
-                    # be reinserted and duplicated.
                     logger.warning(
                         "Failed to return auth audit connection (error_type=%s).",
                         _safe_error_type(e),
@@ -3539,8 +3547,8 @@ class SecurityManager:
 
             if not force_flush:
                 return True
+            self._flush_audit_buffer()
             with self._auth_lock:
-                self._flush_audit_buffer_locked()
                 return not any(
                     row[0] == record_id for row in self._audit_buffer
                 )
