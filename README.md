@@ -1,7 +1,5 @@
 # Synapse Memory
 
-<!-- Automated fix commit -->
-
 <div align="center">
 
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
@@ -16,7 +14,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-green.svg)](https://nodejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/postgres-16%20%2B%20pgvector%20HNSW-336791.svg)](https://github.com/pgvector/pgvector)
 [![Tests](https://img.shields.io/badge/tests-unit%20%2B%20integration-blue.svg)](sdk/python/tests)
-[![Security](https://img.shields.io/badge/security-bandit%20%C2%B7%20Trivy%20%C2%B7%20TruffleHog%20clean-red.svg)](SECURITY.md)
+[![Security checks](https://img.shields.io/badge/security-checks%20in%20CI-blue.svg)](SECURITY.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 </div>
