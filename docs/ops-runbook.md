@@ -163,6 +163,12 @@ stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEY` (32 random bytes, 64 hex
 characters) and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` before using key creation or
 rotation; it protects the one-time response envelope with AES-256-GCM.
 
+After securely receiving the replacement secret, distribute it to every
+consumer and verify their traffic with the replacement while the old key is
+still active. Do **not** confirm the rotation until all consumers have switched;
+confirmation revokes the old credential and any consumer still using it will
+fail after revocation propagates. This is the staged rollout boundary.
+
 After securely receiving the replacement secret, authenticate with that
 replacement and call
 `POST /api/auth/keys/operations/{operation_id}/confirm`. Only that exact
