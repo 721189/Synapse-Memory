@@ -3323,7 +3323,7 @@ class SecurityManager:
         metadata_json: Optional[str] = None,
         connection: Optional[Any] = None,
     ) -> str:
-        """Queue an audit row and return its stable buffer identifier."""
+        """Persist strict-mode events before acknowledgement; batch other modes."""
         record_id = f"audit_{secrets.token_hex(8)}"
         record = (
             record_id,
@@ -3336,26 +3336,39 @@ class SecurityManager:
             client_ip,
             metadata_json,
         )
-        with self._auth_lock:
-            self._audit_buffer.append(record)
-            # Production/fail-closed mode must not acknowledge an emitted audit
-            # row while it exists only in process memory.
-            require_durable_audit = bool(getattr(self, "fail_closed", False))
-            should_flush = (
-                require_durable_audit
-                or len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
-                or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
-            )
+        require_durable_audit = bool(getattr(self, "fail_closed", False))
 
-        if should_flush:
-            # Database I/O runs outside _auth_lock. The dedicated flush lock
-            # serializes snapshots/retries while unrelated auth/cache work
-            # continues. A caller-owned connection avoids a second pool lease.
-            committed = self._flush_audit_buffer(connection=connection)
-            if require_durable_audit and not committed:
+        with self._auth_lock:
+            if require_durable_audit:
+                has_pending = bool(self._audit_buffer)
+                should_flush = False
+            else:
+                self._audit_buffer.append(record)
+                has_pending = False
+                should_flush = (
+                    len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
+                    or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
+                )
+
+        if require_durable_audit:
+            # Drain any previously failed events first. The flush lock is used
+            # only for this recovery queue; normal strict-mode writes proceed
+            # concurrently on their own checked-out connection.
+            if has_pending and not self._flush_audit_buffer(connection=connection):
+                with self._auth_lock:
+                    self._audit_buffer.append(record)
                 raise RuntimeError(
                     "Required security audit persistence failed; operation aborted."
                 )
+            if not self._persist_audit_batch([record], connection):
+                with self._auth_lock:
+                    self._audit_buffer.append(record)
+                raise RuntimeError(
+                    "Required security audit persistence failed; operation aborted."
+                )
+        elif should_flush:
+            # Best-effort/development mode retains its existing bounded batch.
+            self._flush_audit_buffer(connection=connection)
         return record_id
 
     def _flush_audit_buffer(self, connection: Optional[Any] = None) -> bool:
