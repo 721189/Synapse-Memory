@@ -217,7 +217,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with patch.dict(os.environ, {"PGPASSWORD": "unrelated-inherited-secret"}):
                 _source, _target, env = drill._postgres_drill_dsns(
                     _credentialed_postgres_uri("ops", "uri:secret", query="?sslmode=require"),
-                    "synapse_drill_restore_abcdef123456",
+                    "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                     workdir,
                 )
             self.assertNotIn("PGPASSWORD", env)
@@ -233,7 +233,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     path="/customer%5Fdata",
                     query="?sslmode=require&application_name=erasure-drill",
                 ),
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             from urllib.parse import urlsplit
@@ -243,7 +243,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             self.assertIsNone(source_parts.password)
             self.assertIsNone(target_parts.password)
             self.assertEqual(source_parts.path, "/customer%5Fdata")
-            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef1234567890abcdef1234567890")
             self.assertEqual(source_parts.query, "sslmode=require&application_name=erasure-drill")
             self.assertEqual(target_parts.query, source_parts.query)
             passfile = env["PGPASSFILE"]
@@ -256,7 +256,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             source, target, env = drill._postgres_drill_dsns(
                 "postgresql://ops@db.example/customer"
                 f"?{'pass' + 'word'}={'secret' + '%3Avalue'}&sslmode=require",
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             from urllib.parse import parse_qsl, urlsplit
@@ -276,7 +276,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             source, target, _env = drill._postgres_drill_dsns(
                 "postgresql://ops@db.example/customer"
                 "?dbname=source_override&sslmode=require",
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             from urllib.parse import urlsplit
@@ -285,7 +285,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             target_parts = urlsplit(target)
             self.assertEqual(source_parts.path, "/customer")
             self.assertEqual(source_parts.query, "dbname=source_override&sslmode=require")
-            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(target_parts.path, "/synapse_drill_restore_abcdef1234567890abcdef1234567890")
             self.assertEqual(target_parts.query, "sslmode=require")
             self.assertNotIn(
                 "dbname",
@@ -309,7 +309,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             source, target, env = drill._postgres_drill_dsns(
                 "postgresql://ops@db.example/customer"
                 f"?{password_option}=pa+ss&application_name=drill+client",
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             from urllib.parse import urlsplit
@@ -323,7 +323,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg-dsn-test-") as workdir:
             source, target, _env = drill._postgres_drill_dsns(
                 "postgresql:///customer?host=%2Fvar%2Flib%2Fpostgresql&sslmode=disable",
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             from urllib.parse import urlsplit
@@ -332,7 +332,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             self.assertTrue(target.startswith("postgresql:///synapse_drill_restore_"))
             self.assertIsNone(urlsplit(source).hostname)
             self.assertEqual(urlsplit(source).path, "/customer")
-            self.assertEqual(urlsplit(target).path, "/synapse_drill_restore_abcdef123456")
+            self.assertEqual(urlsplit(target).path, "/synapse_drill_restore_abcdef1234567890abcdef1234567890")
             self.assertEqual(urlsplit(source).query, urlsplit(target).query)
 
     def test_postgres_dsns_reject_oauth_client_secret_query(self):
@@ -341,7 +341,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, oauth_option):
                 drill._postgres_drill_dsns(
                     f"postgresql://ops@db.example/customer?{oauth_option}=private-value",
-                    "synapse_drill_restore_abcdef123456",
+                    "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                     workdir,
                 )
 
@@ -353,7 +353,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     + ("ssl" + "password")
                     + "="
                     + ("sec" + "ret"),
-                    "synapse_drill_restore_abcdef123456",
+                    "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                     workdir,
                 )
 
@@ -368,20 +368,20 @@ class TestBackupRestoreDrill(unittest.TestCase):
 
     def test_postgres_clone_acl_revokes_public_and_grants_admin_and_runtime(self):
         sql = drill._postgres_clone_access_sql(
-            "synapse_drill_restore_abcdef123456",
+            "synapse_drill_restore_abcdef1234567890abcdef1234567890",
             '"drill operator"',
             runtime_role_identifier='"synapse_app"',
         )
         self.assertIn(
-            'REVOKE CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" FROM PUBLIC',
+            'REVOKE CONNECT ON DATABASE "synapse_drill_restore_abcdef1234567890abcdef1234567890" FROM PUBLIC',
             sql,
         )
         self.assertIn(
-            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "drill operator"',
+            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef1234567890abcdef1234567890" TO "drill operator"',
             sql,
         )
         self.assertIn(
-            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef123456" TO "synapse_app"',
+            'GRANT CONNECT ON DATABASE "synapse_drill_restore_abcdef1234567890abcdef1234567890" TO "synapse_app"',
             sql,
         )
 
@@ -394,7 +394,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                     host="db.example:5432",
                     query="?sslmode=require",
                 ),
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             runtime_source, runtime_target, runtime_env = (
@@ -405,7 +405,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
                         host="db.example:5432",
                         query="?sslmode=require",
                     ),
-                    "synapse_drill_restore_abcdef123456",
+                    "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                     os.path.join(workdir, "runtime"),
                     admin_source,
                 )
@@ -414,7 +414,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
             self.assertIsNone(urlsplit(runtime_target).password)
             self.assertEqual(
                 urlsplit(runtime_target).path,
-                "/synapse_drill_restore_abcdef123456",
+                "/synapse_drill_restore_abcdef1234567890abcdef1234567890",
             )
             self.assertNotEqual(admin_env["PGPASSFILE"], runtime_env["PGPASSFILE"])
             self.assertEqual(os.stat(runtime_env["PGPASSFILE"]).st_mode & 0o777, 0o600)
@@ -425,13 +425,13 @@ class TestBackupRestoreDrill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg-runtime-dsn-test-") as workdir:
             admin_source, _admin_target, _admin_env = drill._postgres_drill_dsns(
                 _credentialed_postgres_uri("synapse_test", "secret", host="db.example:5432"),
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 workdir,
             )
             with self.assertRaisesRegex(ValueError, "same PostgreSQL server"):
                 drill._postgres_runtime_drill_dsns(
                     _credentialed_postgres_uri("synapse_app", "secret", host="db.example:5432", path="/other"),
-                    "synapse_drill_restore_abcdef123456",
+                    "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                     os.path.join(workdir, "runtime"),
                     admin_source,
                 )
@@ -441,12 +441,12 @@ class TestBackupRestoreDrill(unittest.TestCase):
             drill._postgres_clone_access_sql("production", "drill_user")
         with self.assertRaisesRegex(ValueError, "owner role identifier"):
             drill._postgres_clone_access_sql(
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 '"drill user"; GRANT CONNECT ON DATABASE production TO PUBLIC',
             )
         with self.assertRaisesRegex(ValueError, "runtime role identifier"):
             drill._postgres_clone_access_sql(
-                "synapse_drill_restore_abcdef123456",
+                "synapse_drill_restore_abcdef1234567890abcdef1234567890",
                 '"synapse_test"',
                 runtime_role_identifier='"runtime role"; GRANT CONNECT TO PUBLIC',
             )
