@@ -42,6 +42,7 @@ from synapse_memory.compliance.erasure_service import SubjectErasureService, Era
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
+    AuditPersistenceError,
     APIKeyOperationConflict,
     APIKeyOperationRecoveryExpired,
     can_create_api_key,
@@ -425,6 +426,30 @@ async def http_exception_handler(request: Request, exc: HTTPException):  # type:
     return JSONResponse(
         status_code=exc.status_code,
         content={"success": False, "error": exc.detail, "request_id": request_id},
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(AuditPersistenceError)
+async def audit_persistence_exception_handler(
+    request: Request, exc: AuditPersistenceError
+):  # type: ignore
+    """Translate strict audit-store failures into a safe retryable 503 response."""
+    from fastapi.responses import JSONResponse
+
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    logger.warning(
+        "Audit persistence unavailable request_id=%s error_type=%s",
+        request_id,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "success": False,
+            "error": "Security audit storage is temporarily unavailable; request was rejected.",
+            "request_id": request_id,
+        },
         headers={"X-Request-ID": request_id},
     )
 
