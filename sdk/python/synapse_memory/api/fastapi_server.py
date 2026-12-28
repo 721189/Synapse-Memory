@@ -447,7 +447,7 @@ async def audit_persistence_exception_handler(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={
             "success": False,
-            "error": "Security audit storage is temporarily unavailable; request was rejected.",
+            "error": "Security audit storage is temporarily unavailable; request outcome may be unknown. Verify current state before retrying.",
             "request_id": request_id,
         },
         headers={"X-Request-ID": request_id},
