@@ -266,7 +266,7 @@ def _restore_postgres_dump(dump_path, target_dsn, pg_env):
     with open(restore_sql, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(sql)
     subprocess.run(
-        ["psql", "-w", "-d", target_dsn, "-v", "ON_ERROR_STOP=1", "-f", restore_sql],
+        ["psql", "-X", "-w", "-d", target_dsn, "-v", "ON_ERROR_STOP=1", "-f", restore_sql],
         check=True,
         env=pg_env,
     )  # nosec B603, B607
@@ -497,7 +497,7 @@ def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
     try:
         subprocess.run(
             [
-                _psql_executable(), "-w", "-d", source_dsn,
+                _psql_executable(), "-X", "-w", "-d", source_dsn,
                 "-v", "ON_ERROR_STOP=1", "-c", create_sql,
             ],
             check=True,
@@ -505,6 +505,11 @@ def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
             text=True,
             env=pg_env,
         )  # nosec B603 - generated identifier, sanitized DSN, shell=False
+        if not _postgres_database_exists(source_dsn, target_db, pg_env):
+            raise RuntimeError(
+                "PostgreSQL reported scratch database creation success, "
+                "but the database is not present in pg_catalog"
+            )
         return
     except Exception:
         # CREATE DATABASE can commit before the client loses its connection.
@@ -603,7 +608,7 @@ def postgres_drill(database_url):
 
         runtime_role_result = subprocess.run(
             [
-                "psql", "-w", "-d", runtime_source_dsn, "-At",
+                "psql", "-X", "-w", "-d", runtime_source_dsn, "-At",
                 "-F", "|", "-v", "ON_ERROR_STOP=1",
                 "-c", "SELECT current_user, quote_ident(current_user)",
             ],
@@ -633,7 +638,7 @@ def postgres_drill(database_url):
 
         source_count_result = subprocess.run(
             [
-                "psql", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "psql", "-X", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
@@ -645,7 +650,7 @@ def postgres_drill(database_url):
         print("[postgres] source memories=" + str(source_rows))
         source_role_result = subprocess.run(
             [
-                "psql", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",
+                "psql", "-X", "-w", "-d", source_dsn, "-At", "-v", "ON_ERROR_STOP=1",
                 "-c", "SELECT quote_ident(current_user)",
             ],
             capture_output=True,
@@ -680,7 +685,7 @@ def postgres_drill(database_url):
             runtime_role_identifier=runtime_role_identifier,
         )
         subprocess.run(
-            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", clone_acl_sql],
+            ["psql", "-X", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", clone_acl_sql],
             check=True,
             env=pg_env,
         )  # nosec B603, B607
@@ -689,7 +694,7 @@ def postgres_drill(database_url):
         _restore_postgres_dump(dump, target_dsn, pg_env)
         restored_count_result = subprocess.run(
             [
-                "psql", "-w", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
+                "psql", "-X", "-w", "-d", target_dsn, "-At", "-v", "ON_ERROR_STOP=1",  # nosec B603, B607
                 "-c", "SELECT count(*) FROM public.memories",
             ],
             capture_output=True,
@@ -768,11 +773,11 @@ def postgres_drill(database_url):
         assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
 
         subprocess.run(
-            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
+            ["psql", "-X", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
             check=True, env=pg_env,
         )  # nosec B603, B607
         subprocess.run(
-            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
+            ["psql", "-X", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
             check=True, env=pg_env,
         )  # nosec B603, B607
         target_created = False
@@ -879,7 +884,7 @@ def postgres_drill(database_url):
             try:
                 subprocess.run(
                     [
-                        _psql_executable(), "-w", "-d", source_dsn,
+                        _psql_executable(), "-X", "-w", "-d", source_dsn,
                         "-v", "ON_ERROR_STOP=1", "-c", terminate_sql,
                     ],
                     check=True, env=pg_env, capture_output=True, text=True,
@@ -892,7 +897,7 @@ def postgres_drill(database_url):
             try:
                 subprocess.run(
                     [
-                        _psql_executable(), "-w", "-d", source_dsn,
+                        _psql_executable(), "-X", "-w", "-d", source_dsn,
                         "-v", "ON_ERROR_STOP=1", "-c", drop_sql,
                     ],
                     check=True, env=pg_env, capture_output=True, text=True,
