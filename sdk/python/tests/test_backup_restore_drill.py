@@ -9,7 +9,7 @@ import sys
 import tempfile
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import quote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -153,65 +153,90 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "repeated transaction_timeout"):
                     drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
 
-    def test_postgres_database_exists_parses_one_row_and_uses_clean_psql_mode(self):
+    def test_postgres_database_exists_uses_parameterized_catalog_query(self):
         target = "synapse_drill_restore_" + ("d" * 32)
-        completed = subprocess.CompletedProcess(
-            args=["/usr/bin/psql"], returncode=0, stdout="1\n", stderr=""
-        )
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cursor.fetchone.return_value = (1,)
         with patch.object(
-            drill, "_psql_executable", return_value="/usr/bin/psql"
-        ), patch.object(drill.subprocess, "run", return_value=completed) as run:
+            drill, "_postgres_connect_with_env", return_value=connection
+        ) as connect:
             self.assertTrue(
                 drill._postgres_database_exists(
-                    "postgresql://db.example/source", target, {}
+                    "postgresql://db.example/source", target, {"PGPASSFILE": "/tmp/pgpass"}
                 )
             )
 
-        args = run.call_args.args[0]
-        self.assertEqual(args[1], "-X")
-        self.assertIn("-qAt", args)
-        self.assertIn("SELECT 1 FROM pg_catalog.pg_database", args[-1])
-        self.assertIn(target, args[-1])
-        self.assertTrue(run.call_args.kwargs["check"])
-
-    def test_postgres_database_exists_returns_false_for_empty_result(self):
-        target = "synapse_drill_restore_" + ("e" * 32)
-        completed = subprocess.CompletedProcess(
-            args=["/usr/bin/psql"], returncode=0, stdout="", stderr=""
+        connect.assert_called_once_with(
+            "postgresql://db.example/source", {"PGPASSFILE": "/tmp/pgpass"}
         )
+        cursor.execute.assert_called_once_with(
+            "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s LIMIT 1",
+            (target,),
+        )
+        cursor.close.assert_called_once()
+        connection.close.assert_called_once()
+
+    def test_postgres_database_exists_returns_false_when_catalog_row_is_absent(self):
+        target = "synapse_drill_restore_" + ("e" * 32)
+        connection = MagicMock()
+        connection.cursor.return_value.fetchone.return_value = None
         with patch.object(
-            drill, "_psql_executable", return_value="/usr/bin/psql"
-        ), patch.object(drill.subprocess, "run", return_value=completed):
+            drill, "_postgres_connect_with_env", return_value=connection
+        ):
             self.assertFalse(
                 drill._postgres_database_exists(
                     "postgresql://db.example/source", target, {}
                 )
             )
+        connection.close.assert_called_once()
 
     def test_postgres_database_exists_rejects_noncanonical_scratch_name(self):
-        with patch.object(drill.subprocess, "run") as run:
+        with patch.object(drill, "_postgres_connect_with_env") as connect:
             with self.assertRaisesRegex(ValueError, "invalid PostgreSQL drill target"):
                 drill._postgres_database_exists(
                     "postgresql://db.example/source", "unsafe'; DROP DATABASE postgres; --", {}
                 )
-        run.assert_not_called()
+        connect.assert_not_called()
+
+    def test_execute_postgres_scratch_create_sets_autocommit_before_ddl(self):
+        target = "synapse_drill_restore_" + ("f" * 32)
+        connection = MagicMock()
+        with patch.object(
+            drill, "_postgres_connect_with_env", return_value=connection
+        ) as connect:
+            drill._execute_postgres_scratch_create(
+                "postgresql://db.example/source", target, {"PGPASSFILE": "/tmp/pgpass"}
+            )
+
+        connect.assert_called_once_with(
+            "postgresql://db.example/source", {"PGPASSFILE": "/tmp/pgpass"}
+        )
+        self.assertTrue(connection.autocommit)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            'CREATE DATABASE "' + target + '"'
+        )
+        connection.cursor.return_value.close.assert_called_once()
+        connection.close.assert_called_once()
 
     def test_postgres_scratch_create_uses_autocommit_helper_and_verifies_catalog(self):
-        target = "synapse_drill_restore_" + ("f" * 32)
+        target = "synapse_drill_restore_" + ("g" * 32)
+        pg_env = {"PGPASSFILE": "/tmp/pgpass"}
         with patch.object(
             drill, "_postgres_database_exists", side_effect=[False, True]
         ) as exists, patch.object(
             drill, "_execute_postgres_scratch_create"
         ) as create:
             drill._create_postgres_scratch_database(
-                "postgresql://db.example/source", target, {}
+                "postgresql://db.example/source", target, pg_env
             )
 
-        create.assert_called_once_with("postgresql://db.example/source", target)
+        create.assert_called_once_with("postgresql://db.example/source", target, pg_env)
         self.assertEqual(exists.call_count, 2)
 
     def test_postgres_scratch_create_reconciles_lost_create_acknowledgement(self):
         target = "synapse_drill_restore_" + ("a" * 32)
+        pg_env = {"PGPASSFILE": "/tmp/pgpass"}
         with patch.object(
             drill,
             "_postgres_database_exists",
@@ -222,26 +247,27 @@ class TestBackupRestoreDrill(unittest.TestCase):
             side_effect=RuntimeError("simulated lost CREATE acknowledgement"),
         ) as create:
             drill._create_postgres_scratch_database(
-                "postgresql://db.example/source", target, {}
+                "postgresql://db.example/source", target, pg_env
             )
 
-        create.assert_called_once_with("postgresql://db.example/source", target)
+        create.assert_called_once_with("postgresql://db.example/source", target, pg_env)
 
     def test_postgres_scratch_create_refuses_preexisting_name(self):
         target = "synapse_drill_restore_" + ("b" * 32)
         with patch.object(
             drill, "_postgres_database_exists", return_value=True
         ), patch.object(
-            drill.subprocess, "run"
-        ) as run:
+            drill, "_execute_postgres_scratch_create"
+        ) as create:
             with self.assertRaisesRegex(RuntimeError, "already exists"):
                 drill._create_postgres_scratch_database(
                     "postgresql://db.example/source", target, {}
                 )
-        run.assert_not_called()
+        create.assert_not_called()
 
     def test_postgres_scratch_create_marks_unverifiable_acknowledgement_ambiguous(self):
         target = "synapse_drill_restore_" + ("c" * 32)
+        pg_env = {"PGPASSFILE": "/tmp/pgpass"}
         with patch.object(
             drill,
             "_postgres_database_exists",
@@ -250,12 +276,13 @@ class TestBackupRestoreDrill(unittest.TestCase):
             drill,
             "_execute_postgres_scratch_create",
             side_effect=RuntimeError("simulated lost CREATE acknowledgement"),
-        ):
+        ) as create:
             with self.assertRaises(drill._ScratchDatabaseCreationAmbiguous) as raised:
                 drill._create_postgres_scratch_database(
-                    "postgresql://db.example/source", target, {}
+                    "postgresql://db.example/source", target, pg_env
                 )
 
+        create.assert_called_once_with("postgresql://db.example/source", target, pg_env)
         self.assertIn(target, str(raised.exception))
         self.assertIn("OSError", str(raised.exception))
         self.assertNotIn("private connection details", str(raised.exception))
