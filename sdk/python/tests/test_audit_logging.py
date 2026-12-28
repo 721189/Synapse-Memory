@@ -594,3 +594,102 @@ def test_fail_closed_audit_commits_can_run_concurrently():
     assert errors == []
     assert all(connection.committed for connection in connections)
     assert manager._audit_buffer == []
+
+
+def test_fail_closed_write_waits_for_inflight_retry_flush():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+    pending_record = (
+        "audit_retry_pending",
+        time.time(),
+        "key-old",
+        "tenant-a",
+        "/api/previous",
+        "AUTH_CHECK",
+        "ALLOWED",
+        None,
+        None,
+    )
+    with manager._auth_lock:
+        manager._audit_buffer.append(pending_record)
+
+    flush_entered_commit = threading.Event()
+    release_retry_commit = threading.Event()
+    retry_path_entered = threading.Event()
+    writer_finished = threading.Event()
+    errors = []
+    results = {}
+
+    class BlockingRetryConnection(FakeConnection):
+        def commit(self):
+            flush_entered_commit.set()
+            if not release_retry_commit.wait(timeout=5):
+                raise RuntimeError("timed out waiting to release retry commit")
+            super().commit()
+
+    class NewAuditConnection(FakeConnection):
+        def __init__(self):
+            super().__init__()
+            self.commit_started = threading.Event()
+
+        def commit(self):
+            self.commit_started.set()
+            super().commit()
+
+    retry_connection = BlockingRetryConnection()
+    new_event_connection = NewAuditConnection()
+    original_flush = manager._flush_audit_buffer
+
+    def observe_retry_flush(connection=None):
+        retry_path_entered.set()
+        return original_flush(connection=connection)
+
+    manager._flush_audit_buffer = observe_retry_flush
+
+    def flush_previous_failure():
+        try:
+            results["retry_committed"] = original_flush(
+                connection=retry_connection
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    def write_new_event():
+        try:
+            results["new_event_id"] = manager._log_audit(
+                "key-new",
+                "tenant-a",
+                "/api/current",
+                "AUTH_CHECK",
+                "ALLOWED",
+                None,
+                connection=new_event_connection,
+            )
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            writer_finished.set()
+
+    retry_thread = threading.Thread(target=flush_previous_failure)
+    retry_thread.start()
+    assert flush_entered_commit.wait(timeout=2)
+
+    writer_thread = threading.Thread(target=write_new_event)
+    writer_thread.start()
+    assert retry_path_entered.wait(timeout=2)
+    assert not writer_finished.is_set()
+    assert not new_event_connection.commit_started.is_set()
+
+    release_retry_commit.set()
+    retry_thread.join(timeout=3)
+    writer_thread.join(timeout=3)
+
+    assert not retry_thread.is_alive()
+    assert not writer_thread.is_alive()
+    assert errors == []
+    assert results["retry_committed"] is True
+    assert results["new_event_id"] == new_event_connection.fake_cursor.rows[0][0]
+    assert retry_connection.fake_cursor.rows[0][0] == "audit_retry_pending"
+    assert retry_connection.committed is True
+    assert new_event_connection.committed is True
+    assert manager._audit_buffer == []
