@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import time
 
+
 from synapse_memory.core.auth import SecurityManager
 
 
@@ -353,3 +354,138 @@ def test_audit_retry_rejects_sqlite_audit_row_linked_to_key_operation():
     assert database.execute("SELECT COUNT(*) FROM auth_audit_logs").fetchone()[0] == 1
     database.close()
 
+
+
+def _manager_with_sqlite_audit_db(db_path, *, fail_closed):
+    manager = object.__new__(SecurityManager)
+    manager._auth_lock = threading.Lock()
+    manager._is_postgres = False
+    manager.fail_closed = fail_closed
+    manager._audit_buffer = []
+    manager._last_audit_flush = time.time()
+    manager._get_connection = lambda: sqlite3.connect(str(db_path))
+    manager._return_connection = lambda connection: connection.close()
+    manager._format_sql = lambda sql: sql
+
+    database = sqlite3.connect(str(db_path))
+    database.execute(
+        """
+        CREATE TABLE auth_audit_logs (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            key_id TEXT,
+            tenant_id TEXT,
+            route TEXT NOT NULL,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            client_ip TEXT,
+            metadata_json TEXT,
+            operation_id TEXT
+        )
+        """
+    )
+    database.commit()
+    database.close()
+    return manager
+
+
+def test_fail_closed_auth_audit_is_committed_before_log_call_returns(tmp_path):
+    database_path = tmp_path / "auth-audit.sqlite3"
+    manager = _manager_with_sqlite_audit_db(
+        database_path, fail_closed=True
+    )
+
+    event_id = manager._log_audit(
+        "key-1",
+        "tenant-a",
+        "/api/memories",
+        "AUTH_CHECK",
+        "ALLOWED",
+        "127.0.0.1",
+    )
+
+    assert manager._audit_buffer == []
+    database = sqlite3.connect(str(database_path))
+    try:
+        rows = database.execute(
+            "SELECT id, tenant_id, action, outcome FROM auth_audit_logs"
+        ).fetchall()
+    finally:
+        database.close()
+    assert rows == [(event_id, "tenant-a", "AUTH_CHECK", "ALLOWED")]
+
+
+def test_fail_closed_audit_failure_aborts_and_retains_event_for_retry():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+
+    def unavailable_connection():
+        raise OSError("synthetic connection outage")
+
+    manager._get_connection = unavailable_connection
+
+    try:
+        manager._log_audit(
+            "key-1",
+            "tenant-a",
+            "/api/memories",
+            "AUTH_CHECK",
+            "ALLOWED",
+            None,
+        )
+    except RuntimeError as exc:
+        assert str(exc) == (
+            "Required security audit persistence failed; operation aborted."
+        )
+    else:
+        raise AssertionError("fail-closed audit write unexpectedly returned")
+
+    assert len(manager._audit_buffer) == 1
+    assert manager._audit_buffer[0][5:7] == ("AUTH_CHECK", "ALLOWED")
+
+
+def test_fail_closed_log_audit_action_does_not_swallow_persistence_failure():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+
+    def unavailable_connection():
+        raise OSError("synthetic connection outage")
+
+    manager._get_connection = unavailable_connection
+
+    try:
+        manager.log_audit_action(
+            actor_key_id="key-1",
+            tenant_id="tenant-a",
+            action="MEMORY_RETRACT",
+            resource="memory-1",
+        )
+    except RuntimeError as exc:
+        assert str(exc) == (
+            "Required security audit persistence failed; operation aborted."
+        )
+    else:
+        raise AssertionError("fail-closed audit action unexpectedly returned")
+
+    assert len(manager._audit_buffer) == 1
+
+
+def test_non_fail_closed_audit_keeps_batched_best_effort_behavior():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = False
+
+    def unexpected_connection():
+        raise AssertionError("best-effort audit should not flush before threshold")
+
+    manager._get_connection = unexpected_connection
+    event_id = manager._log_audit(
+        "key-1",
+        "tenant-a",
+        "/api/memories",
+        "AUTH_CHECK",
+        "ALLOWED",
+        None,
+    )
+
+    assert manager._audit_buffer[0][0] == event_id
+    assert len(manager._audit_buffer) == 1
