@@ -29,7 +29,9 @@ install commands as `pip install synapse-memory-engine[...]`.
 ## License metadata and distribution checks
 
 The repository SDK source and the published `1.5.2` PyPI artifact (released
-2026-12-07) are licensed under Apache License 2.0. The earlier PyPI `1.4.0`
+2026-12-07) are licensed under Apache License 2.0. The current repository
+source includes changes made after that wheel was published; do not imply that
+those later source changes are present in the 1.5.2 artifact. The earlier PyPI `1.4.0`
 artifact retains the license notice and distribution terms included in that
 artifact; the later repository migration does not retroactively relicense it.
 Do not describe `1.4.0` as Apache-licensed. For every future release, verify
