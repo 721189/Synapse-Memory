@@ -107,7 +107,7 @@ Use `call_tool_with_retry(..., retry_safe=True)` only when the operation is idem
 
 Trace persistence is an explicit opt-in operation. The event contract is versioned (schema_version=1) and records only run lifecycle metadata, tool name/status, a per-run keyed argument fingerprint, typed failure reasons, and retrieval evidence. It does not record prompts, raw tool arguments, tool results, memory content, or the retrieval query. Retrieval evidence must be supplied by the application from its own retrieval/packing pipeline; Synapse does not silently instrument arbitrary framework calls or automatically attach every /query response to a run.
 
-To persist a completed SynapseRun, use a key with agent-runs:read and agent-runs:write scopes, plus agent-runs:delete only when deletion is needed:
+To upload a completed SynapseRun, use a key with the `agent-runs:write` scope. Listing/reading traces requires `agent-runs:read`; deletion requires `agent-runs:delete`.
 
 ~~~python
 from synapse_memory import RunPolicy, SynapseClient, SynapseRun
@@ -133,7 +133,7 @@ with SynapseClient(
 
 The client uploads the run's ordered events after the run ends. Stable event IDs make retrying a partially completed upload idempotent. Event records are tenant-bound by the authenticated API key; a caller-supplied tenant field in an event is rejected. Available endpoints are documented in the API contract (../../docs/api-reference.md). Each tenant can list and delete only its own trace records; event pages are bounded and ordered by sequence number.
 
-This first persistence layer is not yet a live streaming sink, a full observability dashboard, an outcome verifier, or a retention scheduler. Deployments must apply schema migration v6 before starting a PostgreSQL least-privilege runtime role. Use the API's deletion endpoint or a separately configured retention job to remove stored runs.
+This first persistence layer is not yet a live streaming sink, a full observability dashboard, an outcome verifier, or a retention scheduler. Deployments must apply migrations through the schema version required by the exact application build (v26 for this unpublished candidate) before starting a PostgreSQL least-privilege runtime role. Use the API's deletion endpoint or a separately configured retention job to remove stored runs.
 
 ## Subject-scoped erasure and signed receipts (opt-in)
 
@@ -153,7 +153,7 @@ returned signed receipt and verify it offline with the
 `synapse-memory-verify-erasure-receipt` command and the separately distributed
 Ed25519 public key. See the
 [DPDP erasure operator guide](../../docs/DPDP_ERASURE_RECEIPT.md) for key
-generation, strict attribution, migrations v8-v10, PostgreSQL role grants,
+generation, strict attribution, forward-only migrations through v26, PostgreSQL role grants,
 receipt-chain verification, and coverage limits.
 
 This is opt-in technical infrastructure, not a legal certification. The
