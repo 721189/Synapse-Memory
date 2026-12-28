@@ -53,6 +53,11 @@ Triage order: gateway `/api/ready` 503 → engine `/readiness` → `/health`
 Envelope: successes `{success: true, data, request_id}`; failures
 `{success: false, error, request_id}`. Pass `X-Request-ID` to trace end to end.
 
+Before restoring traffic after a deployment, verify engine `GET /readiness` is
+`READY`, gateway `GET /api/ready` returns 200, and `/metrics` reports
+`synapse_up 1` plus the expected rate-limit backend (`redis` for shared
+multi-replica limiting, otherwise `in-process`).
+
 ## 3. Deploy checklist (first install + every release)
 
 1. **Secrets.** Compose requires separate root `SYNAPSE_API_KEY`,
