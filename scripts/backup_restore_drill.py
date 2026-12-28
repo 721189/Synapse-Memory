@@ -484,6 +484,27 @@ class _ScratchDatabaseCreationAmbiguous(RuntimeError):
     """CREATE may have committed, but the follow-up ownership check failed."""
 
 
+def _execute_postgres_scratch_create(source_dsn, target_db):
+    """Create a generated scratch DB with explicit psycopg2 autocommit semantics."""
+    # The caller validates target_db against the fixed random-name grammar.
+    # CREATE DATABASE is prohibited inside a transaction block, so autocommit
+    # is explicit rather than dependent on psqlrc or client startup settings.
+    try:
+        import psycopg2
+    except ImportError as exc:  # pragma: no cover - guarded by postgres_drill
+        raise RuntimeError(
+            "psycopg2 is required for PostgreSQL scratch database creation"
+        ) from exc
+
+    connection = psycopg2.connect(source_dsn)
+    try:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute('CREATE DATABASE "' + target_db + '"')
+    finally:
+        connection.close()
+
+
 def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
     """Create only a preflight-absent random DB; reconcile a lost CREATE ack."""
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
@@ -493,18 +514,8 @@ def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
             "the randomly selected scratch database already exists; refusing to use it"
         )
 
-    create_sql = 'CREATE DATABASE "' + target_db + '";'
     try:
-        subprocess.run(
-            [
-                _psql_executable(), "-X", "-w", "-d", source_dsn,
-                "-v", "ON_ERROR_STOP=1", "-c", create_sql,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            env=pg_env,
-        )  # nosec B603 - generated identifier, sanitized DSN, shell=False
+        _execute_postgres_scratch_create(source_dsn, target_db)
         if not _postgres_database_exists(source_dsn, target_db, pg_env):
             raise RuntimeError(
                 "PostgreSQL reported scratch database creation success, "
