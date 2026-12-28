@@ -153,6 +153,37 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "repeated transaction_timeout"):
                     drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
 
+    def test_postgres_connect_passes_explicit_passfile_without_mutating_environment(self):
+        import types
+
+        connect = MagicMock(return_value=object())
+        psycopg2 = types.SimpleNamespace(connect=connect)
+        before = os.environ.get("PGPASSFILE")
+        with patch.dict(sys.modules, {"psycopg2": psycopg2}):
+            result = drill._postgres_connect_with_env(
+                "postgresql://db.example/source",
+                {"PGPASSFILE": "/tmp/synapse-drill-passfile"},
+            )
+
+        self.assertIs(result, connect.return_value)
+        connect.assert_called_once_with(
+            "postgresql://db.example/source",
+            passfile="/tmp/synapse-drill-passfile",
+        )
+        self.assertEqual(os.environ.get("PGPASSFILE"), before)
+
+    def test_postgres_connect_omits_passfile_when_not_configured(self):
+        import types
+
+        connect = MagicMock(return_value=object())
+        psycopg2 = types.SimpleNamespace(connect=connect)
+        with patch.dict(sys.modules, {"psycopg2": psycopg2}):
+            drill._postgres_connect_with_env(
+                "postgresql://db.example/source", {}
+            )
+
+        connect.assert_called_once_with("postgresql://db.example/source")
+
     def test_postgres_database_exists_uses_parameterized_catalog_query(self):
         target = "synapse_drill_restore_" + ("d" * 32)
         connection = MagicMock()
