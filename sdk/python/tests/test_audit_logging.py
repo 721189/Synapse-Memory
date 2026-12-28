@@ -489,3 +489,31 @@ def test_non_fail_closed_audit_keeps_batched_best_effort_behavior():
 
     assert manager._audit_buffer[0][0] == event_id
     assert len(manager._audit_buffer) == 1
+
+
+def test_fail_closed_audit_reuses_caller_connection_without_pool_checkout():
+    connection = FakeConnection()
+    manager = _manager_with_connection(connection)
+    manager.fail_closed = True
+    returned = []
+
+    def unexpected_checkout():
+        raise AssertionError("audit flush must reuse the caller's connection")
+
+    manager._get_connection = unexpected_checkout
+    manager._return_connection = lambda value: returned.append(value)
+
+    event_id = manager._log_audit(
+        "key-1",
+        "tenant-a",
+        "/api/memories",
+        "AUTH_CHECK",
+        "ALLOWED",
+        "127.0.0.1",
+        connection=connection,
+    )
+
+    assert connection.committed is True
+    assert manager._audit_buffer == []
+    assert connection.fake_cursor.rows[0][0] == event_id
+    assert returned == []
