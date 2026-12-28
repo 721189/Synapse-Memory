@@ -208,15 +208,20 @@ decrypt envelopes after the active key ID changes.
 
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
-### 4b. Encryption key rotation (no silent re-encryption)
+### 4b. Content encryption key custody (rotation workflow not shipped)
 
-Per `docs/backup-recovery.md §5`: deploy the new key as
-`SYNAPSE_ENCRYPTION_KEY_NEXT`, run the re-encryption sweep (read each row with
-the old key, write with the new — batched, same pattern as
-`reembed_all_memories`), promote, keep the old key for one backup cycle, then
-destroy. `content_plain` is re-derived from decrypted plaintext during the
-sweep. **Back up the key separately from data; key loss = unrecoverable
-ciphertext** (reads raise `RuntimeError`, fail safe).
+The current release does **not** ship a content-key rotation/re-encryption
+command or a recognized `SYNAPSE_ENCRYPTION_KEY_NEXT` setting.
+`SYNAPSE_ENCRYPTION_KEYS` is not MultiFernet in the memory-store decrypt
+path: the provider selects the first key, and additional values are not tried
+for older ciphertext. Do not change the active key or remove historical key
+material as an assumed rotation procedure. A future rotation requires a
+reviewed, tested migration that re-encrypts stored content in batches, verifies
+the restored data, and defines rollback/recovery before key promotion.
+
+**Back up the exact active `SYNAPSE_ENCRYPTION_KEY` separately from database
+data; key loss or replacement without re-encryption makes existing ciphertext
+unreadable** (reads fail safe). See `docs/backup-recovery.md §5`.
 
 ### 4c. Backup / restore
 
