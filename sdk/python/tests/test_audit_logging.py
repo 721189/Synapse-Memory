@@ -48,6 +48,7 @@ class FakeConnection:
 def _manager_with_connection(connection):
     manager = object.__new__(SecurityManager)
     manager._auth_lock = threading.Lock()
+    manager._audit_flush_lock = threading.Lock()
     manager._is_postgres = False
     manager._audit_buffer = []
     manager._last_audit_flush = time.time()
@@ -359,6 +360,7 @@ def test_audit_retry_rejects_sqlite_audit_row_linked_to_key_operation():
 def _manager_with_sqlite_audit_db(db_path, *, fail_closed):
     manager = object.__new__(SecurityManager)
     manager._auth_lock = threading.Lock()
+    manager._audit_flush_lock = threading.Lock()
     manager._is_postgres = False
     manager.fail_closed = fail_closed
     manager._audit_buffer = []
