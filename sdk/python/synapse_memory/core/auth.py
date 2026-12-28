@@ -3375,24 +3375,6 @@ class SecurityManager:
                     self._audit_buffer = batch + self._audit_buffer
             return committed
 
-    def _flush_audit_buffer_locked(
-        self, connection: Optional[Any] = None
-    ) -> bool:
-        """Compatibility helper for callers already holding _auth_lock.
-
-        New runtime paths should use _flush_audit_buffer(), which releases the
-        auth/cache lock before doing database I/O.
-        """
-        if not self._audit_buffer:
-            return True
-        batch = self._audit_buffer
-        self._audit_buffer = []
-        self._last_audit_flush = time.time()
-        committed = self._persist_audit_batch(batch, connection)
-        if not committed:
-            self._audit_buffer = batch + self._audit_buffer
-        return committed
-
     def _persist_audit_batch(
         self,
         batch: Sequence[
