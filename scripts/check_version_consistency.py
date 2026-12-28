@@ -70,12 +70,12 @@ def main() -> int:
     if "unreleased" in changelog_heading.lower():
         raise SystemExit(f"FAIL CHANGELOG.md still labels current version {sdk_version} as unreleased")
 
-    # README distinguishes the published SDK artifact from newer source-tree
-    # changes; compare the published SDK version to the SDK metadata.
+    # Compare the README's source-candidate version with the SDK metadata.
+    # The published PyPI version is intentionally allowed to lag this source.
     readme_version = find(
         "README.md",
-        r"latest published Python SDK is v([0-9]+\.[0-9]+\.[0-9]+)",
-        "latest published Python SDK version",
+        r"\*\*Synapse Memory\*\* \(v([0-9]+\.[0-9]+\.[0-9]+)\)",
+        "README source version in executive summary",
     )
     sdk_checks = {
         "sdk/python/pyproject.toml version": sdk_version,
@@ -84,7 +84,7 @@ def main() -> int:
         "sdk/python/synapse_memory/client.py SDK_VERSION": client_version,
         "FastAPI OpenAPI version": api_version,
         "pyproject.toml (root) version": root_version,
-        "README published SDK version": readme_version,
+        "README source version": readme_version,
     }
     sdk_drift = {key: value for key, value in sdk_checks.items() if value != sdk_version}
 
