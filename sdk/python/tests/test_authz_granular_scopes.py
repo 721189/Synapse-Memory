@@ -1199,15 +1199,15 @@ class TestGranularAuthzScopes(unittest.TestCase):
         try:
             with security_manager._auth_lock:
                 security_manager._audit_buffer = [audit_row]
-                with patch.object(
-                    security_manager,
-                    "_get_connection",
-                    side_effect=RuntimeError(
-                        "PRIVATE_DATABASE_DSN password=do-not-log"
-                    ),
-                ):
-                    with self.assertLogs("SynapseSecurity", level="WARNING") as captured:
-                        committed = security_manager._flush_audit_buffer_locked()
+            with patch.object(
+                security_manager,
+                "_get_connection",
+                side_effect=RuntimeError(
+                    "PRIVATE_DATABASE_DSN password=do-not-log"
+                ),
+            ):
+                with self.assertLogs("SynapseSecurity", level="WARNING") as captured:
+                    committed = security_manager._flush_audit_buffer()
 
             self.assertFalse(committed)
             rendered_logs = "\\n".join(captured.output)
