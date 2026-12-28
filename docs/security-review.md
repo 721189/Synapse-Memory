@@ -68,6 +68,38 @@ compliance. Each item maps to the actual control in this repo. This review descr
   SQLite replay. These tests are engineering evidence, not independent security
   assurance.
 
+## Fail-closed synchronous authentication/access audit persistence
+
+- **Contract:** when `SecurityManager.fail_closed` is enabled (including the
+  production API configuration), each authentication/access audit event is
+  committed to the auth database before the audit call returns. The previous
+  process-local buffer threshold/interval is retained only for non-fail-closed
+  deployments.
+- **Failure behavior:** if connection acquisition, insert, or commit fails, the
+  event remains queued in the in-process retry buffer and the strict-mode call
+  raises a sanitized persistence error. The request is not acknowledged as
+  successful. The queued copy is not itself crash-durable: a process loss before
+  a successful commit can still lose an in-flight event.
+- **Connection ownership:** database-backed API-key validation passes its
+  already checked-out auth connection to the audit flush. This avoids acquiring
+  a second lease from the bounded connection pool while the validation request
+  is still holding its first lease. Standalone and cache-hit audit paths obtain
+  their own connection as required.
+- **Retry behavior:** stable audit IDs, PostgreSQL tenant/system RLS context,
+  exact existing-row comparisons, schema-v25 unattributed-event replay, and
+  SQLite full-row verification remain the recovery boundary for ambiguous
+  commit acknowledgements. A retry does not silently accept a same-ID row with
+  different content.
+- **Assurance boundary:** this is commit-before-acknowledgement for the audit
+  row; it does not make unrelated application side effects atomic with the audit
+  event, provide an external immutable log, or eliminate loss of an event from
+  a request interrupted before commit. Non-fail-closed deployments remain
+  best-effort and buffered.
+- **Regression coverage:** the audit suite covers immediate strict-mode
+  persistence, fail-closed behavior on database outage, retention of the event
+  for retry, connection reuse, and unchanged non-strict batching. These are
+  engineering tests; independent security review is still required.
+
 ## Pooled PostgreSQL connection reset boundary
 
 - Both `PGVectorMemoryStore` and `SecurityManager` require a successful rollback
