@@ -2988,7 +2988,8 @@ class SecurityManager:
             if required_scope:
                 if not scope_satisfied(record, required_scope):
                     self._log_audit(
-                        record.key_id, requested_tenant_id, route, action,
+                        record.key_id, requested_tenant_id or record.tenant_id,
+                        route, action,
                         f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip,
                         connection=conn,
                     )
