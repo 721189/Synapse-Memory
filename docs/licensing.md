@@ -42,10 +42,10 @@ license expression, source URL, and any attribution or redistribution
 obligations. Review the full resolved dependency graph, not only direct
 dependencies in `pyproject.toml`, `requirements*.txt`, or `package.json`.
 
-### Observed Node lockfile metadata snapshot (2026-10-30)
+### Historical Node lockfile metadata snapshot (2026-10-30)
 
-The checked-in `package-lock.json` currently contains 275 package entries with
-a populated `license` field. Its raw metadata groups as follows:
+At the 2026-10-30 snapshot, `package-lock.json` contained 275 package entries
+with a populated `license` field. Its raw metadata groups as follows:
 
 | License expression | Package entries |
 |---|---:|
@@ -108,9 +108,9 @@ source or relinking obligations for the shipped artifacts. The package-level
 report alone does not determine whether a specific deployment image redistributes
 a given dependency.
 
-### Latest resolved inventory snapshot (2026-12-27)
+### Historical resolved inventory snapshot (2026-12-27; candidate commit `1f0464ac`)
 
-The latest CI inventory was generated from a clean environment using
+This historical CI inventory was generated from a clean environment using
 `python -m pip install -e "sdk/python[all]"` and `npm ci` on the
 1.5.3 integration candidate commit `1f0464acac2d90a4382f78921bf9e39fd06d6f52`.
 The [License and SDK Distribution Check run](https://github.com/721189/Synapse-Memory/actions/runs/52103538861)
@@ -176,7 +176,10 @@ Node report triage:
 
 The inventory workflow generates metadata reports; it does not validate
 license compatibility, and it does not bundle all listed dependencies into
-the SDK wheel. The current run's reports are attached to
+the SDK wheel. These reports are historical evidence for the exact commit
+above, not a legal sign-off or an inventory of later candidate heads. Generate
+and review the artifact from the exact release-candidate commit before
+publishing. The historical run's reports are attached to
 [the December 27, 2026 CI workflow run](https://github.com/721189/Synapse-Memory/actions/runs/52098938980).
 The GPU-specific findings remain an explicit review item for opt-in GPU
 distributions, not evidence that the default PyPI SDK wheel contains CUDA
