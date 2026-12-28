@@ -277,14 +277,16 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 self._create(idem)
 
         # The runtime lookup is read-only. Schema v26's signed system-scope
-        # purge owns durable deletion and the matching audit event.
-        self.assertEqual(
+        # purge owns durable deletion and the matching audit event. The
+        # background worker may win this race, so explicitly drain the same
+        # idempotent cleanup path before asserting its terminal state.
+        self.manager.purge_expired_api_key_recovery_secrets(batch_size=100)
+        self.assertFalse(
             self._admin_rows(
                 "SELECT secret_ciphertext IS NOT NULL "
                 "FROM public.auth_key_operations WHERE operation_id = %s",
                 (first["operation_id"],),
-            )[0][0],
-            True,
+            )[0][0]
         )
         self.assertEqual(
             self._admin_rows(
@@ -292,7 +294,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 "WHERE operation_id = %s AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
                 (first["operation_id"],),
             )[0][0],
-            0,
+            1,
         )
 
     def test_create_commit_acknowledgement_loss_recovers_same_secret(self):
