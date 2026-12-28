@@ -16,7 +16,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from synapse_memory.core.postgres_security import validate_postgres_dsn
 
@@ -3394,7 +3394,14 @@ class SecurityManager:
         return committed
 
     def _persist_audit_batch(
-        self, batch: List[Tuple[Any, ...]], connection: Optional[Any] = None
+        self,
+        batch: Sequence[
+            Tuple[
+                str, float, Optional[str], Optional[str], str, str, str,
+                Optional[str], Optional[str],
+            ]
+        ],
+        connection: Optional[Any] = None,
     ) -> bool:
         """Persist one stable audit batch using an owned or caller-owned connection."""
         if not batch:
