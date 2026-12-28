@@ -1391,7 +1391,7 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         def flush(record):
             with self.manager._auth_lock:
                 self.manager._audit_buffer.append(record)
-                return self.manager._flush_audit_buffer_locked()
+            return self.manager._flush_audit_buffer()
 
         try:
             # Initial insert and a retry after an ambiguous acknowledgement
