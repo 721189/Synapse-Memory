@@ -225,7 +225,7 @@ required encryption, tenant-context HMAC, subject-reference, tombstone, and
 receipt-signing key described in `docs/backup-recovery.md`. Keep key material
 in a separate secret-management system, never alongside the database dump.
 After restore, verify `SELECT version FROM schema_migrations;` reports the
-schema version required by the deployed build (v25 for this candidate) and
+schema version required by the deployed build (v26 for this candidate) and
 complete the clean-environment restore drill before resuming traffic.
 
 Drill before every release:
