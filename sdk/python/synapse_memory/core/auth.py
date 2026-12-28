@@ -2945,7 +2945,7 @@ class SecurityManager:
                     if self._is_ip_rate_limited(client_ip):
                         return False, None, "Too many failed attempts. Try again later."
                 if self._should_audit_failure(client_ip):
-                    self._log_audit(None, requested_tenant_id, route, action, "DENIED_INVALID_KEY", client_ip)
+                    self._log_audit(None, requested_tenant_id, route, action, "DENIED_INVALID_KEY", client_ip, connection=conn)
                 return False, None, "Invalid API token"
 
             data = dict(row)
@@ -2970,12 +2970,12 @@ class SecurityManager:
 
             # Check revocation
             if not record.is_active:
-                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_REVOKED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_REVOKED", client_ip, connection=conn)
                 return False, record, "API token has been revoked"
 
             # Check expiration
             if record.expires_at and now > record.expires_at:
-                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip)
+                self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "DENIED_EXPIRED", client_ip, connection=conn)
                 return False, record, "API token has expired"
 
             # Check RBAC scopes
@@ -2983,7 +2983,8 @@ class SecurityManager:
                 if not scope_satisfied(record, required_scope):
                     self._log_audit(
                         record.key_id, requested_tenant_id, route, action,
-                        f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip
+                        f"DENIED_INSUFFICIENT_SCOPE:{required_scope}", client_ip,
+                        connection=conn,
                     )
                     return False, record, f"Insufficient scopes. Required: {required_scope}"
 
@@ -3001,7 +3002,8 @@ class SecurityManager:
                     audit_tenant = record.tenant_id
                 self._log_audit(
                     record.key_id, audit_tenant, route, action,
-                    "DENIED_TENANT_MISMATCH", client_ip
+                    "DENIED_TENANT_MISMATCH", client_ip,
+                    connection=conn,
                 )
                 return False, record, f"Tenant authorization boundary violation. Key bound to: {record.tenant_id}"
 
@@ -3029,12 +3031,13 @@ class SecurityManager:
                 self._log_audit(
                     record.key_id, record.tenant_id, route, action,
                     "DENIED_REVOKED", client_ip,
+                    connection=conn,
                 )
                 return False, record, "API token is no longer active"
             conn.commit()
             self._cache_key(token_hash, now, record, expected_epoch=cache_epoch)
 
-            self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip)
+            self._log_audit(record.key_id, requested_tenant_id or record.tenant_id, route, action, "ALLOWED", client_ip, connection=conn)
             return True, record, "Authenticated"
         finally:
             self._return_connection(conn)
@@ -3317,6 +3320,7 @@ class SecurityManager:
         outcome: str,
         client_ip: Optional[str],
         metadata_json: Optional[str] = None,
+        connection: Optional[Any] = None,
     ) -> str:
         """Queue an audit row and return its stable buffer identifier."""
         record_id = f"audit_{secrets.token_hex(8)}"
@@ -3345,7 +3349,7 @@ class SecurityManager:
                 or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
             )
             if should_flush:
-                committed = self._flush_audit_buffer_locked()
+                committed = self._flush_audit_buffer_locked(connection=connection)
                 if require_durable_audit and not committed:
                     # Keep the event in the retry buffer, but fail the operation
                     # closed. Callers must not treat an uncommitted event as
@@ -3355,22 +3359,29 @@ class SecurityManager:
                     )
         return record_id
 
-    def _flush_audit_buffer_locked(self) -> bool:
+    def _flush_audit_buffer_locked(
+        self, connection: Optional[Any] = None
+    ) -> bool:
         """Commit the current audit batch; retain it in memory on any failure.
 
-        Must be called with self._auth_lock held. Returning True means the batch
-        committed. A failed connection acquisition, insert, or commit restores
-        the full batch at the head of the buffer for a later retry.
+        Must be called with self._auth_lock held. An optional checked-out
+        connection lets authentication paths persist audit rows without taking
+        a second pool lease. A supplied connection remains owned by its caller.
+        Returning True means the batch committed. A failed connection
+        acquisition, insert, or commit restores the full batch at the head of
+        the buffer for a later retry.
         """
         if not self._audit_buffer:
             return True
         batch = self._audit_buffer
         self._audit_buffer = []
         self._last_audit_flush = time.time()
-        conn = None
+        conn = connection
+        owns_connection = connection is None
         committed = False
         try:
-            conn = self._get_connection()
+            if conn is None:
+                conn = self._get_connection()
             cur = conn.cursor()
             if self._is_postgres:
                 insert_sql = (
@@ -3461,7 +3472,7 @@ class SecurityManager:
                 len(batch), _safe_error_type(e),
             )
         finally:
-            if conn is not None:
+            if owns_connection and conn is not None:
                 try:
                     self._return_connection(conn)
                 except Exception as e:
