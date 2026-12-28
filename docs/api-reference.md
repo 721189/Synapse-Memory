@@ -1,6 +1,8 @@
 # Synapse Memory API Contract
 
-**Engine version:** 1.5.1 — **HTTP API compat:** v1
+**Published Python SDK:** 1.5.2 (PyPI, 2026-12-07) — **HTTP API compat:** v1
+**Unpublished source candidate:** 1.5.3 (draft PR #155). Current source may contain changes absent from the 1.5.2 wheel.
+**Deployment images:** Compose/Helm defaults remain engine/gateway v1.3.1; SDK, HTTP API compatibility, images and Helm chart use independent version tracks.
 **Base URL:** `http://<host>:8008` (engine); the gateway proxies `/api/*` to it.
 **Auth:** `X-Synapse-API-Key` header (or `Authorization: Bearer <key>`) on all
 endpoints except the unauthenticated telemetry probes (`/liveness`, `/readiness`,
@@ -37,7 +39,7 @@ compatibility shims returning identical envelopes.
 | `DELETE /api/memories/{memory_id}` | `memories:delete` | Ownership enforced |
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
-| `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
+| `POST /api/security/scrub` (+ alias) | `memories:read` | Best-effort regex-v2 pattern masking; not full DLP |
 | `POST /api/auth/keys/create` | `auth:keys:create` | Requires `Idempotency-Key`; durable operation/audit; same-key retry recovers the same one-time secret for up to 24 hours |
 | `GET /api/auth/keys` | `auth:keys:list` | Never exposes secrets; workspace admins see their project+tenant, organization admins see their organization, platform admins see deployment-wide keys |
 | `POST /api/auth/keys/revoke` | `auth:keys:revoke` | Requires `Idempotency-Key`; mutation and audit are atomic; target must be within caller visibility/delegation ceiling |
