@@ -313,10 +313,12 @@ retention requires a system principal. The operation is itself audited as
 ## Security utilities
 
 ### POST /api/security/scrub (alias: /api/security/scrub-pii)
-Scope: `memories:read`. Body `{"text": "..."}` (400 when missing). Returns
+Scope: `memories:read`. Body `{"text": "..." }` (400 when missing). Returns
 `{detectedPII, scrubbedText, redactionCount, encryptionCMEK}` without echoing
-raw sensitive input. Redacts emails, phones, cloud API keys, SSNs, cards,
-Aadhaar groups, and India PANs.
+raw sensitive input. Uses best-effort regex-v2 pattern masking for emails,
+phones, cloud API keys, SSNs, cards, Aadhaar groups, and India PANs. This is
+not full data-loss prevention (DLP); patterns can miss or over-mask content
+and must not be treated as a complete sensitive-data detector.
 
 ### POST /api/security/gdpr-delete
 Scope: `memories:delete`. Body `{"tenant_id" | "tenantId": ...}`. Deletes
@@ -342,9 +344,12 @@ audit_logged: true}`.
   preparation require an `Idempotency-Key`; reuse the same value and request
   after uncertain outcomes. Rotation confirmation is keyed by operation ID
   and authenticated by the exact replacement credential.
-- **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
-  blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
-  gateway → engine.
+- **Retry guidance** — retry 429 (after 60s) and infrastructure 503
+  responses with backoff. A fail-closed audit write can return 503 after an
+  earlier memory mutation has already committed; its response states that the
+  outcome may be unknown. Inspect current state before retrying that operation.
+  Do NOT blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to
+  trace gateway → engine.
 - **Error taxonomy** — 400 bad request · 401/403 auth (generic message) ·
   404 unknown id · 413 bulk oversize · 422 schema violation · 429 rate limit ·
   503 DB unavailable. No stack traces or credentials in error payloads.
