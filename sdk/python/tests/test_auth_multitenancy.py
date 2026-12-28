@@ -45,6 +45,46 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         self.assertFalse(valid)
         self.assertIn("Tenant authorization boundary violation", reason)
 
+    def test_scope_denial_audit_uses_key_tenant_without_request_header(self):
+        token, key = self.auth.generate_api_key(
+            name="Tenant-bound read-only key",
+            organization_id="org_alpha",
+            project_id="proj_1",
+            tenant_id="tenant_alpha",
+            scopes=["memories:read"],
+            role="developer",
+        )
+        recorded = {}
+        original_log_audit = self.auth._log_audit
+
+        def capture_audit(
+            key_id, tenant_id, route, action, outcome, client_ip,
+            metadata_json=None, connection=None,
+        ):
+            recorded["key_id"] = key_id
+            recorded["tenant_id"] = tenant_id
+            recorded["outcome"] = outcome
+            return "audit_test"
+
+        self.auth._log_audit = capture_audit
+        try:
+            valid, record, reason = self.auth.validate_api_key(
+                token=token,
+                required_scope="security:audit:read",
+                requested_tenant_id=None,
+            )
+        finally:
+            self.auth._log_audit = original_log_audit
+
+        self.assertFalse(valid)
+        self.assertEqual(record.key_id, key.key_id)
+        self.assertIn("Insufficient scopes", reason)
+        self.assertEqual(recorded["key_id"], key.key_id)
+        self.assertEqual(recorded["tenant_id"], "tenant_alpha")
+        self.assertEqual(
+            recorded["outcome"], "DENIED_INSUFFICIENT_SCOPE:security:audit:read"
+        )
+
     def test_root_platform_admin_is_not_an_infrastructure_system_principal(self):
         """Root platform role can manage keys globally, but is not auto-granted global audit scope."""
         root = APIKeyRecord(
