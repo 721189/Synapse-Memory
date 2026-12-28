@@ -71,8 +71,9 @@ compliance. Each item maps to the actual control in this repo. This review descr
 ## Fail-closed synchronous authentication/access audit persistence
 
 - **Contract:** when `SecurityManager.fail_closed` is enabled (including the
-  production API configuration), each authentication/access audit event is
-  committed to the auth database before the audit call returns. The previous
+  production API configuration), each authentication/access audit row emitted by `SecurityManager` is
+  committed to the auth database before the audit call returns. Repetitive
+  unauthenticated failures remain subject to the documented per-IP audit caps. The previous
   process-local buffer threshold/interval is retained only for non-fail-closed
   deployments.
 - **Failure behavior:** if connection acquisition, insert, or commit fails, the
