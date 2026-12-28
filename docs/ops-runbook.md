@@ -22,8 +22,11 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
   off (`ENABLE_DEMO_ROUTES=false`). In production/fail-closed mode, every authentication/access audit row
   emitted by `SecurityManager` is committed to the auth database before the
   audit call returns. Repetitive unauthenticated failures remain subject to
-  the documented per-IP audit caps. If the audit store is unavailable or the commit fails,
-  the API returns a sanitized HTTP 503 and rejects the request. This adds a database write to authenticated requests
+  the documented per-IP audit caps. If the audit store is unavailable or the commit fails, the API returns a
+  sanitized HTTP 503. Authentication failures occur before route work, but
+  audit writes after a memory mutation may fail after that mutation committed;
+  treat the operation outcome as unknown, inspect current state, and only then
+  retry. Do not assume a 503 rolled back a prior side effect. This adds a database write to authenticated requests
   (including cache hits); monitor auth-database latency, pool saturation and
   audit-write failures. Do not switch off fail-closed mode to mask an audit-store
   outage. Non-fail-closed development mode keeps best-effort buffered writes.
