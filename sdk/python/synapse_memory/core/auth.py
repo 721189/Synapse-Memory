@@ -3333,11 +3333,26 @@ class SecurityManager:
         )
         with self._auth_lock:
             self._audit_buffer.append(record)
-            if (
-                len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
+
+            # Production/fail-closed mode must not acknowledge an audit event
+            # while it exists only in process memory. Commit it before returning
+            # from the call; the existing batch/replay path preserves the same
+            # event ID if the database commits but its acknowledgement is lost.
+            require_durable_audit = bool(getattr(self, "fail_closed", False))
+            should_flush = (
+                require_durable_audit
+                or len(self._audit_buffer) >= _AUDIT_FLUSH_MAX
                 or (time.time() - self._last_audit_flush) >= _AUDIT_FLUSH_INTERVAL
-            ):
-                self._flush_audit_buffer_locked()
+            )
+            if should_flush:
+                committed = self._flush_audit_buffer_locked()
+                if require_durable_audit and not committed:
+                    # Keep the event in the retry buffer, but fail the operation
+                    # closed. Callers must not treat an uncommitted event as
+                    # durable evidence.
+                    raise RuntimeError(
+                        "Required security audit persistence failed; operation aborted."
+                    )
         return record_id
 
     def _flush_audit_buffer_locked(self) -> bool:
@@ -3523,6 +3538,12 @@ class SecurityManager:
                 "Failed to record audit action %s (error_type=%s).",
                 action, _safe_error_type(e),
             )
+            if getattr(self, "fail_closed", False):
+                # The event remains queued for retry, but a strict deployment
+                # must not return success when it cannot commit the audit row.
+                raise RuntimeError(
+                    "Required security audit persistence failed; operation aborted."
+                ) from None
             return False
 
     def _validate_audit_scope(
