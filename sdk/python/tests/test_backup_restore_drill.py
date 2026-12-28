@@ -153,6 +153,49 @@ class TestBackupRestoreDrill(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "repeated transaction_timeout"):
                     drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
 
+    def test_postgres_database_exists_parses_one_row_and_uses_clean_psql_mode(self):
+        target = "synapse_drill_restore_" + ("d" * 32)
+        completed = subprocess.CompletedProcess(
+            args=["/usr/bin/psql"], returncode=0, stdout="1\\n", stderr=""
+        )
+        with patch.object(
+            drill, "_psql_executable", return_value="/usr/bin/psql"
+        ), patch.object(drill.subprocess, "run", return_value=completed) as run:
+            self.assertTrue(
+                drill._postgres_database_exists(
+                    "postgresql://db.example/source", target, {}
+                )
+            )
+
+        args = run.call_args.args[0]
+        self.assertEqual(args[1], "-X")
+        self.assertIn("-qAt", args)
+        self.assertIn("SELECT 1 FROM pg_catalog.pg_database", args[-1])
+        self.assertIn(target, args[-1])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_postgres_database_exists_returns_false_for_empty_result(self):
+        target = "synapse_drill_restore_" + ("e" * 32)
+        completed = subprocess.CompletedProcess(
+            args=["/usr/bin/psql"], returncode=0, stdout="", stderr=""
+        )
+        with patch.object(
+            drill, "_psql_executable", return_value="/usr/bin/psql"
+        ), patch.object(drill.subprocess, "run", return_value=completed):
+            self.assertFalse(
+                drill._postgres_database_exists(
+                    "postgresql://db.example/source", target, {}
+                )
+            )
+
+    def test_postgres_database_exists_rejects_noncanonical_scratch_name(self):
+        with patch.object(drill.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "invalid PostgreSQL drill target"):
+                drill._postgres_database_exists(
+                    "postgresql://db.example/source", "unsafe'; DROP DATABASE postgres; --", {}
+                )
+        run.assert_not_called()
+
     def test_postgres_scratch_create_reconciles_lost_create_acknowledgement(self):
         target = "synapse_drill_restore_" + ("a" * 32)
         with patch.object(
