@@ -458,20 +458,13 @@ def _postgres_connect_with_env(source_dsn, pg_env):
             "psycopg2 is required for PostgreSQL scratch database operations"
         ) from exc
 
-    had_passfile = "PGPASSFILE" in os.environ
-    original_passfile = os.environ.get("PGPASSFILE")
     requested_passfile = pg_env.get("PGPASSFILE")
+    # libpq accepts passfile as a connection parameter. Pass it directly rather
+    # than mutating process-global os.environ around connect(), which can race
+    # with concurrent database clients and leak credentials across connections.
     if requested_passfile:
-        os.environ["PGPASSFILE"] = requested_passfile
-    else:
-        os.environ.pop("PGPASSFILE", None)
-    try:
-        return psycopg2.connect(source_dsn)
-    finally:
-        if had_passfile and original_passfile is not None:
-            os.environ["PGPASSFILE"] = original_passfile
-        else:
-            os.environ.pop("PGPASSFILE", None)
+        return psycopg2.connect(source_dsn, passfile=requested_passfile)
+    return psycopg2.connect(source_dsn)
 
 
 def _postgres_database_exists(source_dsn, target_db, pg_env):
