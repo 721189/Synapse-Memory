@@ -504,10 +504,23 @@ def _execute_postgres_scratch_create(source_dsn, target_db, pg_env):
     # is explicit rather than dependent on psqlrc or client startup settings.
     connection = _postgres_connect_with_env(source_dsn, pg_env)
     try:
-        connection.autocommit = True
+        connection.set_session(autocommit=True)
+        if not connection.autocommit:
+            raise RuntimeError("PostgreSQL connection did not enter autocommit mode")
         cursor = connection.cursor()
         try:
             cursor.execute('CREATE DATABASE "' + target_db + '"')
+            # CREATE DATABASE commits independently of ordinary transaction
+            # boundaries. Verify visibility before releasing this exact session.
+            cursor.execute(
+                "SELECT 1 FROM pg_catalog.pg_database WHERE datname = %s LIMIT 1",
+                (target_db,),
+            )
+            if cursor.fetchone() is None:
+                raise RuntimeError(
+                    "CREATE DATABASE completed but the creating PostgreSQL session "
+                    "cannot see the new catalog row"
+                )
         finally:
             cursor.close()
     finally:
