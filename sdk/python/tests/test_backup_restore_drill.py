@@ -7,6 +7,7 @@ and signed, tenant-bound receipts across a clean SQLite restore.
 import os
 import sys
 import tempfile
+import subprocess
 import unittest
 from urllib.parse import quote, urlsplit
 
@@ -150,6 +151,61 @@ class TestBackupRestoreDrill(unittest.TestCase):
             with patch.object(drill.subprocess, "run", side_effect=fake_run):
                 with self.assertRaisesRegex(RuntimeError, "repeated transaction_timeout"):
                     drill._restore_postgres_dump(dump, "postgresql://localhost/target", {})
+
+    def test_postgres_scratch_create_reconciles_lost_create_acknowledgement(self):
+        target = "synapse_drill_restore_" + ("a" * 32)
+        with patch.object(
+            drill,
+            "_postgres_database_exists",
+            side_effect=[False, True],
+        ), patch.object(
+            drill, "_psql_executable", return_value="/usr/bin/psql"
+        ), patch.object(
+            drill.subprocess,
+            "run",
+            side_effect=subprocess.CalledProcessError(1, ["/usr/bin/psql"]),
+        ) as run:
+            drill._create_postgres_scratch_database(
+                "postgresql://db.example/source", target, {}
+            )
+
+        run.assert_called_once()
+        self.assertIn("CREATE DATABASE", run.call_args.args[0][-1])
+
+    def test_postgres_scratch_create_refuses_preexisting_name(self):
+        target = "synapse_drill_restore_" + ("b" * 32)
+        with patch.object(
+            drill, "_postgres_database_exists", return_value=True
+        ), patch.object(
+            drill.subprocess, "run"
+        ) as run:
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                drill._create_postgres_scratch_database(
+                    "postgresql://db.example/source", target, {}
+                )
+        run.assert_not_called()
+
+    def test_postgres_scratch_create_marks_unverifiable_acknowledgement_ambiguous(self):
+        target = "synapse_drill_restore_" + ("c" * 32)
+        with patch.object(
+            drill,
+            "_postgres_database_exists",
+            side_effect=[False, OSError("private connection details must not leak")],
+        ), patch.object(
+            drill, "_psql_executable", return_value="/usr/bin/psql"
+        ), patch.object(
+            drill.subprocess,
+            "run",
+            side_effect=subprocess.CalledProcessError(1, ["/usr/bin/psql"]),
+        ):
+            with self.assertRaises(drill._ScratchDatabaseCreationAmbiguous) as raised:
+                drill._create_postgres_scratch_database(
+                    "postgresql://db.example/source", target, {}
+                )
+
+        self.assertIn(target, str(raised.exception))
+        self.assertIn("OSError", str(raised.exception))
+        self.assertNotIn("private connection details", str(raised.exception))
 
     def test_main_returns_zero_for_sqlite_only(self):
         self.assertEqual(drill.main([]), 0)
