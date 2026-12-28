@@ -331,7 +331,7 @@ jobs:
             --runtime-password synapse_app_ci \
             --admin-password synapse_admin_ci
 
-      - name: Apply current schema (v25) in strict-attribution mode
+      - name: Apply current schema (v26) in strict-attribution mode
         env:
           PYTHONPATH: sdk/python
           DATABASE_URL: postgresql://synapse_admin@localhost:5432/synapse_test_strict
