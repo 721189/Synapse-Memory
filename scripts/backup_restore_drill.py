@@ -403,7 +403,7 @@ def _postgres_clone_access_sql(
     target_db, owner_role_identifier, runtime_role_identifier=None
 ):
     """Restrict a full-source-data clone to the database role running this drill."""
-    if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{12}", target_db):
+    if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
         raise ValueError("refusing an invalid PostgreSQL drill target database name")
 
     def valid_role_identifier(value):
@@ -444,6 +444,82 @@ def _validate_postgres_drill_dsn_pair(source_dsn, runtime_dsn):
     validate_postgres_dsn(runtime_dsn)
 
 
+def _postgres_restore_target_name():
+    """Return a high-entropy, invocation-owned PostgreSQL scratch name."""
+    return "synapse_drill_restore_" + uuid.uuid4().hex
+
+
+def _postgres_database_exists(source_dsn, target_db, pg_env):
+    """Check the scratch name through the sanitized admin DSN."""
+    query = (
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database "
+        "WHERE datname = '" + target_db + "')"
+    )
+    result = subprocess.run(
+        [
+            _psql_executable(), "-w", "-d", source_dsn, "-At",
+            "-v", "ON_ERROR_STOP=1", "-c", query,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=pg_env,
+    )  # nosec B603 - fixed executable/SQL, shell=False, sanitized DSN
+    value = result.stdout.strip().lower()
+    if value in ("t", "true", "1"):
+        return True
+    if value in ("f", "false", "0"):
+        return False
+    raise RuntimeError("could not determine whether the PostgreSQL scratch database exists")
+
+
+class _ScratchDatabaseCreationAmbiguous(RuntimeError):
+    """CREATE may have committed, but the follow-up ownership check failed."""
+
+
+def _create_postgres_scratch_database(source_dsn, target_db, pg_env):
+    """Create only a preflight-absent random DB; reconcile a lost CREATE ack."""
+    if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
+        raise ValueError("refusing an invalid PostgreSQL drill target database name")
+    if _postgres_database_exists(source_dsn, target_db, pg_env):
+        raise RuntimeError(
+            "the randomly selected scratch database already exists; refusing to use it"
+        )
+
+    create_sql = 'CREATE DATABASE "' + target_db + '";'
+    try:
+        subprocess.run(
+            [
+                _psql_executable(), "-w", "-d", source_dsn,
+                "-v", "ON_ERROR_STOP=1", "-c", create_sql,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=pg_env,
+        )  # nosec B603 - generated identifier, sanitized DSN, shell=False
+        return
+    except Exception:
+        # CREATE DATABASE can commit before the client loses its connection.
+        # The preflight established that this random name did not exist.
+        try:
+            created = _postgres_database_exists(source_dsn, target_db, pg_env)
+        except Exception as verify_error:
+            raise _ScratchDatabaseCreationAmbiguous(
+                "scratch database creation outcome is ambiguous for "
+                + target_db + "; verification failed (error type: "
+                + type(verify_error).__name__
+                + "). Inspect this exact database and remove it manually if present."
+            ) from None
+        if created:
+            print(
+                "[postgres] CREATE acknowledgement was lost; reconciled "
+                + target_db + " as created by this invocation"
+            )
+            return
+        raise
+
+
 def postgres_drill(database_url):
     """Run a PostgreSQL recovery drill against a uniquely named disposable clone.
 
@@ -465,23 +541,44 @@ def postgres_drill(database_url):
               "Install postgresql-client or run the CI pgvector job.")
         return False
 
-    target_db = "synapse_drill_restore_" + uuid.uuid4().hex[:12]
+    target_db = _postgres_restore_target_name()
     tmp = tempfile.mkdtemp(prefix="synapse-pgdrill-")
     source_dsn = target_dsn = None
     pg_store = restored_store = None
     pg_env = os.environ.copy()
     target_created = False
+    creation_ambiguous = False
     original_pgpass = os.environ.get("PGPASSFILE")
     original_pgpassword = os.environ.get("PGPASSWORD")
-    drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
-    terminate_sql = (
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
-    )
+    drop_sql = terminate_sql = create_sql = None
     try:
-        source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
-            database_url, target_db, tmp
+        try:
+            import psycopg2  # type: ignore
+        except Exception as exc:
+            raise AssertionError(
+                "psycopg2 is required for PostgreSQL erasure recovery verification; "
+                "install the PostgreSQL test dependencies instead of treating the drill as passed."
+            ) from exc
+
+        # The name is random and high entropy, but still prove it is unused
+        # before allocating it. If it collides, generate a fresh name and target DSN.
+        for _attempt in range(3):
+            source_dsn, target_dsn, pg_env = _postgres_drill_dsns(
+                database_url, target_db, tmp
+            )
+            if not _postgres_database_exists(source_dsn, target_db, pg_env):
+                break
+            target_db = _postgres_restore_target_name()
+        else:
+            raise RuntimeError(
+                "could not allocate an unused PostgreSQL scratch database name after three attempts"
+            )
+        drop_sql = 'DROP DATABASE IF EXISTS "' + target_db + '";'
+        terminate_sql = (
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
         )
+        create_sql = 'CREATE DATABASE "' + target_db + '";'
         runtime_database_url = os.environ.get("SYNAPSE_APP_DATABASE_URL", "").strip()
         if not runtime_database_url:
             raise AssertionError(
@@ -563,11 +660,12 @@ def postgres_drill(database_url):
 
         print("[postgres] creating disposable target database " + target_db)
         create_sql = 'CREATE DATABASE "' + target_db + '";'
-        subprocess.run(
-            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
-            check=True, env=pg_env,
-        )  # nosec B603, B607
-        target_created = True
+        try:
+            _create_postgres_scratch_database(source_dsn, target_db, pg_env)
+            target_created = True
+        except _ScratchDatabaseCreationAmbiguous:
+            creation_ambiguous = True
+            raise
         # A new PostgreSQL database grants CONNECT to PUBLIC by default.
         # Revoke that default before restoring the source dump, then allow only
         # the role running this drill to connect if cleanup is interrupted.
@@ -599,14 +697,6 @@ def postgres_drill(database_url):
             "source/restore row count mismatch: "
             + str(source_rows) + " -> " + str(restored_rows_from_psql)
         )
-
-        try:
-            import psycopg2  # type: ignore
-        except Exception as exc:
-            raise AssertionError(
-                "psycopg2 is required for PostgreSQL erasure recovery verification; "
-                "install the PostgreSQL test dependencies instead of treating the drill as passed."
-            ) from exc
 
         # psycopg2 and PGVectorMemoryStore read PGPASSFILE from the current
         # process environment; the original environment is restored in finally.
@@ -681,11 +771,12 @@ def postgres_drill(database_url):
             check=True, env=pg_env,
         )  # nosec B603, B607
         target_created = False
-        subprocess.run(
-            ["psql", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", create_sql],
-            check=True, env=pg_env,
-        )  # nosec B603, B607
-        target_created = True
+        try:
+            _create_postgres_scratch_database(source_dsn, target_db, pg_env)
+            target_created = True
+        except _ScratchDatabaseCreationAmbiguous:
+            creation_ambiguous = True
+            raise
         _restore_postgres_dump(recovery_dump, target_dsn, pg_env)
 
         restored_store = PGVectorMemoryStore(
@@ -756,33 +847,58 @@ def postgres_drill(database_url):
         )
         return True
     finally:
+        original_error = sys.exc_info()[1]
+        cleanup_errors = []
         # Close application pools before terminating sessions and dropping the
-        # disposable clone. This also releases runtime-role connections early.
+        # disposable clone. Do not discard cleanup failures as warnings.
         for store in (restored_store, pg_store):
             pool = getattr(store, "_pool", None) if store is not None else None
             if pool is not None:
                 try:
                     pool.closeall()
                 except Exception as close_error:
-                    print("[postgres] WARNING: runtime pool close failed: " + str(close_error))
-        # Remove only the random database created by this invocation. A crashed
-        # host can still leave it behind; its unique name is printed for cleanup.
-        if target_created and source_dsn:
-            terminate_sql = (
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
+                    cleanup_errors.append(
+                        "runtime pool close failed (error type: "
+                        + type(close_error).__name__ + ")"
+                    )
+
+        if creation_ambiguous:
+            cleanup_errors.append(
+                "scratch database creation outcome is ambiguous for "
+                + target_db
+                + "; inspect this exact database and remove it manually if present"
             )
+        # Remove only the random database whose CREATE was acknowledged or
+        # positively reconciled after a lost acknowledgement.
+        if target_created and source_dsn:
             try:
-                subprocess.run(  # nosec B603 - absolute executable, fixed argv, shell=False
-                    [_psql_executable(), "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
-                    check=True, env=pg_env, capture_output=True,
-                )
-                subprocess.run(  # nosec B603 - absolute executable, fixed argv, shell=False
-                    [_psql_executable(), "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", drop_sql],
-                    check=True, env=pg_env, capture_output=True,
-                )
+                subprocess.run(
+                    [
+                        _psql_executable(), "-w", "-d", source_dsn,
+                        "-v", "ON_ERROR_STOP=1", "-c", terminate_sql,
+                    ],
+                    check=True, env=pg_env, capture_output=True, text=True,
+                )  # nosec B603 - fixed SQL, sanitized DSN, shell=False
             except Exception as cleanup_error:
-                print("[postgres] WARNING: disposable target cleanup failed: " + str(cleanup_error))
+                cleanup_errors.append(
+                    "could not terminate sessions for scratch database "
+                    + target_db + " (error type: " + type(cleanup_error).__name__ + ")"
+                )
+            try:
+                subprocess.run(
+                    [
+                        _psql_executable(), "-w", "-d", source_dsn,
+                        "-v", "ON_ERROR_STOP=1", "-c", drop_sql,
+                    ],
+                    check=True, env=pg_env, capture_output=True, text=True,
+                )  # nosec B603 - fixed SQL, sanitized DSN, shell=False
+                print("[postgres] removed scratch database " + target_db)
+            except Exception as cleanup_error:
+                cleanup_errors.append(
+                    "could not remove its own scratch database "
+                    + target_db + " (error type: " + type(cleanup_error).__name__ + ")"
+                )
+
         if original_pgpass is None:
             os.environ.pop("PGPASSFILE", None)
         else:
@@ -791,7 +907,22 @@ def postgres_drill(database_url):
             os.environ.pop("PGPASSWORD", None)
         else:
             os.environ["PGPASSWORD"] = original_pgpassword
-        shutil.rmtree(tmp, ignore_errors=True)
+
+        try:
+            shutil.rmtree(tmp)
+        except FileNotFoundError:
+            pass
+        except Exception as cleanup_error:
+            cleanup_errors.append(
+                "could not remove temporary PostgreSQL dump directory "
+                + tmp + " (error type: " + type(cleanup_error).__name__ + ")"
+            )
+
+        if cleanup_errors:
+            message = "PostgreSQL backup/restore drill cleanup failed: " + "; ".join(cleanup_errors)
+            if original_error is not None:
+                message += "; original operation failure type: " + type(original_error).__name__
+            raise RuntimeError(message) from None
 
 
 def main(argv=None):
@@ -826,7 +957,7 @@ def main(argv=None):
         except subprocess.CalledProcessError as exc:
             print("[postgres] FAIL command exited " + str(exc.returncode))
             return 1
-        except AssertionError as exc:
+        except (AssertionError, ValueError, RuntimeError) as exc:
             print("[postgres] FAIL " + str(exc))
             return 1
 
