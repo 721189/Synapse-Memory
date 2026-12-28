@@ -1423,7 +1423,7 @@ class SecurityManager:
     def _expire_pending_rotation_if_needed(
         self, cur: Any, operation: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """Expire an unrecovered replacement after its short secret-recovery window."""
+        """Expire unrecovered credentials using the authoritative backend clock."""
         if (
             operation.get("action") == "API_KEY_CREATE"
             and operation.get("outcome") == "CREATED"
@@ -1469,72 +1469,97 @@ class SecurityManager:
                 operation["secret_ciphertext"] = None
                 operation["secret_expires_at"] = None
             return operation
+
         if (
             operation.get("action") != "API_KEY_ROTATE"
             or operation.get("outcome") != "PENDING_CONFIRMATION"
         ):
             return operation
-        expiry = operation.get("secret_expires_at")
-        if expiry is not None and time.time() < float(expiry):
-            return operation
 
-        timestamp = time.time()
         operation_id = str(operation["operation_id"])
         organization_id = str(operation["organization_id"])
         tenant_id = str(operation["tenant_id"])
+
         if self._is_postgres:
+            # Do not gate this call using the API process clock. The database
+            # function compares the recovery deadline with clock_timestamp()
+            # while holding the original-key and operation-row locks.
             cur.execute(
                 "SELECT public.synapse_auth_expire_pending_key_rotation("
-                "%s, %s, %s, %s, %s, %s)",
+                "%s, %s, %s, EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()), %s, %s)",
                 (
-                    operation_id, organization_id, tenant_id, timestamp,
+                    operation_id, organization_id, tenant_id,
                     "/api/auth/keys/rotate/expire", None,
                 ),
             )
             row = cur.fetchone()
             result = self._decode_operation_json(row[0]) if row and row[0] else {}
-            if result.get("denied") or result.get("conflict"):
+            if (
+                result.get("denied")
+                or result.get("conflict")
+                or result.get("not_found")
+            ):
                 raise APIKeyOperationConflict(
                     "Pending rotation changed while expiry cleanup was running."
                 )
-        else:
-            replacement_key_id = str(operation.get("replacement_key_id") or "")
-            cur.execute(
-                "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
-                "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
-                (replacement_key_id, organization_id, tenant_id),
-            )
-            cur.execute(
-                "UPDATE auth_key_operations SET outcome = 'EXPIRED', "
-                "secret_key_id = NULL, secret_nonce = NULL, secret_ciphertext = NULL, "
-                "secret_expires_at = NULL, updated_at = ? "
-                "WHERE operation_id = ? AND outcome = 'PENDING_CONFIRMATION'",
-                (timestamp, operation_id),
-            )
-            if cur.rowcount != 1:
-                raise APIKeyOperationConflict(
-                    "Pending rotation changed while expiry cleanup was running."
+            status_value = result.get("status")
+            if status_value not in (
+                "PENDING_CONFIRMATION", "EXPIRED", "ROTATED", "ABORTED"
+            ):
+                raise RuntimeError(
+                    "Database returned an unknown pending-rotation state."
                 )
-            metadata = json.dumps(
-                {
-                    "operation_id": operation_id,
-                    "target_key_id": operation.get("target_key_id"),
-                    "replacement_key_id": replacement_key_id,
-                },
-                sort_keys=True, separators=(",", ":"),
+            operation = dict(operation)
+            operation["outcome"] = status_value
+            if status_value != "PENDING_CONFIRMATION":
+                operation["secret_key_id"] = None
+                operation["secret_nonce"] = None
+                operation["secret_ciphertext"] = None
+                operation["secret_expires_at"] = None
+            return operation
+
+        expiry = operation.get("secret_expires_at")
+        if expiry is not None and time.time() < float(expiry):
+            return operation
+
+        timestamp = time.time()
+        replacement_key_id = str(operation.get("replacement_key_id") or "")
+        cur.execute(
+            "UPDATE api_keys SET is_active = 0 WHERE key_id = ? "
+            "AND organization_id = ? AND tenant_id = ? AND is_active = 1",
+            (replacement_key_id, organization_id, tenant_id),
+        )
+        cur.execute(
+            "UPDATE auth_key_operations SET outcome = 'EXPIRED', "
+            "secret_key_id = NULL, secret_nonce = NULL, secret_ciphertext = NULL, "
+            "secret_expires_at = NULL, updated_at = ? "
+            "WHERE operation_id = ? AND outcome = 'PENDING_CONFIRMATION'",
+            (timestamp, operation_id),
+        )
+        if cur.rowcount != 1:
+            raise APIKeyOperationConflict(
+                "Pending rotation changed while expiry cleanup was running."
             )
-            cur.execute(
-                "INSERT INTO auth_audit_logs "
-                "(id, timestamp, key_id, tenant_id, route, action, outcome, "
-                "client_ip, metadata_json, operation_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    "audit_" + operation_id + "_expired", timestamp,
-                    operation.get("actor_key_id"), tenant_id,
-                    "/api/auth/keys/rotate/expire", "API_KEY_ROTATE",
-                    "API_KEY_ROTATE:EXPIRED", None, metadata, operation_id,
-                ),
-            )
+        metadata = json.dumps(
+            {
+                "operation_id": operation_id,
+                "target_key_id": operation.get("target_key_id"),
+                "replacement_key_id": replacement_key_id,
+            },
+            sort_keys=True, separators=(",", ":"),
+        )
+        cur.execute(
+            "INSERT INTO auth_audit_logs "
+            "(id, timestamp, key_id, tenant_id, route, action, outcome, "
+            "client_ip, metadata_json, operation_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "audit_" + operation_id + "_expired", timestamp,
+                operation.get("actor_key_id"), tenant_id,
+                "/api/auth/keys/rotate/expire", "API_KEY_ROTATE",
+                "API_KEY_ROTATE:EXPIRED", None, metadata, operation_id,
+            ),
+        )
         operation = dict(operation)
         operation["outcome"] = "EXPIRED"
         operation["secret_key_id"] = None
@@ -1741,7 +1766,8 @@ class SecurityManager:
         if self._is_postgres:
             cur.execute(
                 "SELECT public.synapse_auth_record_key_operation("
-                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                "EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()))",
                 (
                     operation["operation_id"], operation["actor_key_id"],
                     operation["organization_id"], operation["tenant_id"],
@@ -1751,7 +1777,7 @@ class SecurityManager:
                     operation["result_json"], operation.get("secret_key_id"),
                     operation.get("secret_nonce"), operation.get("secret_ciphertext"),
                     operation.get("secret_expires_at"), operation["route"],
-                    operation.get("client_ip"), operation["timestamp"],
+                    operation.get("client_ip"),
                 ),
             )
             row = cur.fetchone()
@@ -2353,10 +2379,11 @@ class SecurityManager:
                 self._set_auth_context(cur, organization_id)
                 cur.execute(
                     "SELECT public.synapse_auth_confirm_key_rotation("
-                    "%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "%s, %s, %s, %s, %s, "
+                    "EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()), %s, %s)",
                     (
                         operation_id, replacement_key_id, replacement_key_hash,
-                        organization_id, tenant_id, timestamp, route, client_ip,
+                        organization_id, tenant_id, route, client_ip,
                     ),
                 )
                 row = cur.fetchone()
