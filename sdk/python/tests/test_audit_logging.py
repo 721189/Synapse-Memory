@@ -549,3 +549,48 @@ def test_fail_closed_audit_database_io_does_not_hold_auth_state_lock():
     assert connection.auth_lock_was_available_during_commit is True
     assert manager._audit_buffer == []
     assert connection.fake_cursor.rows[0][0] == event_id
+
+
+def test_fail_closed_audit_commits_can_run_concurrently():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+    commit_barrier = threading.Barrier(2, timeout=5)
+    connections = []
+
+    class ConcurrentCommitConnection(FakeConnection):
+        def commit(self):
+            commit_barrier.wait()
+            super().commit()
+
+    for _ in range(2):
+        connections.append(ConcurrentCommitConnection())
+
+    errors = []
+
+    def write_audit_event(index, connection):
+        try:
+            manager._log_audit(
+                "key-{}".format(index),
+                "tenant-a",
+                "/api/memories",
+                "AUTH_CHECK",
+                "ALLOWED",
+                None,
+                connection=connection,
+            )
+        except Exception as exc:  # surfaced to the main test thread
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=write_audit_event, args=(i, connection))
+        for i, connection in enumerate(connections)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=8)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+    assert all(connection.committed for connection in connections)
+    assert manager._audit_buffer == []
