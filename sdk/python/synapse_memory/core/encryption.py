@@ -29,7 +29,7 @@ class KeyManagementProvider:
          misconfigured providers raise rather than silently falling back.
       5. Local keyfile (dev fallback): `SYNAPSE_KEY_FILE` (default `.synapse_key`).
 
-    Production deployments MUST use (1), (2), or (3). The local keyfile (4) is a
+    Production deployments MUST use (1), (2), (3), or (4). The local keyfile (5) is a
     convenience that must never back team/production data.
     """
     @staticmethod
