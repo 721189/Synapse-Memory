@@ -451,6 +451,8 @@ def _postgres_restore_target_name():
 
 def _postgres_database_exists(source_dsn, target_db, pg_env):
     """Check the scratch name through the sanitized admin DSN."""
+    if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
+        raise ValueError("refusing to inspect an invalid PostgreSQL drill target database name")
     query = (
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database "
         "WHERE datname = '" + target_db + "')"
