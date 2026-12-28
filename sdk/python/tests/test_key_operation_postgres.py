@@ -217,6 +217,84 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 route="/api/auth/keys/create",
             )
 
+    def test_create_replay_uses_database_clock_when_app_clock_is_ahead(self):
+        idem = "postgres-create-db-clock-fast-app-0001"
+        first = self._create(idem)
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "UPDATE public.auth_key_operations "
+                    "SET secret_expires_at = EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) + 3600 "
+                    "WHERE operation_id = %s",
+                    (first["operation_id"],),
+                )
+                self.assertEqual(cur.rowcount, 1)
+            conn.commit()
+        finally:
+            conn.close()
+
+        # A fast API replica must not destroy or suppress a still-valid
+        # recovery envelope when PostgreSQL says the deadline is in the future.
+        with patch("synapse_memory.core.auth.time.time", return_value=4_000_000_000.0):
+            replay = self._create(idem)
+
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["operation_id"], first["operation_id"])
+        self.assertEqual(replay["api_key"], first["api_key"])
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT secret_ciphertext IS NOT NULL "
+                "FROM public.auth_key_operations WHERE operation_id = %s",
+                (first["operation_id"],),
+            )[0][0],
+            True,
+        )
+
+    def test_create_replay_denies_expired_secret_using_database_clock_when_app_clock_is_behind(self):
+        idem = "postgres-create-db-clock-expired-app-0001"
+        first = self._create(idem)
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "UPDATE public.auth_key_operations "
+                    "SET secret_expires_at = EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) - 1 "
+                    "WHERE operation_id = %s",
+                    (first["operation_id"],),
+                )
+                self.assertEqual(cur.rowcount, 1)
+            conn.commit()
+        finally:
+            conn.close()
+
+        # A slow API replica must not recover a credential after the
+        # PostgreSQL-authoritative deadline has elapsed.
+        with patch("synapse_memory.core.auth.time.time", return_value=0.0):
+            with self.assertRaises(APIKeyOperationRecoveryExpired):
+                self._create(idem)
+
+        # The runtime lookup is read-only. Schema v26's signed system-scope
+        # purge owns durable deletion and the matching audit event.
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT secret_ciphertext IS NOT NULL "
+                "FROM public.auth_key_operations WHERE operation_id = %s",
+                (first["operation_id"],),
+            )[0][0],
+            True,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE operation_id = %s AND outcome = 'API_KEY_CREATE:RECOVERY_EXPIRED'",
+                (first["operation_id"],),
+            )[0][0],
+            0,
+        )
+
     def test_create_commit_acknowledgement_loss_recovers_same_secret(self):
         original_get = self.manager._get_connection
         original_return = self.manager._return_connection
