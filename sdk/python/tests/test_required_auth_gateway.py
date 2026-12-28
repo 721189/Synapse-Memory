@@ -42,7 +42,7 @@ class TestRequiredAuthAndGateway(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(
             response.json()["error"],
-            "Security audit storage is temporarily unavailable; request was rejected.",
+            "Security audit storage is temporarily unavailable; request outcome may be unknown. Verify current state before retrying.",
         )
         self.assertNotIn("synthetic database outage", response.text)
 
