@@ -1437,7 +1437,37 @@ class SecurityManager:
             and operation.get("secret_ciphertext") is not None
         ):
             expiry = operation.get("secret_expires_at")
-            if expiry is None or time.time() >= float(expiry):
+            if self._is_postgres:
+                # The PostgreSQL runtime role cannot UPDATE auth_key_operations.
+                # Check the authoritative database clock and suppress recovery
+                # in this response; schema v26 performs the durable purge and
+                # linked audit write under its signed system-scope function.
+                cur.execute("SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())")
+                clock_row = cur.fetchone()
+                if not clock_row or clock_row[0] is None:
+                    raise RuntimeError("Database clock is unavailable for credential recovery.")
+                backend_now = float(clock_row[0])
+            else:
+                backend_now = time.time()
+            try:
+                expiry_value = float(expiry) if expiry is not None else None
+            except (TypeError, ValueError, OverflowError):
+                expiry_value = None
+            if (
+                expiry_value is None
+                or not math.isfinite(expiry_value)
+                or backend_now >= expiry_value
+            ):
+                operation = dict(operation)
+                operation["secret_key_id"] = None
+                operation["secret_nonce"] = None
+                operation["secret_ciphertext"] = None
+                operation["secret_expires_at"] = None
+                if self._is_postgres:
+                    # Do not write directly to the protected ledger. The
+                    # scheduled v26 system-scope purge clears the stored
+                    # envelope and records its terminal audit evidence.
+                    return operation
                 timestamp = time.time()
                 operation_id = str(operation["operation_id"])
                 metadata = json.dumps(
