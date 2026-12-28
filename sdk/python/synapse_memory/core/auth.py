@@ -1380,7 +1380,14 @@ class SecurityManager:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         expires_at = operation.get("secret_expires_at")
-        if not expires_at or time.time() > float(expires_at):
+        # PostgreSQL lookup/expiry functions have already checked this envelope
+        # against clock_timestamp() in the same transaction. Rechecking with a
+        # replica's local clock can prematurely destroy recovery on a fast host.
+        # SQLite is local to the process host, so its system clock remains the
+        # applicable clock for the embedded backend.
+        if not expires_at or (
+            not self._is_postgres and time.time() >= float(expires_at)
+        ):
             raise APIKeyOperationRecoveryExpired(
                 "The operation committed, but its one-time credential recovery window has expired."
             )
