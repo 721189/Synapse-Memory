@@ -156,7 +156,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_postgres_database_exists_parses_one_row_and_uses_clean_psql_mode(self):
         target = "synapse_drill_restore_" + ("d" * 32)
         completed = subprocess.CompletedProcess(
-            args=["/usr/bin/psql"], returncode=0, stdout="1\\n", stderr=""
+            args=["/usr/bin/psql"], returncode=0, stdout="1\n", stderr=""
         )
         with patch.object(
             drill, "_psql_executable", return_value="/usr/bin/psql"
