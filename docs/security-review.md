@@ -1,8 +1,15 @@
 # OWASP API Security Review — Synapse Memory 1.5.3 candidate (schema v26)
 
-Assessment baseline against the OWASP API Security Top 10 (2023). This is a
-threat checklist used during hardening, not a claim of certification or
-compliance. Each item maps to the actual control in this repo. This review describes the unmerged 1.5.3 integration candidate at schema v26. Schema v23 remains the subject-erasure trace-scrubbing boundary; v24 adds database-enforced validation for trace metadata on direct runtime SQL writes; v25 makes authentication-audit retries safe after ambiguous commit acknowledgements; v26 adds scheduled physical cleanup of expired API-key recovery envelopes.
+Maintainer-authored assessment of the unmerged 1.5.3 integration candidate
+against the OWASP API Security Top 10 (2023). This is a source-review checklist
+used during hardening, not an independent penetration test, deployment audit,
+certification, or compliance assessment. Each item maps to the actual control
+in this repository; validate the exact deployed commit and configuration
+separately. Schema v23 remains the subject-erasure trace-scrubbing boundary;
+v24 adds database-enforced validation for trace metadata on direct runtime SQL
+writes; v25 makes authentication-audit retries safe after ambiguous commit
+acknowledgements; v26 adds scheduled physical cleanup of expired API-key
+recovery envelopes.
 
 ## PostgreSQL clock authority for rotation recovery deadlines
 
@@ -290,8 +297,11 @@ compliance. Each item maps to the actual control in this repo. This review descr
   and TTL) is protected by `auth:keys:create`; audit export is protected by
   `security:audit:export`. `ttl_days`, `role`, and `scopes` are
   range/allowlist-bounded.
-- **Mass-assignment:** extra body fields are ignored by Pydantic defaults;
-  no endpoint merges raw request dicts into privileged records.
+- **Mass-assignment:** Pydantic extra-field policy is model-specific.
+  Models using the default configuration may ignore unknown fields, while
+  agent-run request/event models configured with `extra=forbid` reject them.
+  Do not infer that every API model rejects unexpected fields. No endpoint
+  merges raw request dictionaries into privileged records.
 
 ## API4 Unrestricted Resource Consumption
 
