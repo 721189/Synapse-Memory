@@ -557,7 +557,7 @@ def postgres_drill(database_url):
     creation_ambiguous = False
     original_pgpass = os.environ.get("PGPASSFILE")
     original_pgpassword = os.environ.get("PGPASSWORD")
-    drop_sql = terminate_sql = create_sql = None
+    drop_sql = terminate_sql = None
     try:
         try:
             import psycopg2  # type: ignore
@@ -585,7 +585,6 @@ def postgres_drill(database_url):
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
             "WHERE datname = '" + target_db + "' AND pid <> pg_backend_pid();"
         )
-        create_sql = 'CREATE DATABASE "' + target_db + '";'
         runtime_database_url = os.environ.get("SYNAPSE_APP_DATABASE_URL", "").strip()
         if not runtime_database_url:
             raise AssertionError(
