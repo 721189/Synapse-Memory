@@ -227,8 +227,7 @@ def test_audit_retry_is_idempotent_when_commit_acknowledgement_is_lost():
 
     # Retrying the exact buffered event must not fail on its existing primary
     # key or create a duplicate.
-    with manager._auth_lock:
-        assert manager._flush_audit_buffer_locked() is True
+    assert manager._flush_audit_buffer() is True
 
     rows = database.execute(
         "SELECT id, metadata_json FROM auth_audit_logs"
@@ -290,8 +289,7 @@ def test_audit_retry_rejects_sqlite_audit_id_collision_with_different_event():
 
     manager = _manager_with_connection(database)
     manager._audit_buffer = [conflicting]
-    with manager._auth_lock:
-        assert manager._flush_audit_buffer_locked() is False
+    assert manager._flush_audit_buffer() is False
 
     assert manager._audit_buffer == [conflicting]
     stored = database.execute(
@@ -342,8 +340,7 @@ def test_audit_retry_rejects_sqlite_audit_row_linked_to_key_operation():
 
     manager = _manager_with_connection(database)
     manager._audit_buffer = [buffered]
-    with manager._auth_lock:
-        assert manager._flush_audit_buffer_locked() is False
+    assert manager._flush_audit_buffer() is False
 
     assert manager._audit_buffer == [buffered]
     stored = database.execute(
