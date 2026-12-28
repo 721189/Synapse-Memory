@@ -19,8 +19,14 @@ A clear and concise description of what you expected to happen.
 
 ## Environment
 - OS: [e.g. Linux]
-- Python version: [e.g. 3.10]
-- Library version: [e.g. 0.1.0]
+- Python version: [e.g. 3.10 / 3.11 / 3.12]
+- Synapse SDK version: [e.g. 1.5.2; include source commit if installed editable]
+- Engine/gateway image tag (if applicable):
+- Storage backend: [SQLite / PostgreSQL + pgvector]
+- Embedding provider/model:
+- Deployment: [local / Docker Compose / Helm / other]
 
 ## Additional context
-Add any other context about the problem here.
+Add any other context about the problem here. Include relevant redacted logs and the request ID.
+
+**Do not include** API keys, passwords, database URLs, Fernet/KMS keys, raw customer prompts, memory content, or unredacted production data. Replace secrets and personal data with clearly marked placeholders.
