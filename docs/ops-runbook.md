@@ -165,8 +165,11 @@ replacement credential may confirm. The confirmation transaction revokes the
 old key and writes its audit event. If the prepare response is lost, retry the
 same request with the same idempotency key to recover the same replacement
 secret for up to 24 hours. An unconfirmed replacement is short-lived and is
-revoked after its recovery deadline; the old key remains active. The engine's
-background cleanup runs immediately at startup and every five minutes, in
+revoked after its recovery deadline; the old key remains active. PostgreSQL
+rotation-confirmation and retry decisions use the database clock, not the API
+replica clock. Keep the database clock synchronized and investigate any
+clock-skew alarms; a deadline that PostgreSQL considers expired is final.
+The engine's background cleanup runs immediately at startup and every five minutes, in
 bounded batches, clearing expired CREATE envelopes and expiring pending
 rotation replacements with an audit event in the same transaction. During an
 engine outage, or when a backlog exceeds the per-cycle cap, expired ciphertext
