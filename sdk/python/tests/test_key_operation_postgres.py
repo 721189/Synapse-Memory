@@ -715,6 +715,154 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             2,
         )
 
+    def test_rotation_confirmation_uses_database_clock_when_app_clock_is_behind(self):
+        created = self._create("postgres-create-before-clock-skew-confirm-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-clock-skew-confirm-0001",
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "UPDATE public.auth_key_operations "
+                    "SET secret_expires_at = EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) - 1 "
+                    "WHERE operation_id = %s",
+                    (pending["operation_id"],),
+                )
+                self.assertEqual(cur.rowcount, 1)
+            conn.commit()
+        finally:
+            conn.close()
+
+        confirm = {
+            "operation_id": pending["operation_id"],
+            "replacement_key_id": replacement_id,
+            "replacement_key_hash": SecurityManager.hash_secret(pending["api_key"]),
+            "organization_id": self.organization_id,
+            "tenant_id": self.tenant_id,
+            "route": "/api/auth/keys/operations/confirm",
+        }
+        # Simulate a replica whose wall clock is far behind PostgreSQL.
+        # The database must still reject confirmation after its recovery deadline.
+        with patch("synapse_memory.core.auth.time.time", return_value=0.0):
+            result = self.manager.confirm_api_key_rotation_operation(**confirm)
+
+        self.assertEqual(result["status"], "EXPIRED")
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual(
+            {row[0]: row[1] for row in states},
+            {old["key_id"]: 1, replacement_id: 0},
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+                (pending["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT outcome FROM public.auth_audit_logs WHERE operation_id = %s "
+                "AND action = 'API_KEY_ROTATE' ORDER BY timestamp",
+                (pending["operation_id"],),
+            )[-1][0],
+            "API_KEY_ROTATE:EXPIRED",
+        )
+
+    def test_pending_rotation_retry_expires_using_database_clock_when_app_clock_is_behind(self):
+        created = self._create("postgres-create-before-clock-skew-retry-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        idem = "postgres-clock-skew-retry-0001"
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key=idem,
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, None, system_scope=True)
+                cur.execute(
+                    "UPDATE public.auth_key_operations "
+                    "SET secret_expires_at = EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) - 1 "
+                    "WHERE operation_id = %s",
+                    (pending["operation_id"],),
+                )
+                self.assertEqual(cur.rowcount, 1)
+            conn.commit()
+        finally:
+            conn.close()
+
+        with patch("synapse_memory.core.auth.time.time", return_value=0.0):
+            with self.assertRaises(APIKeyOperationRecoveryExpired):
+                self.manager.rotate_api_key_operation(
+                    old=old_record,
+                    actor_key_id=self.actor_key_id,
+                    idempotency_key=idem,
+                    route="/api/auth/keys/rotate",
+                )
+
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+                (pending["operation_id"],),
+            )[0][0],
+            "EXPIRED",
+        )
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual(
+            {row[0]: row[1] for row in states},
+            {old["key_id"]: 1, replacement_id: 0},
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s "
+                "AND outcome = 'API_KEY_ROTATE:EXPIRED'",
+                (pending["operation_id"],),
+            )[0][0],
+            1,
+        )
+
     def test_periodic_purge_clears_abandoned_create_envelope_without_retry(self):
         first = self._create("postgres-abandoned-create-envelope-purge-0001")
         conn = psycopg2.connect(self.admin_url)
