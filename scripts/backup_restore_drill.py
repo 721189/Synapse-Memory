@@ -661,7 +661,6 @@ def postgres_drill(database_url):
         assert os.path.getsize(dump) > 0, "pg_dump produced an empty file"
 
         print("[postgres] creating disposable target database " + target_db)
-        create_sql = 'CREATE DATABASE "' + target_db + '";'
         try:
             _create_postgres_scratch_database(source_dsn, target_db, pg_env)
             target_created = True
