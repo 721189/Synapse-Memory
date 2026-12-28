@@ -229,7 +229,7 @@ class TestBackupRestoreDrill(unittest.TestCase):
         connection.close.assert_called_once()
 
     def test_postgres_scratch_create_uses_autocommit_helper_and_verifies_catalog(self):
-        target = "synapse_drill_restore_" + ("g" * 32)
+        target = "synapse_drill_restore_" + ("f" * 32)
         pg_env = {"PGPASSFILE": "/tmp/pgpass"}
         with patch.object(
             drill, "_postgres_database_exists", side_effect=[False, True]
