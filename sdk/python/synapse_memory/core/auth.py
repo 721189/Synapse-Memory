@@ -35,6 +35,10 @@ class APIKeyOperationOutcomeUnknown(RuntimeError):
     """The commit outcome could not be resolved; retry with the same idempotency key."""
 
 
+class AuditPersistenceError(RuntimeError):
+    """A fail-closed audit event could not be committed to durable storage."""
+
+
 def _safe_error_type(error: BaseException) -> str:
     """Return only an exception class label; messages may contain secrets or data."""
     name = type(error).__name__
@@ -3357,13 +3361,13 @@ class SecurityManager:
             if has_pending and not self._flush_audit_buffer(connection=connection):
                 with self._auth_lock:
                     self._audit_buffer.append(record)
-                raise RuntimeError(
+                raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
                 )
             if not self._persist_audit_batch([record], connection):
                 with self._auth_lock:
                     self._audit_buffer.append(record)
-                raise RuntimeError(
+                raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
                 )
         elif should_flush:
@@ -3561,7 +3565,7 @@ class SecurityManager:
             if getattr(self, "fail_closed", False):
                 # The event remains queued for retry, but a strict deployment
                 # must not return success when it cannot commit the audit row.
-                raise RuntimeError(
+                raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
                 ) from None
             return False
