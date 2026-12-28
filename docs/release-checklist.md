@@ -24,6 +24,23 @@ tests for the exact release commit must pass.
 
 Current published/candidate distinction: the published Python SDK remains **1.5.2**. PR #155 is an unpublished **1.5.3** integration candidate at **schema v26**; it remains draft pending independent security review and exact-head CI. Do not use the candidate schema number as evidence that a published 1.5.2 deployment is already on v26.
 
+## Independent version tracks
+
+| Surface | Published/default state | Release source |
+|---|---|---|
+| Python SDK / PyPI `synapse-memory-engine` | 1.5.2 published; 1.5.3 candidate unpublished | `sdk/python/pyproject.toml` and matching runtime/client/OpenAPI metadata |
+| HTTP API compatibility | v1 | FastAPI contract |
+| Gateway Node package | 1.3.1 | `package.json` |
+| Engine and gateway image defaults | v1.3.1 | Compose and Helm image defaults |
+| Helm chart | 0.3.0; appVersion 1.3.1 | `deploy/helm-chart/Chart.yaml` |
+| Database schema | v26 in the candidate branch | `CURRENT_SCHEMA_VERSION` and ordered forward-only migrations |
+
+An SDK-only PyPI release does not automatically publish or retag the Node
+gateway, engine/gateway images, or Helm chart. Verify each surface against its
+own source of truth; do not force unrelated version tracks to share one number.
+The SDK release tag must match the Python SDK version exactly. Image and chart
+versions change only when their respective artifacts are intentionally released.
+
 ## Steps
 
 1. **CI green on the exact commit.** Every job in *Synapse CI/CD Matrix
