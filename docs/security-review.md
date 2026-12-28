@@ -78,8 +78,9 @@ compliance. Each item maps to the actual control in this repo. This review descr
   deployments.
 - **Failure behavior:** if connection acquisition, insert, or commit fails, the
   event remains queued in the in-process retry buffer and the strict-mode call
-  raises a typed persistence error. The API maps it to a sanitized HTTP 503;
-  the request is not acknowledged as successful. The queued copy is not itself crash-durable: a process loss before
+  raises a typed persistence error. The API maps it to a sanitized HTTP 503.
+  For audit calls made after a memory-store mutation, that mutation may already
+  have committed; the 503 therefore reports an unknown outcome, not rollback. The queued copy is not itself crash-durable: a process loss before
   a successful commit can still lose an in-flight event.
 - **Connection ownership:** database-backed API-key validation passes its
   already checked-out auth connection to the audit flush. This avoids acquiring
