@@ -3093,8 +3093,7 @@ class SecurityManager:
         rows are the security event record.
         """
         try:
-            with self._auth_lock:
-                self._flush_audit_buffer_locked()
+            self._flush_audit_buffer()
         except Exception:  # pragma: no cover - shutdown must never raise
             pass
         with self._auth_lock:
