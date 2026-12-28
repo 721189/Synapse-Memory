@@ -519,3 +519,36 @@ def test_fail_closed_audit_reuses_caller_connection_without_pool_checkout():
     assert manager._audit_buffer == []
     assert connection.fake_cursor.rows[0][0] == event_id
     assert returned == []
+
+
+def test_fail_closed_audit_database_io_does_not_hold_auth_state_lock():
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+
+    class LockCheckingConnection(FakeConnection):
+        def __init__(self):
+            super().__init__()
+            self.auth_lock_was_available_during_commit = False
+
+        def commit(self):
+            acquired = manager._auth_lock.acquire(timeout=1)
+            self.auth_lock_was_available_during_commit = acquired
+            if acquired:
+                manager._auth_lock.release()
+            super().commit()
+
+    connection = LockCheckingConnection()
+    event_id = manager._log_audit(
+        "key-1",
+        "tenant-a",
+        "/api/memories",
+        "AUTH_CHECK",
+        "ALLOWED",
+        None,
+        connection=connection,
+    )
+
+    assert connection.committed is True
+    assert connection.auth_lock_was_available_during_commit is True
+    assert manager._audit_buffer == []
+    assert connection.fake_cursor.rows[0][0] == event_id
