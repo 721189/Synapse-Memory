@@ -454,25 +454,30 @@ def _postgres_database_exists(source_dsn, target_db, pg_env):
     if not re.fullmatch(r"synapse_drill_restore_[0-9a-f]{32}", target_db):
         raise ValueError("refusing to inspect an invalid PostgreSQL drill target database name")
     query = (
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database "
-        "WHERE datname = '" + target_db + "')"
+        "SELECT 1 FROM pg_catalog.pg_database "
+        "WHERE datname = '" + target_db + "' LIMIT 1"
     )
     result = subprocess.run(
         [
-            _psql_executable(), "-w", "-d", source_dsn, "-At",
-            "-v", "ON_ERROR_STOP=1", "-c", query,
+            _psql_executable(), "-X", "-w", "-d", source_dsn,
+            "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query,
         ],
         capture_output=True,
         text=True,
         check=True,
         env=pg_env,
     )  # nosec B603 - fixed executable/SQL, shell=False, sanitized DSN
-    value = result.stdout.strip().lower()
-    if value in ("t", "true", "1"):
+    value = result.stdout.strip()
+    if value == "1":
         return True
-    if value in ("f", "false", "0"):
+    if value == "":
         return False
-    raise RuntimeError("could not determine whether the PostgreSQL scratch database exists")
+    # Query output should be exactly one scalar or empty. Do not surface
+    # unexpected output that could contain deployment-specific details.
+    raise RuntimeError(
+        "could not determine whether the PostgreSQL scratch database exists "
+        "(unexpected catalog-query output)"
+    )
 
 
 class _ScratchDatabaseCreationAmbiguous(RuntimeError):
