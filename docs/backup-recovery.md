@@ -96,7 +96,19 @@ Use synthetic tenant and subject IDs in a drill, never production subject identi
 
 ### Content encryption key
 
-Follow the encryption-key rotation procedure supported by the deployed release. Do not remove the old key until all data and backups requiring it have been migrated or expired under the approved recovery policy. Never assume that changing an environment variable re-encrypts stored data.
+**A built-in content-key rotation/re-encryption workflow is not currently
+implemented.** Do not set an assumed `SYNAPSE_ENCRYPTION_KEY_NEXT` variable or
+remove/replace the active `SYNAPSE_ENCRYPTION_KEY` as a rotation procedure.
+The `SYNAPSE_ENCRYPTION_KEYS` setting is not MultiFernet in the current
+memory-store decrypt path: the provider selects only the first configured key,
+and additional values are not tried to decrypt existing ciphertext.
+
+For now, preserve the exact active key in protected secret custody and restore
+it unchanged with the corresponding database. A key change without a reviewed,
+tested, forward-only re-encryption migration can make existing ciphertext
+unreadable. Treat content-key rotation as a release blocker for any environment
+that requires periodic rotation until a supported migration tool and recovery
+procedure are implemented and validated on a disposable restore.
 
 ### Receipt-signing key
 
