@@ -863,6 +863,50 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             1,
         )
 
+    def test_pending_rotation_recovery_uses_database_clock_when_app_clock_is_ahead(self):
+        created = self._create("postgres-create-before-clock-skew-recovery-0001")
+        old = created["result"]
+        old_record = {
+            "key_id": old["key_id"],
+            "organization_id": self.organization_id,
+            "project_id": old["project_id"],
+            "tenant_id": self.tenant_id,
+            "name": old["name"],
+            "scopes": old["scopes"],
+            "role": old["role"],
+            "is_active": True,
+            "expires_at": old["expires_at"],
+            "owner_id": self.actor_key_id,
+        }
+        idem = "postgres-clock-skew-recovery-0001"
+        pending = self.manager.rotate_api_key_operation(
+            old=old_record,
+            actor_key_id=self.actor_key_id,
+            idempotency_key=idem,
+            route="/api/auth/keys/rotate",
+        )
+
+        # Simulate an application replica whose wall clock is far ahead. The
+        # PostgreSQL lookup/expiry path still sees the envelope as valid.
+        with patch("synapse_memory.core.auth.time.time", return_value=4_000_000_000.0):
+            replay = self.manager.rotate_api_key_operation(
+                old=old_record,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=idem,
+                route="/api/auth/keys/rotate",
+            )
+
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["operation_id"], pending["operation_id"])
+        self.assertEqual(replay["api_key"], pending["api_key"])
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+                (pending["operation_id"],),
+            )[0][0],
+            "PENDING_CONFIRMATION",
+        )
+
     def test_periodic_purge_clears_abandoned_create_envelope_without_retry(self):
         first = self._create("postgres-abandoned-create-envelope-purge-0001")
         conn = psycopg2.connect(self.admin_url)
