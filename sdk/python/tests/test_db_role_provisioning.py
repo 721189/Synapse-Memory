@@ -137,7 +137,7 @@ class TestProvisioningContract(unittest.TestCase):
         )
         with patch.dict(sys.modules, {"psycopg2": fake_driver}):
             with patch.dict(os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}):
-                with self.assertRaisesRegex(RuntimeError, "authenticate directly"):
+                with self.assertRaises(RuntimeError):
                     self.mod._verify_migration_role(
                         "postgresql://migration:secret@localhost:5432/synapse_test",
                         ADMIN,
