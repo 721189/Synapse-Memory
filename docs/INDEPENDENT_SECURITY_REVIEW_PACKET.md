@@ -201,3 +201,14 @@ Please attach a report containing:
 | Licensing | Pending | Pending | Pending | Pending |
 
 **Current state:** all sign-off rows are intentionally pending. Maintainer-authored tests and CI do not satisfy independent review. Keep PR #155 in draft and do not merge, tag or publish until the required approvals and release gates are explicitly completed.
+
+
+## 10. Current candidate verification snapshot
+
+Candidate source/test head: `03f399711adc5087d39fc7d5f303627bca5e4595`.
+
+The exact-head required CI completed with 21 successful checks, two policy-skipped retrieval-evaluation jobs, and zero failures. Test counts were Python 3.10 `841 passed, 125 skipped, 90 subtests`; Python 3.11 and 3.12 `858 passed, 124 skipped, 90 subtests` each; PostgreSQL integration `124 passed, 1 skipped, 31 subtests`. The test set now explicitly includes the destructive action audit resource/route minimization test, SQLite delete/retract/clear rollback tests, trace-delete rollback, and the live PostgreSQL runtime-role signed-context test.
+
+The main matrix is [run 52833105584](https://github.com/721189/Synapse-Memory/actions/runs/52833105584); the SDK/distribution and dependency-license workflow is [run 52833105577](https://github.com/721189/Synapse-Memory/actions/runs/52833105577); MCP metadata validation is [run 52833105576](https://github.com/721189/Synapse-Memory/actions/runs/52833105576). The dependency-license inventory is [artifact 18273884031](https://github.com/721189/Synapse-Memory/actions/runs/52833105577/artifacts/18273884031), SHA-256 `3717fac1c3b93164f159f113cf7281bd8060d4d98234087a0a03b3e35bc25bc8`.
+
+The two retrieval-evaluation jobs were skipped by workflow policy. These automated checks are not independent assurance. All reviewer sign-off rows remain pending; keep PR #155 in draft and do not merge, tag or publish until review findings and the stated privacy, operations, licensing and maintainer approval gates are resolved.

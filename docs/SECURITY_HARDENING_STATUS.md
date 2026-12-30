@@ -138,3 +138,27 @@ Regression coverage includes successful delete/retract/clear audit commits, call
 These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer for ordinary authentication/security events remains process-local and can lose a failed event if the process exits before retry. The five destructive action paths documented above now write their action evidence inside the domain mutation transaction; this narrower guarantee does not make the general authentication-audit buffer durable. Content encryption-key re-encryption/rotation, receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval remain open.
 
 PR #155 remains open and draft. No merge, tag, SDK 1.5.3 publication or MCP publication is authorized by this verification.
+
+
+### Exact-head verification — 2026-12-31
+
+Source/test head: `03f399711adc5087d39fc7d5f303627bca5e4595`.
+
+All required checks on this exact head completed with **21 successes, 2 policy skips, and 0 failures**. The measured retrieval benchmark and semantic retrieval/packing evaluation were skipped and are not counted as passes.
+
+Test evidence:
+- Python 3.10: `841 passed, 125 skipped, 90 subtests passed`.
+- Python 3.11: `858 passed, 124 skipped, 90 subtests passed`.
+- Python 3.12: `858 passed, 124 skipped, 90 subtests passed`.
+- PostgreSQL integration: `124 passed, 1 skipped, 31 subtests passed`.
+
+All three Python lint/type-check jobs passed. Node 20/22, standard Compose smoke, split-image Compose smoke and both image scans, Docker validation, Helm, production startup guard, secret scan, reliability fault injection, version consistency, SDK wheel/erasure CLI smoke, SDK Apache-2.0 metadata, official MCP publisher validation, and the resolved dependency-license inventory passed.
+
+Workflow evidence:
+- Synapse CI/CD Matrix Pipeline — [run 52833105584](https://github.com/721189/Synapse-Memory/actions/runs/52833105584): success.
+- License and SDK Distribution Check — [run 52833105577](https://github.com/721189/Synapse-Memory/actions/runs/52833105577): success.
+- MCP Registry metadata validation — [run 52833105576](https://github.com/721189/Synapse-Memory/actions/runs/52833105576): success.
+
+The resolved dependency-license inventory is [artifact 18273884031](https://github.com/721189/Synapse-Memory/actions/runs/52833105577/artifacts/18273884031), SHA-256 `3717fac1c3b93164f159f113cf7281bd8060d4d98234087a0a03b3e35bc25bc8`.
+
+This establishes automated engineering validation for the exact source/test candidate only. It does not satisfy independent human security review, privacy/legal review, operations/recovery acceptance, licensing sign-off, or maintainer release approval. Any subsequent source/test change requires fresh exact-head verification.
