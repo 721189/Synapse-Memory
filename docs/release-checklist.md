@@ -121,7 +121,13 @@ independent of the implementation author:
 - **Operations review:** verify production migrate-then-run deployment with
   DML-only runtime credentials, secret custody and recovery, PostgreSQL backup/
   restore and erasure drills, incident procedures, receipt/key retention, and
-  approved restore/rollback procedures.
+  approved restore/rollback procedures. Confirm every engine replica is
+  scraped and alerting is configured for partial/failed erasure outcomes,
+  audit-persistence failures, stale recovery-purge success timestamps, and
+  saturated purge cycles. The current content-encryption key has no built-in
+  re-encryption/rotation workflow: environments requiring periodic rotation
+  are blocked until a separately reviewed workflow is delivered. Receipt and
+  tombstone retention also requires an approved policy before client onboarding.
 - **License review:** obtain qualified approval for the exact SDK/image artifacts
   and required notices. The all-extras inventory includes optional CUDA/NVIDIA
   components with metadata labels requiring manual review; the standard SDK
