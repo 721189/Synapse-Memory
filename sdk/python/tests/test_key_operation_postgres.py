@@ -97,6 +97,8 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         self.organization_id = "org_keyops_" + suffix
         self.tenant_id = "tenant_keyops_" + suffix
         self.actor_key_id = "actor_keyops_" + suffix
+        self.extra_organization_ids = set()
+        self.extra_tenant_ids = set()
 
     def tearDown(self):
         conn = psycopg2.connect(self.admin_url)
@@ -105,21 +107,21 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 # FORCE RLS applies to the migration/table owner too. Test
                 # maintenance must use the same signed, transaction-local
                 # organization context as production function calls.
-                # This helper performs isolated test-fixture cleanup across auth tables
-                # whose RLS scopes differ (organization vs tenant).
                 self.manager._set_auth_context(cur, None, system_scope=True)
-                cur.execute(
-                    "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
-                    (self.tenant_id,),
-                )
-                cur.execute(
-                    "DELETE FROM public.auth_key_operations WHERE organization_id = %s",
-                    (self.organization_id,),
-                )
-                cur.execute(
-                    "DELETE FROM public.api_keys WHERE organization_id = %s",
-                    (self.organization_id,),
-                )
+                for tenant_id in {self.tenant_id, *self.extra_tenant_ids}:
+                    cur.execute(
+                        "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
+                        (tenant_id,),
+                    )
+                for organization_id in {self.organization_id, *self.extra_organization_ids}:
+                    cur.execute(
+                        "DELETE FROM public.auth_key_operations WHERE organization_id = %s",
+                        (organization_id,),
+                    )
+                    cur.execute(
+                        "DELETE FROM public.api_keys WHERE organization_id = %s",
+                        (organization_id,),
+                    )
             conn.commit()
         finally:
             conn.close()
@@ -2381,6 +2383,121 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
                 "SELECT count(*) FROM public.auth_audit_logs "
                 "WHERE operation_id = %s AND action = 'API_KEY_CREATE'",
                 (created["operation_id"],),
+            )[0][0],
+            1,
+        )
+
+    def test_signed_runtime_context_cannot_cross_org_keys_or_tenant_audit_operations(self):
+        """Valid A context still cannot read, revoke, or prune B's auth evidence."""
+        own = self._create("postgres-signed-context-own-org-0001")
+        other_org = "org_keyops_other_" + uuid.uuid4().hex
+        other_tenant = "tenant_keyops_other_" + uuid.uuid4().hex
+        other_actor = "actor_keyops_other_" + uuid.uuid4().hex
+        self.extra_organization_ids.add(other_org)
+        self.extra_tenant_ids.add(other_tenant)
+        other = self.manager.create_api_key_operation(
+            name="postgres-cross-org-lifecycle-test",
+            organization_id=other_org,
+            project_id="project_" + other_org,
+            tenant_id=other_tenant,
+            scopes=["memories:read"],
+            role="developer",
+            ttl_days=30,
+            owner_id=other_actor,
+            actor_key_id=other_actor,
+            idempotency_key="postgres-cross-org-audit-proof-" + uuid.uuid4().hex,
+            route="/api/auth/keys/create",
+        )
+        own_key_id = own["result"]["key_id"]
+        other_key_id = other["result"]["key_id"]
+
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                # This valid signature authorizes exactly our organization.
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "SELECT key_id FROM public.synapse_auth_list_keys(%s)",
+                    (self.organization_id,),
+                )
+                own_visible = {row[0] for row in cur.fetchall()}
+                self.assertIn(own_key_id, own_visible)
+                self.assertNotIn(other_key_id, own_visible)
+
+                # The same signed assertion cannot be redirected to another
+                # organization by changing a function argument.
+                cur.execute(
+                    "SELECT key_id FROM public.synapse_auth_list_keys(%s)",
+                    (other_org,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (other_key_id,),
+                )
+                self.assertFalse(bool(cur.fetchone()[0]))
+            conn.commit()
+
+            with conn.cursor() as cur:
+                # Audit policies are tenant-scoped rather than organization-
+                # scoped. A valid tenant-A signature must not reveal tenant B.
+                self.manager._set_auth_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT tenant_id FROM public.auth_audit_logs"
+                )
+                visible_tenants = {row[0] for row in cur.fetchall()}
+                self.assertTrue(visible_tenants)
+                self.assertEqual(visible_tenants, {self.tenant_id})
+
+                # Even though B's rows are older than this deliberately future
+                # cutoff, the SECURITY DEFINER prune function must delete zero
+                # rows when called with a different tenant than the signed one.
+                cur.execute(
+                    "SELECT public.synapse_auth_prune_audit_logs(%s, %s)",
+                    (other_tenant, time.time() + 86400),
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+            conn.commit()
+        finally:
+            conn.close()
+
+        read_rows = self.manager.get_audit_logs(tenant_id=self.tenant_id)
+        export_rows = self.manager.export_audit_logs(tenant_id=self.tenant_id)
+        self.assertTrue(read_rows)
+        self.assertTrue(export_rows)
+        self.assertTrue(all(row["tenant_id"] == self.tenant_id for row in read_rows))
+        self.assertTrue(all(row["tenant_id"] == self.tenant_id for row in export_rows))
+
+        # The normal tenant-A prune path succeeds and records its own actor;
+        # the cross-tenant B event remains present and the B key stays active.
+        deleted = self.manager.prune_audit_logs(
+            older_than_seconds=0,
+            tenant_id=self.tenant_id,
+            actor_key_id=self.actor_key_id,
+            route="/test/signed-tenant-audit-prune",
+        )
+        self.assertGreaterEqual(deleted, 1)
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+                (other_key_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE tenant_id = %s AND action = 'API_KEY_CREATE'",
+                (other_tenant,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE tenant_id = %s AND action = 'AUDIT_RETENTION_PRUNE' "
+                "AND key_id = %s",
+                (self.tenant_id, self.actor_key_id),
             )[0][0],
             1,
         )
