@@ -2927,6 +2927,7 @@ class PGVectorMemoryStore:
             if audit_callback is not None:
                 raise
             self._handle_db_error("delete_memory", exc)
+            raise
         finally:
             self._return_connection(conn)
 
