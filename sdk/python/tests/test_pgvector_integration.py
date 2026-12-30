@@ -2789,7 +2789,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     actor_key_id=None,
                     tenant_id=self.TENANT_A,
                     action="MEMORY_ROW_DELETE",
-                    resource="rt_a1",
+                    resource="memory",
                     status="SUCCESS",
                     route=route,
                     force_flush=True,
@@ -2814,7 +2814,7 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                     rows = cur.fetchall()
                 self.assertEqual(rows, [(
                     "MEMORY_ROW_DELETE",
-                    "MEMORY_ROW_DELETE:SUCCESS:rt_a1",
+                    "MEMORY_ROW_DELETE:SUCCESS:memory",
                     self.TENANT_A,
                 )])
             finally:

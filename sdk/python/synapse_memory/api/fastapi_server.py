@@ -1926,7 +1926,9 @@ def _transactional_action_audit_callback(
                 action=action,
                 resource=resource,
                 status=status_value,
-                route=request.url.path if request is not None else "/",
+                # Persist FastAPI's route template, not the concrete request URL,
+                # which may contain a memory or run identifier.
+                route=getattr(request.scope.get("route"), "path", "/") if request is not None else "/",
                 client_ip=request.client.host if request is not None and request.client else None,
                 force_flush=True,
                 connection=connection,
@@ -1960,7 +1962,7 @@ def delete_agent_run(
             effective_tenant,
             run_id,
             audit_callback=_transactional_action_audit_callback(
-                request, principal, effective_tenant, "AGENT_RUN_DELETE", run_id,
+                request, principal, effective_tenant, "AGENT_RUN_DELETE", "agent_run",
                 lambda was_deleted: "DELETED" if was_deleted else "NOT_FOUND",
             ),
         )
@@ -2019,7 +2021,7 @@ def delete_memory(
             memory_id,
             tenant_id=effective_tenant,
             audit_callback=_transactional_action_audit_callback(
-                request, principal, effective_tenant, "MEMORY_ROW_DELETE", memory_id,
+                request, principal, effective_tenant, "MEMORY_ROW_DELETE", "memory",
                 lambda was_deleted: "SUCCESS" if was_deleted else "NOT_FOUND",
             ),
         )
@@ -2068,7 +2070,7 @@ def retract_memory(
             tenant_id=effective_tenant,
             reason=payload.reason,
             audit_callback=_transactional_action_audit_callback(
-                request, principal, effective_tenant, "MEMORY_RETRACT", memory_id, "SUCCESS",
+                request, principal, effective_tenant, "MEMORY_RETRACT", "memory", "SUCCESS",
             ),
         )
     except Exception as exc:

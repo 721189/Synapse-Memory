@@ -2753,6 +2753,9 @@ class PGVectorMemoryStore:
                 return changed
         except Exception as e:
             conn.rollback()
+            if audit_callback is not None:
+                # Preserve the audit failure so the API can classify it correctly.
+                raise
             self._handle_db_error("retract_memory", e)
             raise
         finally:

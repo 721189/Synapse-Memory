@@ -28,14 +28,15 @@ def test_memory_delete_and_action_audit_commit_in_one_sqlite_transaction(tmp_pat
     manager = SecurityManager(db_path=db_path, fail_closed=True)
     tenant = "transactional_tenant"
 
-    store.insert_memory(_memory("transactional-memory", tenant))
+    memory_id = "m" * 128
+    store.insert_memory(_memory(memory_id, tenant))
 
     def write_audit(connection, deleted):
         assert manager.log_audit_action(
             actor_key_id=None,
             tenant_id=tenant,
             action="MEMORY_ROW_DELETE",
-            resource="transactional-memory",
+            resource="memory",
             status="SUCCESS" if deleted else "NOT_FOUND",
             force_flush=True,
             connection=connection,
@@ -43,12 +44,12 @@ def test_memory_delete_and_action_audit_commit_in_one_sqlite_transaction(tmp_pat
         )
 
     store.delete_memory(
-        "transactional-memory",
+        memory_id,
         tenant_id=tenant,
         audit_callback=write_audit,
     )
 
-    assert store.get_memory_by_id("transactional-memory", tenant_id=tenant) is None
+    assert store.get_memory_by_id(memory_id, tenant_id=tenant) is None
     conn = sqlite3.connect(db_path)
     try:
         rows = conn.execute(
@@ -59,7 +60,7 @@ def test_memory_delete_and_action_audit_commit_in_one_sqlite_transaction(tmp_pat
         assert len(rows) == 1
         assert rows[0] == (
             "MEMORY_ROW_DELETE",
-            "MEMORY_ROW_DELETE:SUCCESS:transactional-memory",
+            "MEMORY_ROW_DELETE:SUCCESS:memory",
             tenant,
         )
     finally:
