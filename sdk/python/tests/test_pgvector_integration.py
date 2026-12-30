@@ -1084,6 +1084,70 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             finally:
                 restore.close()
 
+    def test_runtime_startup_rejects_comment_stuffed_v24_metadata_guard(self):
+        # A trigger function body must be verified, not accepted because
+        # security-related identifiers happen to appear in SQL comments.
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE OR REPLACE FUNCTION public.synapse_validate_agent_run_event_metadata()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog
+                    AS $tampered_metadata_guard$
+                    BEGIN
+                        -- session_user::text <>
+                        -- session_user::text <> '{self.runtime_role}'
+                        -- public.synapse_tenant_context_valid(NEW.tenant_id::text)
+                        -- public.synapse_json_has_duplicate_object_keys(v_document)
+                        -- pg_catalog.octet_length
+                        -- memory_evidence
+                        -- FROM public.memories AS m
+                        -- m.tenant_id::text = NEW.tenant_id::text
+                        -- RETURN NEW
+                        RETURN NEW;
+                    END;
+                    $tampered_metadata_guard$;
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "PostgreSQL initialization failed"
+            ):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            from synapse_memory.core.migrations_v24 import (
+                m24_trace_metadata_guard_postgres,
+            )
+
+            restore = psycopg2.connect(self.admin_url)
+            try:
+                with restore.cursor() as cur:
+                    m24_trace_metadata_guard_postgres(
+                        cur,
+                        expected_admin_role=self.admin_role,
+                        runtime_role=self.runtime_role,
+                    )
+                restore.commit()
+            except Exception:
+                restore.rollback()
+                raise
+            finally:
+                restore.close()
+
     def test_runtime_startup_refuses_disabled_v24_trace_metadata_guard(self):
         # A migration can succeed and the trigger can later be disabled by
         # privileged database maintenance. Runtime startup must detect that
