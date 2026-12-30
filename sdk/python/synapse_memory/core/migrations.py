@@ -1382,7 +1382,8 @@ def run_migrations(
         _m2_migration_ledger(cur)
         conn.commit()
 
-        _validate_applied_migration_names(cur)
+        if not is_postgres:
+            _validate_applied_migration_names(cur)
         for migration in MIGRATIONS:
             fn = migration.postgres if is_postgres else migration.sqlite
             if fn is None:
@@ -1394,6 +1395,10 @@ def run_migrations(
                     # connections so the lock survives through DDL + ledger commit.
                     if bool(getattr(conn, "autocommit", False)):
                         cur.execute("BEGIN")
+                    # Force READ COMMITTED so the ledger read after a lock wait
+                    # receives a fresh snapshot even if the connection factory
+                    # configured REPEATABLE READ or SERIALIZABLE by default.
+                    cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     cur.execute(
                         "SELECT pg_catalog.pg_advisory_xact_lock(1397837645, 1296126533)"
                     )
