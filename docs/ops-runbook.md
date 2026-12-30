@@ -42,7 +42,7 @@ Every PostgreSQL API process verifies the applied schema ledger, signed tenant R
 | `GET /liveness` | engine | Process alive. DB-independent — stays OK during a DB outage. K8s `livenessProbe`. |
 | `GET /readiness` | engine | DB + auth usable. 503 when pgvector is down. K8s `readinessProbe`; compose `healthcheck`. |
 | `GET /health` | engine | Telemetry: backend, HNSW, RLS mode, memory count, provider. 503 when DB offline. |
-| `GET /metrics` | engine | Prometheus text: requests, latency p50/p95, auth/429, ingest/retrieval, pool, packed tokens, `synapse_rate_limit_backend{backend="redis"|"in-process"}`. |
+| `GET /metrics` | engine | Prometheus text: requests, latency p50/p95, auth/429, ingest/retrieval, pool, erasure outcomes, audit-persistence failures, recovery-purge runs/envelopes, last successful purge, packed tokens, and rate-limit backend. |
 | `GET /api/health` | gateway | Gateway liveness. K8s `livenessProbe`. |
 | `GET /api/ready` | gateway | 503 until engine + auth are healthy. K8s `readinessProbe`; compose `healthcheck`. |
 
