@@ -37,10 +37,11 @@ To help us triage and resolve the issue quickly, please include:
 ## Security Architecture & Best Practices
 
 1. **Cryptographic Key Management**:
-   - Never commit `SYNAPSE_ENCRYPTION_KEY` to source control.
-   - Use dedicated KMS/Vault providers (AWS KMS, GCP Cloud KMS, HashiCorp Vault) to inject 32-byte Fernet keys into containers at runtime.
-   - Ensure secure file permissions (`chmod 600 .synapse_key`) when using local filesystem fallback keys.
-   - Back up the key separately from data; key loss = unrecoverable ciphertext (see `docs/backup-recovery.md`).
+   - Never commit `SYNAPSE_ENCRYPTION_KEY` or other encryption secrets to source control.
+   - Production processes (`NODE_ENV=production`) fail closed unless an explicit encryption key is supplied through `SYNAPSE_ENCRYPTION_KEYS`, `SYNAPSE_ENCRYPTION_KEY`, `SYNAPSE_ENCRYPTION_KEY_B64_FILE`, or a configured KMS provider. An empty or unreadable configured key file is a startup error; production never reads or generates the local `.synapse_key` development fallback.
+   - The implemented KMS loader hooks are AWS KMS and HashiCorp Vault; a controlled secret-file loader is also available. Install the corresponding optional provider dependency and validate its credentials/permissions during deployment.
+   - The local `SYNAPSE_KEY_FILE` / `.synapse_key` fallback is development-only. Restrict its permissions (`chmod 600`) and persist it across development restarts.
+   - Back up production key material separately from data; key loss can make ciphertext unrecoverable (see `docs/backup-recovery.md`).
 2. **Multi-Tenant Memory Isolation (PostgreSQL â€” proven, not assumed)**:
    - In shared cluster deployments, always enforce tenant boundary verification in API gateways.
    - The engine applies `ENABLE` + `FORCE ROW LEVEL SECURITY` and a
