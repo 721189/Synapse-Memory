@@ -1411,6 +1411,9 @@ def erase_subject_memories(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The request could not be processed.") from exc
+    except Exception:
+        _record_subject_erasure_outcome("failed")
+        raise
     erasure_status = result.get("status")
     _record_subject_erasure_outcome(
         erasure_status.lower()
