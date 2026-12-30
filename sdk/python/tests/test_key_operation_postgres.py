@@ -728,6 +728,386 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             1,
         )
 
+    def test_revoke_audit_insert_failure_rolls_back_revocation_and_operation(self):
+        created = self._create("postgres-create-before-revoke-audit-failure-0001")
+        key_id = created["result"]["key_id"]
+        idem = "postgres-revoke-audit-failure-retry-0001"
+        idem_hash = SecurityManager._idempotency_digest(idem)
+        suffix = uuid.uuid4().hex
+        function_name = "reject_revoke_audit_" + suffix
+        trigger_name = "reject_revoke_audit_trigger_" + suffix
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE FUNCTION public.{function_name}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $body$
+                    BEGIN
+                        IF NEW.operation_id IS NOT NULL
+                           AND NEW.action = 'API_KEY_REVOKE' THEN
+                            RAISE EXCEPTION 'injected revoke audit failure';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $body$
+                    """
+                )
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER {trigger_name}
+                    BEFORE INSERT ON public.auth_audit_logs
+                    FOR EACH ROW EXECUTE FUNCTION public.{function_name}()
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaises(psycopg2.Error):
+                self.manager.revoke_api_key_operation(
+                    key_id=key_id,
+                    organization_id=self.organization_id,
+                    tenant_id=self.tenant_id,
+                    actor_key_id=self.actor_key_id,
+                    idempotency_key=idem,
+                    route="/api/auth/keys/revoke",
+                )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+                    (key_id,),
+                )[0][0],
+                1,
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.auth_key_operations "
+                    "WHERE actor_key_id = %s AND idempotency_hash = %s",
+                    (self.actor_key_id, idem_hash),
+                )[0][0],
+                0,
+            )
+        finally:
+            conn = psycopg2.connect(self.admin_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"DROP TRIGGER IF EXISTS {trigger_name} ON public.auth_audit_logs"
+                    )
+                    cur.execute(f"DROP FUNCTION IF EXISTS public.{function_name}()")
+                conn.commit()
+            finally:
+                conn.close()
+
+        # Once audit persistence is available again, the same idempotency key
+        # must be usable because the failed transaction left no partial state.
+        recovered = self.manager.revoke_api_key_operation(
+            key_id=key_id,
+            organization_id=self.organization_id,
+            tenant_id=self.tenant_id,
+            actor_key_id=self.actor_key_id,
+            idempotency_key=idem,
+            route="/api/auth/keys/revoke",
+        )
+        self.assertEqual(recovered["status"], "REVOKED")
+        self.assertFalse(recovered["replayed"])
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (recovered["operation_id"],),
+            )[0][0],
+            1,
+        )
+
+    def test_rotation_prepare_audit_insert_failure_rolls_back_replacement_and_operation(self):
+        created = self._create("postgres-create-before-rotate-audit-failure-0001")
+        old = dict(created["result"])
+        old["is_active"] = True
+        idem = "postgres-rotate-audit-failure-retry-0001"
+        idem_hash = SecurityManager._idempotency_digest(idem)
+        suffix = uuid.uuid4().hex
+        function_name = "reject_rotate_prepare_audit_" + suffix
+        trigger_name = "reject_rotate_prepare_audit_trigger_" + suffix
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE FUNCTION public.{function_name}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $body$
+                    BEGIN
+                        IF NEW.operation_id IS NOT NULL
+                           AND NEW.action = 'API_KEY_ROTATE'
+                           AND NEW.outcome = 'API_KEY_ROTATE:PENDING_CONFIRMATION' THEN
+                            RAISE EXCEPTION 'injected rotation prepare audit failure';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $body$
+                    """
+                )
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER {trigger_name}
+                    BEFORE INSERT ON public.auth_audit_logs
+                    FOR EACH ROW EXECUTE FUNCTION public.{function_name}()
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaises(psycopg2.Error):
+                self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id=self.actor_key_id,
+                    idempotency_key=idem,
+                    route="/api/auth/keys/rotate",
+                )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                    (self.organization_id,),
+                )[0][0],
+                1,
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+                    (old["key_id"],),
+                )[0][0],
+                1,
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.auth_key_operations "
+                    "WHERE actor_key_id = %s AND idempotency_hash = %s",
+                    (self.actor_key_id, idem_hash),
+                )[0][0],
+                0,
+            )
+        finally:
+            conn = psycopg2.connect(self.admin_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"DROP TRIGGER IF EXISTS {trigger_name} ON public.auth_audit_logs"
+                    )
+                    cur.execute(f"DROP FUNCTION IF EXISTS public.{function_name}()")
+                conn.commit()
+            finally:
+                conn.close()
+
+        recovered = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=self.actor_key_id,
+            idempotency_key=idem,
+            route="/api/auth/keys/rotate",
+        )
+        self.assertEqual(recovered["status"], "PENDING_CONFIRMATION")
+        self.assertFalse(recovered["replayed"])
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0],
+            2,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (recovered["operation_id"],),
+            )[0][0],
+            1,
+        )
+
+    def test_rotation_confirmation_audit_insert_failure_rolls_back_key_transition(self):
+        created = self._create("postgres-create-before-confirm-audit-failure-0001")
+        old = dict(created["result"])
+        old["is_active"] = True
+        pending = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=self.actor_key_id,
+            idempotency_key="postgres-rotate-before-confirm-audit-failure-0001",
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+        kwargs = {
+            "operation_id": pending["operation_id"],
+            "replacement_key_id": replacement_id,
+            "replacement_key_hash": SecurityManager.hash_secret(pending["api_key"]),
+            "organization_id": self.organization_id,
+            "tenant_id": self.tenant_id,
+            "route": "/api/auth/keys/operations/confirm",
+        }
+        suffix = uuid.uuid4().hex
+        function_name = "reject_rotate_confirm_audit_" + suffix
+        trigger_name = "reject_rotate_confirm_audit_trigger_" + suffix
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE FUNCTION public.{function_name}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $body$
+                    BEGIN
+                        IF NEW.operation_id = '{pending["operation_id"]}'
+                           AND NEW.action = 'API_KEY_ROTATE'
+                           AND NEW.outcome = 'API_KEY_ROTATE:ROTATED' THEN
+                            RAISE EXCEPTION 'injected rotation confirmation audit failure';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $body$
+                    """
+                )
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER {trigger_name}
+                    BEFORE INSERT ON public.auth_audit_logs
+                    FOR EACH ROW EXECUTE FUNCTION public.{function_name}()
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaises(psycopg2.Error):
+                self.manager.confirm_api_key_rotation_operation(**kwargs)
+            states = self._admin_rows(
+                "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+                (old["key_id"], replacement_id),
+            )
+            self.assertEqual(
+                {row[0]: row[1] for row in states},
+                {old["key_id"]: 1, replacement_id: 1},
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT outcome FROM public.auth_key_operations WHERE operation_id = %s",
+                    (pending["operation_id"],),
+                )[0][0],
+                "PENDING_CONFIRMATION",
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                    (pending["operation_id"],),
+                )[0][0],
+                1,
+            )
+        finally:
+            conn = psycopg2.connect(self.admin_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"DROP TRIGGER IF EXISTS {trigger_name} ON public.auth_audit_logs"
+                    )
+                    cur.execute(f"DROP FUNCTION IF EXISTS public.{function_name}()")
+                conn.commit()
+            finally:
+                conn.close()
+
+        recovered = self.manager.confirm_api_key_rotation_operation(**kwargs)
+        self.assertEqual(recovered["status"], "ROTATED")
+        states = self._admin_rows(
+            "SELECT key_id, is_active FROM public.api_keys WHERE key_id IN (%s, %s)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual(
+            {row[0]: row[1] for row in states},
+            {old["key_id"]: 0, replacement_id: 1},
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (pending["operation_id"],),
+            )[0][0],
+            2,
+        )
+
+    def test_rotation_response_construction_failure_after_commit_recovers_after_restart(self):
+        created = self._create("postgres-create-before-rotate-response-failure-0001")
+        old = dict(created["result"])
+        old["is_active"] = True
+        idem = "postgres-rotate-response-failure-restart-0001"
+        original_response = self.manager._operation_response
+
+        def fail_first_response(operation, *, replayed, include_secret):
+            if operation.get("action") == "API_KEY_ROTATE" and not replayed:
+                raise RuntimeError("injected rotation response construction failure")
+            return original_response(
+                operation, replayed=replayed, include_secret=include_secret
+            )
+
+        with patch.object(
+            self.manager, "_operation_response", side_effect=fail_first_response
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "rotation response construction failure"
+            ):
+                self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id=self.actor_key_id,
+                    idempotency_key=idem,
+                    route="/api/auth/keys/rotate",
+                )
+
+        # A separate manager instance models a process restart: the replacement
+        # secret must be recovered from the committed encrypted envelope.
+        restarted = SecurityManager(
+            connection_string=self.runtime_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        try:
+            recovered = restarted.rotate_api_key_operation(
+                old=old,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=idem,
+                route="/api/auth/keys/rotate",
+            )
+            self.assertTrue(recovered["replayed"])
+            self.assertEqual(recovered["status"], "PENDING_CONFIRMATION")
+            replacement_id = recovered["result"]["key_id"]
+            stored_hash = self._admin_rows(
+                "SELECT key_hash FROM public.api_keys WHERE key_id = %s",
+                (replacement_id,),
+            )[0][0]
+            self.assertEqual(stored_hash, SecurityManager.hash_secret(recovered["api_key"]))
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.auth_key_operations "
+                    "WHERE actor_key_id = %s AND idempotency_hash = %s",
+                    (
+                        self.actor_key_id,
+                        SecurityManager._idempotency_digest(idem),
+                    ),
+                )[0][0],
+                1,
+            )
+            self.assertEqual(
+                self._admin_rows(
+                    "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                    (recovered["operation_id"],),
+                )[0][0],
+                1,
+            )
+        finally:
+            restarted.close()
+            if getattr(restarted, "_pool", None) is not None:
+                restarted._pool.closeall()
+
     def test_rotation_requires_replacement_proof_and_commits_both_audit_events(self):
         created = self._create("postgres-create-before-rotate-0001")
         old = created["result"]
