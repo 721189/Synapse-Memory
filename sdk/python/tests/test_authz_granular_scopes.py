@@ -434,6 +434,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(replacement_record.organization_id, target.organization_id)
         self.assertEqual(replacement_record.project_id, target.project_id)
         self.assertEqual(replacement_record.tenant_id, target.tenant_id)
+        # Ensure the newly minted credential is revoked by test teardown so
+        # this end-to-end case leaves no active key in the shared test store.
+        self._tokens.append((data["api_key"], replacement_record))
 
         # The platform role can manage keys globally, but is still not a
         # system principal and cannot inspect global audit evidence.
