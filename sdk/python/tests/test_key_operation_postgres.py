@@ -183,6 +183,45 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             0,
         )
 
+    def test_concurrent_duplicate_create_commits_one_key_operation_and_audit(self):
+        """Two PostgreSQL workers using one actor/idempotency key must converge."""
+        barrier = threading.Barrier(2)
+
+        def create_at_once():
+            barrier.wait(timeout=10)
+            return self._create("postgres-concurrent-create-same-idem-0001")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(create_at_once) for _ in range(2)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(results[0]["operation_id"], results[1]["operation_id"])
+        self.assertEqual(results[0]["api_key"], results[1]["api_key"])
+        self.assertEqual({result["replayed"] for result in results}, {False, True})
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.api_keys WHERE organization_id = %s",
+                (self.organization_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations "
+                "WHERE organization_id = %s AND actor_key_id = %s",
+                (self.organization_id, self.actor_key_id),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE tenant_id = %s AND action = 'API_KEY_CREATE'",
+                (self.tenant_id,),
+            )[0][0],
+            1,
+        )
+
     def test_create_replay_and_cross_organization_idempotency_conflict(self):
         idem = "postgres-create-operation-000001"
         first = self._create(idem)
