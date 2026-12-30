@@ -293,6 +293,53 @@ _retrieval_errors = 0
 _auth_failures = 0
 _last_candidate_count = 0
 _last_packed_tokens = 0
+# Security-operation counters deliberately use fixed outcome labels only. Never
+# attach tenant, subject, receipt, key, request, or exception identifiers.
+_subject_erasure_outcomes = {"completed": 0, "partial": 0, "failed": 0}
+_subject_erasure_audit_outcomes = {"persisted": 0, "failed": 0}
+_audit_persistence_failures = 0
+_api_key_recovery_purge_runs = {"success": 0, "failure": 0}
+_api_key_recovery_envelopes_purged_total = 0
+_api_key_recovery_purge_batch_cap_reached_total = 0
+_api_key_recovery_purge_last_success_timestamp_seconds = 0.0
+
+
+def _record_subject_erasure_outcome(outcome: str) -> None:
+    label = outcome if outcome in _subject_erasure_outcomes else "failed"
+    with _metrics_lock:
+        _subject_erasure_outcomes[label] += 1
+
+
+def _record_subject_erasure_audit_persistence(persisted: bool) -> None:
+    label = "persisted" if persisted else "failed"
+    with _metrics_lock:
+        _subject_erasure_audit_outcomes[label] += 1
+
+
+def _record_audit_persistence_failure() -> None:
+    global _audit_persistence_failures
+    with _metrics_lock:
+        _audit_persistence_failures += 1
+
+
+def _record_recovery_purge_success(purged: int) -> None:
+    global _api_key_recovery_envelopes_purged_total
+    global _api_key_recovery_purge_last_success_timestamp_seconds
+    with _metrics_lock:
+        _api_key_recovery_purge_runs["success"] += 1
+        _api_key_recovery_envelopes_purged_total += max(0, int(purged))
+        _api_key_recovery_purge_last_success_timestamp_seconds = time.time()
+
+
+def _record_recovery_purge_failure() -> None:
+    with _metrics_lock:
+        _api_key_recovery_purge_runs["failure"] += 1
+
+
+def _record_recovery_purge_batch_cap_reached() -> None:
+    global _api_key_recovery_purge_batch_cap_reached_total
+    with _metrics_lock:
+        _api_key_recovery_purge_batch_cap_reached_total += 1
 
 
 def _record_request(path: str, status: int, latency_s: float) -> None:
@@ -437,6 +484,7 @@ async def audit_persistence_exception_handler(
     """Translate strict audit-store failures into a safe retryable 503 response."""
     from fastapi.responses import JSONResponse
 
+    _record_audit_persistence_failure()
     request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
     logger.warning(
         "Audit persistence unavailable request_id=%s error_type=%s",
@@ -541,7 +589,7 @@ async def _run_recovery_envelope_purge() -> None:
     if stop is None:
         return
     while not stop.is_set():
-        for _ in range(_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE):
+        for batch_index in range(_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE):
             if stop.is_set():
                 break
             try:
@@ -550,17 +598,23 @@ async def _run_recovery_envelope_purge() -> None:
                     batch_size=_RECOVERY_PURGE_BATCH_SIZE,
                 )
             except Exception as exc:  # pragma: no cover - backend outage path
+                _record_recovery_purge_failure()
                 logger.warning(
                     "API-key recovery-envelope purge failed (%s).",
                     type(exc).__name__,
                 )
                 break
+            _record_recovery_purge_success(purged)
             if purged:
                 logger.info(
                     "Purged %s expired API-key recovery envelope(s).", purged
                 )
             if purged < _RECOVERY_PURGE_BATCH_SIZE:
                 break
+            if batch_index + 1 == _RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE:
+                # A full cycle at its cap may indicate cleanup backlog. This is
+                # a signal to investigate, not proof that rows remain.
+                _record_recovery_purge_batch_cap_reached()
         try:
             await asyncio.wait_for(
                 stop.wait(), timeout=_RECOVERY_PURGE_INTERVAL_SECONDS
@@ -1324,6 +1378,7 @@ def erase_subject_memories(
     """Delete one authenticated-tenant subject and return its signed evidence receipt."""
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
     if erasure_service is None:
+        _record_subject_erasure_outcome("failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Subject erasure is not configured with durable HMAC and signing keys.",
@@ -1331,6 +1386,7 @@ def erase_subject_memories(
     try:
         result = erasure_service.erase_subject(effective_tenant, payload.subject_id)
     except ErasureOperationError as exc:
+        _record_subject_erasure_outcome("failed")
         if exc.code == "tombstone_key_mismatch":
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1350,6 +1406,12 @@ def erase_subject_memories(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The request could not be processed.") from exc
+    erasure_status = result.get("status")
+    _record_subject_erasure_outcome(
+        erasure_status.lower()
+        if erasure_status in {"COMPLETED", "PARTIAL"}
+        else "failed"
+    )
     # Record the durable operation outcome separately from the authentication
     # audit entry. Do not include the caller's raw subject identifier.
     receipt_payload = result.get("receipt", {}).get("payload", {})
@@ -1367,6 +1429,7 @@ def erase_subject_memories(
     # This is supplementary audit logging, not part of the signed erasure
     # transaction. Expose its commit outcome without changing a verified
     # erasure result if the independent auth-audit store is unavailable.
+    _record_subject_erasure_audit_persistence(bool(audit_persisted))
     result["operation_audit_persisted"] = bool(audit_persisted)
     return envelope(result, request)
 
@@ -2660,6 +2723,31 @@ def prometheus_metrics():
             "# HELP synapse_auth_failures_total Authentication/authorization failures",
             "# TYPE synapse_auth_failures_total counter",
             f"synapse_auth_failures_total {_auth_failures}",
+            "# HELP synapse_audit_persistence_failures_total Fail-closed audit persistence failures",
+            "# TYPE synapse_audit_persistence_failures_total counter",
+            f"synapse_audit_persistence_failures_total {_audit_persistence_failures}",
+            "# HELP synapse_subject_erasure_total Subject-erasure operations by durable outcome",
+            "# TYPE synapse_subject_erasure_total counter",
+            f"synapse_subject_erasure_total{{outcome=\"completed\"}} {_subject_erasure_outcomes['completed']}",
+            f"synapse_subject_erasure_total{{outcome=\"partial\"}} {_subject_erasure_outcomes['partial']}",
+            f"synapse_subject_erasure_total{{outcome=\"failed\"}} {_subject_erasure_outcomes['failed']}",
+            "# HELP synapse_subject_erasure_audit_persistence_total Supplementary subject-erasure audit persistence outcomes",
+            "# TYPE synapse_subject_erasure_audit_persistence_total counter",
+            f"synapse_subject_erasure_audit_persistence_total{{outcome=\"persisted\"}} {_subject_erasure_audit_outcomes['persisted']}",
+            f"synapse_subject_erasure_audit_persistence_total{{outcome=\"failed\"}} {_subject_erasure_audit_outcomes['failed']}",
+            "# HELP synapse_api_key_recovery_purge_runs_total API-key recovery-envelope purge attempts",
+            "# TYPE synapse_api_key_recovery_purge_runs_total counter",
+            f"synapse_api_key_recovery_purge_runs_total{{outcome=\"success\"}} {_api_key_recovery_purge_runs['success']}",
+            f"synapse_api_key_recovery_purge_runs_total{{outcome=\"failure\"}} {_api_key_recovery_purge_runs['failure']}",
+            "# HELP synapse_api_key_recovery_envelopes_purged_total Expired API-key recovery envelopes cleared",
+            "# TYPE synapse_api_key_recovery_envelopes_purged_total counter",
+            f"synapse_api_key_recovery_envelopes_purged_total {_api_key_recovery_envelopes_purged_total}",
+            "# HELP synapse_api_key_recovery_purge_batch_cap_reached_total Purge cycles that exhausted the configured batch cap",
+            "# TYPE synapse_api_key_recovery_purge_batch_cap_reached_total counter",
+            f"synapse_api_key_recovery_purge_batch_cap_reached_total {_api_key_recovery_purge_batch_cap_reached_total}",
+            "# HELP synapse_api_key_recovery_purge_last_success_timestamp_seconds Unix timestamp of the last successful purge batch",
+            "# TYPE synapse_api_key_recovery_purge_last_success_timestamp_seconds gauge",
+            f"synapse_api_key_recovery_purge_last_success_timestamp_seconds {_api_key_recovery_purge_last_success_timestamp_seconds:.3f}",
             "# HELP synapse_rate_limit_rejections_total Rate-limit 429 rejections",
             "# TYPE synapse_rate_limit_rejections_total counter",
             f"synapse_rate_limit_rejections_total {_rate_limit_rejections}",
