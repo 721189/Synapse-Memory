@@ -2834,9 +2834,10 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 self.admin.get_memory_by_id("rt_a2", tenant_id=self.TENANT_A)
             )
         finally:
-            pool = getattr(runtime_store, "_pool", None)
-            if pool is not None:
-                pool.closeall()
+            for component in (runtime_store, runtime_auth):
+                pool = getattr(component, "_pool", None)
+                if pool is not None:
+                    pool.closeall()
 
 class TestSubjectErasurePostgresIntegration(unittest.TestCase):
     """Exercise erasure guarantees through the least-privilege runtime role."""

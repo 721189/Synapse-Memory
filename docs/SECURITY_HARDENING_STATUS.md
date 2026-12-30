@@ -116,8 +116,25 @@ Test evidence:
 - Docker builds and scans, standard Compose deployment smoke, split engine/gateway Compose validation and image scans, Helm validation, production startup guard, secret scan, reliability fault injection, version checks, wheel/erasure CLI smoke, SDK Apache-2.0 metadata, and resolved dependency-license inventory passed.
 - The measured retrieval benchmark and semantic retrieval/packing evaluation jobs were skipped by release-PR workflow policy; they are not counted as passes.
 
+## Transactional destructive-action audit
+
+The destructive API operations now write their supplementary action-audit event through the same storage connection and transaction as the mutation:
+
+- Ordinary memory row deletion (MEMORY_ROW_DELETE).
+- Memory retraction (MEMORY_RETRACT).
+- Tenant memory clear (MEMORIES_CLEAR) and the legacy compatibility clear (LEGACY_TENANT_MEMORY_CLEAR).
+- Built-in agent-run trace deletion (AGENT_RUN_DELETE), preserving the existing tenant-scoped PostgreSQL SECURITY DEFINER delete function.
+
+The API callback verifies that the audit manager and storage backend are configured for the same physical SQLite file or PostgreSQL DSN. SQLite in-memory mode and mismatched database configurations fail closed. The callback passes the storage connection into transaction-managed audit persistence; it does not commit independently and it does not queue a failed action event for later replay. Any audit insert error aborts the storage transaction, so the mutation is rolled back. PostgreSQL continues to apply the existing signed memory-tenant context and signed auth-audit context in the same database transaction; runtime-role integration covers this coexistence without widening table privileges.
+
+Audit evidence stores fixed resource categories and FastAPI route templates rather than concrete memory/run IDs or request URLs. This avoids identifier leakage and respects the 64-character audit outcome column even when identifiers are 128 characters.
+
+This is per-request atomicity for the currently co-located store and audit database. It is not a generalized outbox for separate databases and does not add an operation-ID replay ledger to these routes. The data mutations are repeat-safe, but a repeated request may generate a separate audit record. If the memory store and audit store are separated in a future architecture, a durable outbox/operation ledger with reconciliation and explicit unknown outcomes is required.
+
+Regression coverage includes successful delete/retract/clear audit commits, callback-failure rollback for each mutation, 128-character memory identifiers, route-template/resource minimization, PostgreSQL runtime-role audit insertion and rollback, and trace-deletion rollback. This is implementation/CI evidence, not independent assurance. Recheck the exact PR head and CI results when the independent review begins.
+
 ### Remaining gates (unchanged)
 
-These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer remains process-local and can lose a failed event if the process exits before retry; protected operations are denied when their required audit write fails, but this does not make the buffered event durable. Content encryption-key re-encryption/rotation, receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval remain open.
+These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer for ordinary authentication/security events remains process-local and can lose a failed event if the process exits before retry. The five destructive action paths documented above now write their action evidence inside the domain mutation transaction; this narrower guarantee does not make the general authentication-audit buffer durable. Content encryption-key re-encryption/rotation, receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval remain open.
 
 PR #155 remains open and draft. No merge, tag, SDK 1.5.3 publication or MCP publication is authorized by this verification.

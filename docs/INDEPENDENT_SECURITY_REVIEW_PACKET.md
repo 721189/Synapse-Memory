@@ -95,6 +95,7 @@ The following paths are a map for review, not a substitute for independently rep
 |---|---|
 | Auth scopes, list filtering, target authorization | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/tests/test_authz_granular_scopes.py` |
 | API-key transaction ledger and SQLite failure injection | `sdk/python/tests/test_key_operation_ledger.py` |
+| Destructive memory/trace operation audit atomicity and failure rollback | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/synapse_memory/core/sqlite_db.py`; `sdk/python/synapse_memory/core/pgvector_db.py`; `sdk/python/synapse_memory/core/run_trace_store.py`; `sdk/python/tests/test_transactional_destructive_audit.py`; `sdk/python/tests/test_subject_attribution_policy.py`; `sdk/python/tests/test_run_trace_store.py`; `sdk/python/tests/test_pgvector_integration.py` |
 | Live PostgreSQL API-key, signed-context, RLS and cross-tenant tests | `sdk/python/tests/test_key_operation_postgres.py` |
 | Runtime role plan, SQL grants, ownership and privilege verification | `scripts/provision_db_roles.py`; `sdk/python/tests/test_db_role_provisioning.py` |
 | Subject erasure and receipt lifecycle | `sdk/python/synapse_memory/compliance/erasure_service.py`; `sdk/python/synapse_memory/compliance/erasure_receipt.py`; `sdk/python/tests/test_subject_erasure_service.py`; `test_subject_erasure_storage.py`; `test_subject_erasure_concurrency.py`; `test_subject_erasure_traces.py`; `test_erasure_receipt.py` |
@@ -113,6 +114,13 @@ Representative regression names include:
 - `test_workspace_admin_cannot_revoke_or_rotate_keys_outside_project_tenant_boundary`
 - `test_platform_admin_with_audit_scope_still_cannot_access_global_audit`
 - `test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune`
+- `test_destructive_action_audit_uses_route_template_and_generic_resource`
+- `test_memory_delete_and_action_audit_commit_in_one_sqlite_transaction`
+- `test_memory_delete_rolls_back_when_transactional_action_audit_fails`
+- `test_memory_retract_and_audit_commit_together_or_roll_back_together`
+- `test_memory_clear_and_audit_commit_together_or_roll_back_together`
+- `test_destructive_action_audit_shares_signed_tenant_transaction`
+- `test_delete_run_audit_callback_failure_rolls_back_trace_deletion`
 - `test_rotation_confirmation_audit_insert_failure_rolls_back_key_transition`
 - `test_rotation_response_construction_failure_after_commit_recovers_after_restart`
 - `test_concurrent_duplicate_create_commits_one_key_operation_and_audit`
@@ -137,7 +145,7 @@ Receipts and tombstones are retained pseudonymous records and are not currently 
 
 A built-in content-encryption-key re-encryption/rotation workflow is not implemented. Do not improvise rotation by replacing `SYNAPSE_ENCRYPTION_KEY` or adding an assumed next-key variable; that can make stored ciphertext unreadable. Environments requiring periodic content-key rotation remain blocked until a separately reviewed, tested migration/recovery workflow is implemented.
 
-The supplementary authentication audit path can still have an in-process retry queue after a failed database commit. A process loss before a successful retry can lose a queued event. Review this residual limitation and the exact scope of the fail-closed guarantee.
+The supplementary authentication audit path for ordinary authentication/security events can still have an in-process retry queue after a failed database commit. A process loss before a successful retry can lose a queued event. The destructive memory and trace actions use transaction-managed audit callbacks tied to the mutation connection; independently verify that this is true for every listed route and that a callback failure cannot leave a mutation committed. Review this narrower guarantee separately from general audit-buffer durability.
 
 The Prometheus metrics endpoint is unauthenticated for scrape/probe integration and must remain on a private network. Metrics are process-local and reset on restart; every engine replica must be scraped. This repository's monitoring stack evaluates Prometheus rules but does not configure an Alertmanager receiver or notification channel.
 
