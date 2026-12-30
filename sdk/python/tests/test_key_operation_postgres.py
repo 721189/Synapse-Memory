@@ -1205,13 +1205,37 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
-            results = list(executor.map(
+            concurrent_results = list(executor.map(
                 lambda _index: purge_concurrently(), (1, 2)
             ))
 
-        # Each transaction has a four-operation total budget. Across both
-        # workers all eight expired operations must be processed exactly once.
-        self.assertEqual(sum(results), len(operation_ids))
+        # Rotation candidates preserve the old-key -> operation lock order.
+        # Under contention, a worker may safely defer candidates it cannot
+        # lock within its bounded window. Drain subsequent cycles after both
+        # transactions finish; no eligible operation may be lost.
+        drained_results = []
+        for _attempt in range(4):
+            remaining = self._admin_rows(
+                f"SELECT count(*) FROM public.auth_key_operations "
+                f"WHERE operation_id IN ({placeholders}) "
+                f"AND secret_ciphertext IS NOT NULL",
+                tuple(operation_ids),
+            )[0][0]
+            if remaining == 0:
+                break
+            drained = self.manager.purge_expired_api_key_recovery_secrets(
+                batch_size=4
+            )
+            self.assertGreater(
+                drained, 0,
+                "eligible recovery envelopes remained but the cleanup worker made no progress",
+            )
+            drained_results.append(drained)
+
+        self.assertEqual(
+            sum(concurrent_results) + sum(drained_results),
+            len(operation_ids),
+        )
         states = dict(self._admin_rows(
             f"SELECT operation_id, outcome FROM public.auth_key_operations "
             f"WHERE operation_id IN ({placeholders})",
