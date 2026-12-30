@@ -734,7 +734,11 @@ class SubjectErasureService:
                         or existing_receipt["payload"].get("subject_ref") not in subject_refs
                     ):
                         raise ErasureOperationError("receipt_persistence_failed")
-                    conn.commit()
+                    # This is a read-only idempotent replay. Roll back to release
+                    # the transaction/advisory locks; committing adds an
+                    # unnecessary failure point that could turn a lost COMMIT
+                    # acknowledgement into a false PARTIAL receipt.
+                    conn.rollback()
                     return existing_receipt
                 # Inventory validation must happen AFTER the subject lock: an
                 # older worker may still write a retained key version between
@@ -772,7 +776,11 @@ class SubjectErasureService:
                         or existing_receipt["payload"].get("subject_ref") not in subject_refs
                     ):
                         raise ErasureOperationError("receipt_persistence_failed")
-                    conn.commit()
+                    # This is a read-only idempotent replay. Roll back to release
+                    # the transaction/advisory locks; committing adds an
+                    # unnecessary failure point that could turn a lost COMMIT
+                    # acknowledgement into a false PARTIAL receipt.
+                    conn.rollback()
                     return existing_receipt
                 # SQLite BEGIN IMMEDIATE was acquired in _open, so no writer can
                 # add a new key-version row during this inventory check.
