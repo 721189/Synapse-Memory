@@ -107,7 +107,7 @@ memory and pool metrics, plus security-operation health signals:
 `synapse_subject_erasure_total{outcome}`,
 `synapse_subject_erasure_audit_persistence_total{outcome}`,
 `synapse_audit_persistence_failures_total`,
-`synapse_api_key_recovery_purge_runs_total{outcome}`,
+`synapse_api_key_recovery_purge_batches_total{outcome}`,
 `synapse_api_key_recovery_envelopes_purged_total`,
 `synapse_api_key_recovery_purge_batch_cap_reached_total`, and
 `synapse_api_key_recovery_purge_last_success_timestamp_seconds`.
