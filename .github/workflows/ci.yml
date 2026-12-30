@@ -604,6 +604,14 @@ jobs:
           GRAFANA_ADMIN_PASSWORD: ci-only-not-a-real-secret
         run: |
           docker compose --env-file deploy/.env.example -f deploy/observability/docker-compose.yml config --quiet
+      - name: Validate Prometheus configuration and security alert rules
+        run: |
+          docker run --rm --entrypoint=promtool \
+            -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint=promtool \
+            -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.53.0 check rules /etc/prometheus/alerts.yml
 
   agent-reliability-fault-injection:
     name: Deterministic Agent Reliability Fault Injection
