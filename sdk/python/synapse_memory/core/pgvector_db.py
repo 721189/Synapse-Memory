@@ -18,7 +18,9 @@ from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.postgres_security import validate_postgres_dsn
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
+from synapse_memory.core.migrations_v17 import expected_m17_subject_attribution_guard_source
 from synapse_memory.core.migrations_v23 import expected_m23_trace_scrubber_source
+from synapse_memory.core.migrations_v23 import expected_m23_duplicate_key_validator_source
 from synapse_memory.core.migrations_v24 import expected_m24_trace_metadata_guard_source
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
@@ -581,6 +583,19 @@ class PGVectorMemoryStore:
                 )
                 subject_guard = cur.fetchone()
                 guard_config = subject_guard[4] if subject_guard else None
+                cur.execute(
+                    "SELECT n.nspname FROM pg_catalog.pg_extension e "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace "
+                    "WHERE e.extname = 'pgcrypto'"
+                )
+                subject_crypto_schema = cur.fetchone()
+                expected_subject_guard_source = (
+                    expected_m17_subject_attribution_guard_source(
+                        subject_crypto_schema[0]
+                    )
+                    if subject_crypto_schema and subject_crypto_schema[0]
+                    else None
+                )
                 if (
                     not subject_guard
                     or subject_guard[0] != "A"
@@ -594,23 +609,8 @@ class PGVectorMemoryStore:
                     or not bool(subject_guard[8])
                     or subject_guard[9] != ""
                     or not bool(subject_guard[11])
-                    or not all(
-                        fragment in str(subject_guard[10])
-                        for fragment in (
-                            "IF TG_OP = 'UPDATE' THEN",
-                            "NEW.subject_ref IS DISTINCT FROM OLD.subject_ref",
-                            "IF TG_OP = 'INSERT' THEN",
-                            "app.subject_attribution_signature",
-                            "synapse-memory-subject-attribution-insert-v1",
-                            "synapse-memory-subject-erasure-delete-v1",
-                            "pg_advisory_xact_lock_shared",
-                            "pg_advisory_xact_lock",
-                            "synapse-memory:subject-inventory:",
-                            "subject_erasure_tombstones",
-                            "OLD.tenant_id::text",
-                            "RETURN OLD",
-                        )
-                    )
+                    or expected_subject_guard_source is None
+                    or str(subject_guard[10]).strip() != expected_subject_guard_source
                 ):
                     raise RuntimeError(
                         "Security violation: public.memories requires the migration-owned, "
@@ -858,6 +858,9 @@ class PGVectorMemoryStore:
                 )
                 duplicate_guard = cur.fetchone()
                 duplicate_guard_source = duplicate_guard[5] if duplicate_guard else ""
+                expected_duplicate_guard_source = (
+                    expected_m23_duplicate_key_validator_source()
+                )
                 if (
                     not duplicate_guard
                     or bool(duplicate_guard[0])
@@ -865,15 +868,7 @@ class PGVectorMemoryStore:
                     or list(duplicate_guard[2] or []) != ["search_path=pg_catalog"]
                     or bool(duplicate_guard[3])
                     or bool(duplicate_guard[4])
-                    or not all(
-                        fragment in str(duplicate_guard_source)
-                        for fragment in (
-                            "pg_catalog.json_each",
-                            "pg_catalog.json_array_elements",
-                            "v_pair.key = ANY(v_seen_keys)",
-                            "v_node_count > 10000",
-                        )
-                    )
+                    or str(duplicate_guard_source).strip() != expected_duplicate_guard_source
                 ):
                     raise RuntimeError(
                         "Security violation: duplicate-key JSON validator must be "
