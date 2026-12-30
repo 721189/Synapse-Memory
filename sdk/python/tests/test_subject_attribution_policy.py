@@ -40,10 +40,10 @@ def test_destructive_action_audit_uses_route_template_and_generic_resource(monke
 
     class RecordingSecurityManager:
         _is_postgres = False
-        db_path = db_path
 
         def __init__(self):
             self.calls = []
+            self.db_path = db_path
 
         def log_audit_action(self, **kwargs):
             self.calls.append(kwargs)
