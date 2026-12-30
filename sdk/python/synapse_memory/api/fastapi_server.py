@@ -1890,6 +1890,62 @@ def list_agent_run_events(
     return envelope({"run_id": run_id, "events": events, "limit": limit, "offset": offset}, request)
 
 
+def _transactional_action_audit_callback(
+    request: Request,
+    principal: APIKeyRecord,
+    tenant_id: Optional[str],
+    action: str,
+    resource: str,
+    audit_status: Any,
+):
+    """Build an action-audit writer bound to the storage mutation transaction."""
+    def _write(connection: Any, outcome: Any) -> None:
+        if ACTIVE_BACKEND == "pgvector":
+            if (
+                not getattr(security_manager, "_is_postgres", False)
+                or security_manager.connection_string != getattr(store, "connection_string", None)
+            ):
+                raise AuditPersistenceError(
+                    "Storage and action-audit database configuration does not match."
+                )
+        else:
+            if (
+                getattr(security_manager, "_is_postgres", False)
+                or getattr(store, "db_path", None) != security_manager.db_path
+                or getattr(store, "db_path", None) == ":memory:"
+            ):
+                raise AuditPersistenceError(
+                    "Storage and action-audit database configuration does not match."
+                )
+
+        status_value = audit_status(outcome) if callable(audit_status) else audit_status
+        try:
+            persisted = security_manager.log_audit_action(
+                actor_key_id=principal.key_id,
+                tenant_id=tenant_id,
+                action=action,
+                resource=resource,
+                status=status_value,
+                route=request.url.path if request is not None else "/",
+                client_ip=request.client.host if request is not None and request.client else None,
+                force_flush=True,
+                connection=connection,
+                transaction_managed=True,
+            )
+        except AuditPersistenceError:
+            raise
+        except Exception:
+            raise AuditPersistenceError(
+                "Destructive operation audit could not be written in its storage transaction."
+            ) from None
+        if not persisted:
+            raise AuditPersistenceError(
+                "Destructive operation audit could not be written in its storage transaction."
+            )
+
+    return _write
+
+
 @app.delete("/api/agent-runs/{run_id}", tags=["Agent Reliability"])
 def delete_agent_run(
     request: Request,
@@ -1900,7 +1956,14 @@ def delete_agent_run(
     """Delete a run and its events for data lifecycle/retention workflows."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
-        deleted = run_trace_store.delete_run(effective_tenant, run_id)
+        deleted = run_trace_store.delete_run(
+            effective_tenant,
+            run_id,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "AGENT_RUN_DELETE", run_id,
+                lambda was_deleted: "DELETED" if was_deleted else "NOT_FOUND",
+            ),
+        )
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
@@ -1952,19 +2015,24 @@ def delete_memory(
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
-        store.delete_memory(memory_id, tenant_id=effective_tenant)
+        store.delete_memory(
+            memory_id,
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "MEMORY_ROW_DELETE", memory_id,
+                lambda was_deleted: "SUCCESS" if was_deleted else "NOT_FOUND",
+            ),
+        )
+    except AuditPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory deletion could not be durably committed with its security audit.",
+        ) from exc
     except SubjectErasureRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Subject-attributed memories must be removed through the subject-erasure endpoint.",
         ) from exc
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant,
-        action="MEMORY_ROW_DELETE",
-        resource=memory_id,
-        status="SUCCESS",
-    )
     return envelope(
         {
             "status": "DELETED",
@@ -1991,7 +2059,12 @@ def retract_memory(
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
         changed = store.retract_memory(
-            memory_id, tenant_id=effective_tenant, reason=payload.reason,
+            memory_id,
+            tenant_id=effective_tenant,
+            reason=payload.reason,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "MEMORY_RETRACT", memory_id, "SUCCESS",
+            ),
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Memory retraction unavailable.") from exc
@@ -2007,14 +2080,6 @@ def retract_memory(
         }, request)
 
     existing = store.get_memory_by_id(memory_id, tenant_id=effective_tenant)
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant,
-        action="MEMORY_RETRACT",
-        resource=memory_id,
-        status="SUCCESS",
-        metadata={"reason": payload.reason},
-    )
     return envelope({
         "id": memory_id,
         "status": "RETRACTED",
@@ -2033,20 +2098,28 @@ def clear_memories(
     requested_tenant = payload.get("tenant_id") if payload else None
     effective_tenant = resolve_tenant(principal, requested_tenant)
     try:
-        deleted_count = store.clear_memories(tenant_id=effective_tenant)
+        deleted_count = store.clear_memories(
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant or "all", "MEMORIES_CLEAR",
+                "memories", "MEMORY_STORE_ONLY",
+            ),
+        )
+    except AuditPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be durably committed with its security audit.",
+        ) from exc
+    except AuditPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be durably committed with its security audit.",
+        ) from exc
     except SubjectErasureRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
         ) from exc
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant or "all",
-        action="MEMORIES_CLEAR",
-        resource="memories",
-        status="MEMORY_STORE_ONLY",
-        metadata={"deleted_count": deleted_count}
-    )
     return envelope(
         {
             "status": "CLEARED",
@@ -2079,22 +2152,19 @@ def gdpr_delete(
     requested_tenant = payload.get("tenant_id") or payload.get("tenantId")
     effective_tenant = resolve_tenant(principal, requested_tenant)
     try:
-        deleted_count = store.clear_memories(tenant_id=effective_tenant)
+        deleted_count = store.clear_memories(
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant or "all",
+                "LEGACY_TENANT_MEMORY_CLEAR", "memories",
+                "COMPLETED_MEMORY_STORE_ONLY",
+            ),
+        )
     except SubjectErasureRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
         ) from exc
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant or "all",
-        action="LEGACY_TENANT_MEMORY_CLEAR",
-        resource="memories",
-        status="COMPLETED_MEMORY_STORE_ONLY",
-        metadata={"deleted_count": deleted_count},
-        route=request.url.path if request is not None else "/api/security/gdpr-delete",
-        client_ip=request.client.host if request is not None and request.client else None,
-    )
     return envelope(
         {
             "status": "MEMORIES_CLEARED",
