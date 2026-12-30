@@ -1710,9 +1710,14 @@ def _configured_embedding_dimension():
 def validate_migration_role(
     current_user, expected_role, is_superuser, bypass_rls,
     can_create_role=False, can_create_db=False, inherit=False,
-    replication=False, memberships=(),
+    replication=False, memberships=(), *, session_user,
 ):
-    """Require a dedicated, non-privileged migration role with no memberships."""
+    """Require a direct, non-privileged login as the migration role."""
+    if session_user != expected_role:
+        raise ValueError(
+            "Schema migrations must authenticate directly as the configured migration role "
+            + repr(expected_role) + "; received session_user " + repr(session_user) + "."
+        )
     if current_user != expected_role:
         raise ValueError(
             "Schema migrations must connect as the configured migration role "
@@ -1747,7 +1752,7 @@ def _verify_migration_role(dsn, expected_role):
     with psycopg2.connect(dsn, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT current_user, r.rolsuper, r.rolbypassrls, "
+                "SELECT session_user, current_user, r.rolsuper, r.rolbypassrls, "
                 "r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication, "
                 "COALESCE(ARRAY(SELECT granted.rolname "
                 "FROM pg_catalog.pg_auth_members membership "
@@ -1761,9 +1766,9 @@ def _verify_migration_role(dsn, expected_role):
         raise RuntimeError("Could not verify the current PostgreSQL migration role.")
     try:
         validate_migration_role(
-            row[0], expected_role, bool(row[1]), bool(row[2]),
-            bool(row[3]), bool(row[4]), bool(row[5]), bool(row[6]),
-            tuple(row[7] or ()),
+            row[1], expected_role, bool(row[2]), bool(row[3]),
+            bool(row[4]), bool(row[5]), bool(row[6]), bool(row[7]),
+            tuple(row[8] or ()), session_user=row[0],
         )
     except ValueError as exc:
         raise RuntimeError(safe_database_error(exc)) from exc

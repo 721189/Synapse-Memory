@@ -139,6 +139,55 @@ class TestPGVectorMemoryStore(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "authenticate directly"):
             store._verify_schema_present()
 
+    def test_schema_initializer_rejects_indirect_migration_role_login_before_ddl(self):
+        class IdentityCursor:
+            def __init__(self):
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, _params=None):
+                self.queries.append(query)
+
+            def fetchone(self):
+                # The bootstrap login is a privileged superuser, but startup role
+                # options made current_user look like the expected migration role.
+                return (
+                    "synapse_test", "synapse_admin",
+                    False, False, False, False, True, False, False, [],
+                )
+
+        class IdentityConnection:
+            def __init__(self):
+                self.identity_cursor = IdentityCursor()
+                self.rolled_back = False
+
+            def cursor(self):
+                return self.identity_cursor
+
+            def rollback(self):
+                self.rolled_back = True
+
+        store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
+        store._connected = True
+        store.fail_closed = True
+        store.admin_role = "synapse_admin"
+        connection = IdentityConnection()
+        store._get_connection = lambda: connection
+        store._return_connection = lambda _connection: None
+
+        with patch.object(pgvector_db, "HAS_PSYCOPG2", True):
+            with self.assertRaisesRegex(RuntimeError, "initialization failed"):
+                store._initialize_database()
+
+        self.assertTrue(connection.rolled_back)
+        self.assertEqual(len(connection.identity_cursor.queries), 1)
+        self.assertIn("SELECT session_user, current_user", connection.identity_cursor.queries[0])
+
     def test_runtime_schema_guard_rejects_privileged_role_attributes(self):
         class RoleCursor:
             def __init__(self, attributes):

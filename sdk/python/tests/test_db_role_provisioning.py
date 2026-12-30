@@ -71,24 +71,27 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIsNotNone(self.mod.bootstrap_role_conflict(ADMIN, ADMIN))
 
     def test_migrations_require_the_configured_non_superuser_role(self):
-        validate = self.mod.validate_migration_role
-        validate(ADMIN, ADMIN, False, False)
+        validate(ADMIN, ADMIN, False, False, session_user=ADMIN)
+        with self.assertRaisesRegex(ValueError, "authenticate directly"):
+            validate(ADMIN, ADMIN, False, False, session_user="postgres")
         with self.assertRaisesRegex(ValueError, "received"):
-            validate("postgres", ADMIN, True, True)
+            validate(
+                "postgres", ADMIN, True, True, session_user=ADMIN
+            )
         with self.assertRaisesRegex(ValueError, "must not be a PostgreSQL superuser"):
-            validate(ADMIN, ADMIN, True, False)
+            validate(ADMIN, ADMIN, True, False, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "must not have BYPASSRLS"):
-            validate(ADMIN, ADMIN, False, True)
+            validate(ADMIN, ADMIN, False, True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "NOCREATEROLE"):
-            validate(ADMIN, ADMIN, False, False, can_create_role=True)
+            validate(ADMIN, ADMIN, False, False, can_create_role=True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "NOCREATEDB"):
-            validate(ADMIN, ADMIN, False, False, can_create_db=True)
+            validate(ADMIN, ADMIN, False, False, can_create_db=True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "NOINHERIT"):
-            validate(ADMIN, ADMIN, False, False, inherit=True)
+            validate(ADMIN, ADMIN, False, False, inherit=True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "NOREPLICATION"):
-            validate(ADMIN, ADMIN, False, False, replication=True)
+            validate(ADMIN, ADMIN, False, False, replication=True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "member of any additional"):
-            validate(ADMIN, ADMIN, False, False, memberships=("pg_monitor",))
+            validate(ADMIN, ADMIN, False, False, memberships=("pg_monitor",), session_user=ADMIN)
 
     def test_runtime_role_attributes_exclude_superuser_and_bypassrls(self):
         attrs = self.mod.LEAST_PRIVILEGE_ATTRS

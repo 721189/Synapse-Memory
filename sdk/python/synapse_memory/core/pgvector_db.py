@@ -1149,6 +1149,72 @@ class PGVectorMemoryStore:
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
+                if self.fail_closed or os.environ.get("NODE_ENV", "").strip().lower() == "production":
+                    # Do not trust current_user alone: a privileged login can use
+                    # startup role options (or SET ROLE) to appear as the migration
+                    # role while retaining the authenticated session_user privileges.
+                    cur.execute(
+                        "SELECT session_user, current_user, r.rolsuper, r.rolbypassrls, "
+                        "r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolinherit, "
+                        "r.rolreplication, "
+                        "COALESCE(ARRAY(SELECT granted.rolname "
+                        "FROM pg_catalog.pg_auth_members membership "
+                        "JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid "
+                        "WHERE membership.member = r.oid ORDER BY granted.rolname), "
+                        "ARRAY[]::name[]) "
+                        "FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;"
+                    )
+                    identity = cur.fetchone()
+                    if hasattr(identity, "keys"):
+                        identity_values = {
+                            "session_user": identity.get("session_user"),
+                            "current_user": identity.get("current_user"),
+                            "rolsuper": identity.get("rolsuper"),
+                            "rolbypassrls": identity.get("rolbypassrls"),
+                            "rolcreaterole": identity.get("rolcreaterole"),
+                            "rolcreatedb": identity.get("rolcreatedb"),
+                            "rolcanlogin": identity.get("rolcanlogin"),
+                            "rolinherit": identity.get("rolinherit"),
+                            "rolreplication": identity.get("rolreplication"),
+                            "memberships": identity.get("coalesce"),
+                        }
+                    else:
+                        values = identity if identity else (None,) * 10
+                        identity_values = dict(zip(
+                            (
+                                "session_user", "current_user", "rolsuper",
+                                "rolbypassrls", "rolcreaterole", "rolcreatedb",
+                                "rolcanlogin", "rolinherit", "rolreplication",
+                                "memberships",
+                            ),
+                            values,
+                        ))
+                    if (
+                        identity is None
+                        or identity_values["session_user"] != self.admin_role
+                        or identity_values["current_user"] != self.admin_role
+                    ):
+                        raise RuntimeError(
+                            "Security violation: schema initialization must authenticate "
+                            "directly as the configured migration role; session_user and "
+                            "current_user must both equal " + repr(self.admin_role) + "."
+                        )
+                    role_checks = (
+                        ("SUPERUSER", identity_values["rolsuper"], False),
+                        ("BYPASSRLS", identity_values["rolbypassrls"], False),
+                        ("CREATEROLE", identity_values["rolcreaterole"], False),
+                        ("CREATEDB", identity_values["rolcreatedb"], False),
+                        ("LOGIN", identity_values["rolcanlogin"], True),
+                        ("NOINHERIT", identity_values["rolinherit"], False),
+                        ("NOREPLICATION", identity_values["rolreplication"], False),
+                    )
+                    unsafe = [name for name, actual, expected in role_checks if actual is not expected]
+                    if unsafe or identity_values["memberships"]:
+                        raise RuntimeError(
+                            "Security violation: configured migration role violates the "
+                            "least-privilege contract: " + ", ".join(unsafe or ["role membership"]) + "."
+                        )
+
                 # 1. Enable extensions. On a least-privilege migration role these
                 # may already be installed by a DBA; CREATE EXTENSION needs
                 # superuser for non-trusted extensions, so treat it as deferrable
