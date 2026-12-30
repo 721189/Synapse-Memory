@@ -13,49 +13,7 @@ from typing import Any
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
-def m24_trace_metadata_guard_sqlite(cur: Any) -> None:
-    """SQLite continues to validate trace metadata in the transaction-owning store."""
-    return
-
-
-def m24_trace_metadata_guard_postgres(
-    cur: Any,
-    expected_admin_role: str | None = None,
-    runtime_role: str | None = None,
-) -> None:
-    """Install and verify a migration-owned PostgreSQL metadata trigger."""
-    admin = (expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")).strip()
-    runtime = (runtime_role or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")).strip()
-    if not _IDENTIFIER_RE.fullmatch(admin) or not _IDENTIFIER_RE.fullmatch(runtime) or admin == runtime:
-        raise RuntimeError("v24 database roles are invalid or identical")
-
-    cur.execute("SELECT session_user, current_user")
-    identity = cur.fetchone()
-    if not identity or identity[0] != admin or identity[1] != admin:
-        raise RuntimeError("v24 requires the direct configured migration role")
-
-    cur.execute(
-        "SELECT tableowner FROM pg_catalog.pg_tables "
-        "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
-    )
-    owner = cur.fetchone()
-    if not owner or owner[0] != admin:
-        raise RuntimeError("v24 requires public.agent_run_events to be owned by the migration role")
-
-    cur.execute(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc "
-        "WHERE oid = pg_catalog.to_regprocedure('public.synapse_tenant_context_valid(text)')), "
-        "EXISTS (SELECT 1 FROM pg_catalog.pg_proc "
-        "WHERE oid = pg_catalog.to_regprocedure('public.synapse_json_has_duplicate_object_keys(json)'))"
-    )
-    helpers = cur.fetchone()
-    if not helpers or not all(helpers):
-        raise RuntimeError("v24 requires the signed tenant verifier and duplicate-key validator")
-
-    admin_ident = '"' + admin.replace('"', '""') + '"'
-    runtime_ident = '"' + runtime.replace('"', '""') + '"'
-
-    function_sql = r"""
+_TRACE_METADATA_GUARD_FUNCTION_SQL = r"""
         CREATE OR REPLACE FUNCTION public.synapse_validate_agent_run_event_metadata()
         RETURNS trigger
         LANGUAGE plpgsql
@@ -345,6 +303,67 @@ def m24_trace_metadata_guard_postgres(
         END;
         $synapse_trace_metadata_guard$;
     """
+
+
+def expected_m24_trace_metadata_guard_source(runtime_role: str) -> str:
+    """Return the exact installed v24 trigger body for startup integrity checks."""
+    if not _IDENTIFIER_RE.fullmatch(runtime_role):
+        raise ValueError("runtime role is invalid")
+    runtime_literal = "'" + runtime_role.replace("'", "''") + "'"
+    rendered = _TRACE_METADATA_GUARD_FUNCTION_SQL.replace(
+        "@RUNTIME_LITERAL@", runtime_literal
+    )
+    marker = "$synapse_trace_metadata_guard$"
+    opening = rendered.index("AS " + marker) + len("AS " + marker)
+    closing = rendered.rindex(marker)
+    if closing <= opening:
+        raise RuntimeError("v24 metadata guard SQL template is malformed")
+    return rendered[opening:closing].strip()
+
+
+def m24_trace_metadata_guard_sqlite(cur: Any) -> None:
+    """SQLite continues to validate trace metadata in the transaction-owning store."""
+    return
+
+
+def m24_trace_metadata_guard_postgres(
+    cur: Any,
+    expected_admin_role: str | None = None,
+    runtime_role: str | None = None,
+) -> None:
+    """Install and verify a migration-owned PostgreSQL metadata trigger."""
+    admin = (expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")).strip()
+    runtime = (runtime_role or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")).strip()
+    if not _IDENTIFIER_RE.fullmatch(admin) or not _IDENTIFIER_RE.fullmatch(runtime) or admin == runtime:
+        raise RuntimeError("v24 database roles are invalid or identical")
+
+    cur.execute("SELECT session_user, current_user")
+    identity = cur.fetchone()
+    if not identity or identity[0] != admin or identity[1] != admin:
+        raise RuntimeError("v24 requires the direct configured migration role")
+
+    cur.execute(
+        "SELECT tableowner FROM pg_catalog.pg_tables "
+        "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
+    )
+    owner = cur.fetchone()
+    if not owner or owner[0] != admin:
+        raise RuntimeError("v24 requires public.agent_run_events to be owned by the migration role")
+
+    cur.execute(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc "
+        "WHERE oid = pg_catalog.to_regprocedure('public.synapse_tenant_context_valid(text)')), "
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_proc "
+        "WHERE oid = pg_catalog.to_regprocedure('public.synapse_json_has_duplicate_object_keys(json)'))"
+    )
+    helpers = cur.fetchone()
+    if not helpers or not all(helpers):
+        raise RuntimeError("v24 requires the signed tenant verifier and duplicate-key validator")
+
+    admin_ident = '"' + admin.replace('"', '""') + '"'
+    runtime_ident = '"' + runtime.replace('"', '""') + '"'
+
+    function_sql = _TRACE_METADATA_GUARD_FUNCTION_SQL
     runtime_literal = "'" + runtime.replace("'", "''") + "'"
     cur.execute(function_sql.replace("@RUNTIME_LITERAL@", runtime_literal))
     cur.execute(
