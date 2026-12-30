@@ -612,7 +612,7 @@ class SQLiteMemoryStore:
         memory_id: str,
         tenant_id: Optional[str] = None,
         audit_callback: Optional[Callable[[Any, Any], None]] = None,
-    ) -> None:
+    ) -> bool:
         """Hard-delete an ordinary memory, refusing subject-attributed records."""
         with self._get_connection() as conn:
             # Serialize the attribution check with concurrent writes. A generic
@@ -651,9 +651,11 @@ class SQLiteMemoryStore:
                     "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
                     (memory_id, row_tenant),
                 )
+            deleted = row is not None
             if audit_callback is not None:
-                audit_callback(conn, row is not None)
+                audit_callback(conn, deleted)
             conn.commit()
+            return deleted
 
     def clear_memories(
         self,

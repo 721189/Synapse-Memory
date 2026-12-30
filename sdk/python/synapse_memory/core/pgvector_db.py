@@ -2816,7 +2816,7 @@ class PGVectorMemoryStore:
         memory_id: str,
         tenant_id: Optional[str] = None,
         audit_callback: Optional[Callable[[Any, Any], None]] = None,
-    ) -> None:
+    ) -> bool:
         """Hard-delete an ordinary memory after clearing inbound lineage links."""
         cached = self._fallback_cache.get(memory_id)
         if (
@@ -2833,7 +2833,8 @@ class PGVectorMemoryStore:
                     "Transactional action audit requires persistent PostgreSQL storage."
                 )
             target_tenant = cached.get("tenant_id") if cached is not None else None
-            if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
+            deleted = cached is not None and self._fallback_tenant_matches(cached, tenant_id)
+            if deleted:
                 for value in self._fallback_cache.values():
                     if value.get("tenant_id") != target_tenant:
                         continue
@@ -2842,7 +2843,7 @@ class PGVectorMemoryStore:
                     if value.get("superseded_by") == memory_id:
                         value["superseded_by"] = None
                 self._fallback_cache.pop(memory_id, None)
-            return
+            return deleted
 
         conn = self._get_connection()
         target_tenant = (
@@ -2882,6 +2883,7 @@ class PGVectorMemoryStore:
                         (memory_id, target_tenant),
                     )
                     row = cur.fetchone()
+                    deleted = row is not None
                     if row is not None:
                         subject_ref = row.get("subject_ref") if hasattr(row, "keys") else row[0]
                         if subject_ref is not None:
@@ -2902,6 +2904,7 @@ class PGVectorMemoryStore:
                             "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
                             (memory_id, target_tenant),
                         )
+                        deleted = cur.rowcount > 0
                 if audit_callback is not None:
                     audit_callback(conn, deleted)
                 conn.commit()
@@ -2915,6 +2918,7 @@ class PGVectorMemoryStore:
                         value["superseded_by"] = None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
                 self._fallback_cache.pop(memory_id, None)
+            return deleted
         except SubjectErasureRequiredError:
             conn.rollback()
             raise

@@ -2015,7 +2015,7 @@ def delete_memory(
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
-        store.delete_memory(
+        deleted = store.delete_memory(
             memory_id,
             tenant_id=effective_tenant,
             audit_callback=_transactional_action_audit_callback(
@@ -2040,7 +2040,7 @@ def delete_memory(
         ) from exc
     return envelope(
         {
-            "status": "DELETED",
+            "status": "DELETED" if deleted else "NOT_FOUND",
             "id": memory_id,
             "scope": "memory_row_only",
             "subject_erasure_completed": False,
