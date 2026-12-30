@@ -6,6 +6,23 @@ from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 
+def _patch_action_audit_callback(monkeypatch, calls):
+    """Capture route-level audit intent without opening a real database."""
+    def factory(request, principal, tenant_id, action, resource, audit_status):
+        def write(_connection, outcome):
+            status_value = audit_status(outcome) if callable(audit_status) else audit_status
+            calls.append({
+                "actor_key_id": principal.key_id,
+                "tenant_id": tenant_id,
+                "action": action,
+                "resource": resource,
+                "status": status_value,
+            })
+        return write
+
+    monkeypatch.setattr(server, "_transactional_action_audit_callback", factory)
+
+
 def _keyring():
     return SubjectReferenceKeyring(
         {"v1": b"subject-reference-key-material-32b"},
@@ -192,8 +209,10 @@ def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
     from types import SimpleNamespace
 
     class FakeStore:
-        def clear_memories(self, tenant_id):
+        def clear_memories(self, tenant_id, audit_callback=None):
             assert tenant_id == "tenant-test"
+            if audit_callback is not None:
+                audit_callback(object(), 7)
             return 7
 
     class FakeSecurityManager:
@@ -204,6 +223,7 @@ def test_legacy_gdpr_delete_does_not_claim_subject_erasure(monkeypatch):
             self.calls.append(kwargs)
 
     audit = FakeSecurityManager()
+    _patch_action_audit_callback(monkeypatch, audit.calls)
     monkeypatch.setattr(server, "store", FakeStore())
     monkeypatch.setattr(server, "security_manager", audit)
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
@@ -297,8 +317,11 @@ def test_single_memory_delete_discloses_memory_only_scope(monkeypatch):
         def __init__(self):
             self.calls = []
 
-        def delete_memory(self, memory_id, tenant_id):
+        def delete_memory(self, memory_id, tenant_id, audit_callback=None):
             self.calls.append((memory_id, tenant_id))
+            if audit_callback is not None:
+                audit_callback(object(), True)
+            return True
 
     class FakeSecurityManager:
         def __init__(self):
@@ -309,6 +332,7 @@ def test_single_memory_delete_discloses_memory_only_scope(monkeypatch):
 
     store = FakeStore()
     audit = FakeSecurityManager()
+    _patch_action_audit_callback(monkeypatch, audit.calls)
     monkeypatch.setattr(server, "store", store)
     monkeypatch.setattr(server, "security_manager", audit)
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
@@ -330,8 +354,10 @@ def test_tenant_memory_clear_discloses_it_is_not_subject_erasure(monkeypatch):
     from types import SimpleNamespace
 
     class FakeStore:
-        def clear_memories(self, tenant_id):
+        def clear_memories(self, tenant_id, audit_callback=None):
             assert tenant_id == "tenant-test"
+            if audit_callback is not None:
+                audit_callback(object(), 12)
             return 12
 
     class FakeSecurityManager:
@@ -342,6 +368,7 @@ def test_tenant_memory_clear_discloses_it_is_not_subject_erasure(monkeypatch):
             self.calls.append(kwargs)
 
     audit = FakeSecurityManager()
+    _patch_action_audit_callback(monkeypatch, audit.calls)
     monkeypatch.setattr(server, "store", FakeStore())
     monkeypatch.setattr(server, "security_manager", audit)
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
@@ -364,10 +391,13 @@ def test_agent_run_delete_discloses_trace_only_scope(monkeypatch):
     from types import SimpleNamespace
 
     class FakeTraceStore:
-        def delete_run(self, tenant_id, run_id):
+        def delete_run(self, tenant_id, run_id, audit_callback=None):
             assert tenant_id == "tenant-test"
+            if audit_callback is not None:
+                audit_callback(object(), True)
             return True
 
+    _patch_action_audit_callback(monkeypatch, [])
     monkeypatch.setattr(server, "run_trace_store", FakeTraceStore())
     monkeypatch.setattr(server, "resolve_tenant", lambda principal, requested: "tenant-test")
     response = server.delete_agent_run(
@@ -521,7 +551,7 @@ def test_memory_delete_endpoint_returns_conflict_for_subject_attributed_row(monk
     from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
     class FakeStore:
-        def delete_memory(self, memory_id, tenant_id):
+        def delete_memory(self, memory_id, tenant_id, audit_callback=None):
             raise SubjectErasureRequiredError("internal guard detail")
 
     monkeypatch.setattr(server, "store", FakeStore())
@@ -541,7 +571,7 @@ def test_bulk_clear_endpoint_returns_conflict_for_subject_attributed_rows(monkey
     from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
     class FakeStore:
-        def clear_memories(self, tenant_id):
+        def clear_memories(self, tenant_id, audit_callback=None):
             raise SubjectErasureRequiredError("internal guard detail")
 
     monkeypatch.setattr(server, "store", FakeStore())
@@ -561,7 +591,7 @@ def test_legacy_gdpr_clear_endpoint_returns_conflict_for_subject_attributed_rows
     from synapse_memory.core.exceptions import SubjectErasureRequiredError
 
     class FakeStore:
-        def clear_memories(self, tenant_id):
+        def clear_memories(self, tenant_id, audit_callback=None):
             raise SubjectErasureRequiredError("internal guard detail")
 
     monkeypatch.setattr(server, "store", FakeStore())
