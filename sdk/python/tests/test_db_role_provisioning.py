@@ -74,6 +74,7 @@ class TestProvisioningContract(unittest.TestCase):
         self.assertIsNotNone(self.mod.bootstrap_role_conflict(ADMIN, ADMIN))
 
     def test_migrations_require_the_configured_non_superuser_role(self):
+        validate = self.mod.validate_migration_role
         validate(ADMIN, ADMIN, False, False, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "authenticate directly"):
             validate(ADMIN, ADMIN, False, False, session_user="postgres")
