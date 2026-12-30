@@ -14,12 +14,32 @@ This ledger tracks implementation evidence separately from independent assurance
 | 2 | Signed RLS context | Transaction-bound HMAC assertion bound to tenant, database, session login, backend PID and transaction ID; raw GUC values are not authorization; fail-closed behavior and replay tests. | Independent cryptographic and PostgreSQL policy/function review; secret rotation remains coordinated maintenance. |
 | 3 | Database privilege boundaries | Distinct bootstrap/migration/runtime roles, runtime direct auth-table access revoked, exact-hash lookup function, function owner/ACL/search-path checks, no unexpected memberships, default-deny grants. | Independent privilege/role-escalation review and deployment verification against each customer database. |
 | 4 | DPDP subject erasure | Tenant/subject-bound tombstones, transactional in-scope memory and built-in trace cleanup, post-checks, signed receipts, offline verifier, concurrency/replay and recovery-drill tests. | Approve retention basis/duration; external processor, backup/WAL/PITR, replicas, logs, model weights and physical media remain outside the current guarantee. |
-| 5 | API authorization and delegation | Explicit key-management and audit scopes, workspace/project/tenant visibility, organization and platform-admin separation, system-only global audit, not-found equivalence tests. | Exact-head CI for the latest positive platform-admin cross-organization revoke/rotate regressions; independent authorization review. |
-| 6 | Durable API-key lifecycle evidence | Transactional operation ledger and audit writes, encrypted expiring one-time-secret recovery, idempotent replay, concurrent duplicate create/revoke, failure injection and restart recovery in SQLite/PostgreSQL. | Exact-head CI for latest changes; independent state-machine/crash-boundary review; reconcile any reviewer findings. |
+| 5 | API authorization and delegation | Explicit key-management and audit scopes, workspace/project/tenant visibility, organization and platform-admin separation, system-only global audit, not-found equivalence tests, and positive cross-organization platform-admin revoke plus real two-phase rotation/confirmation API regressions. Both new route-level tests passed on source/test head `8610c346e53480a68383fe8ebe66013884afad2b` under Python 3.10/3.11/3.12. | Independent authorization review of role delegation, target lookup, global key-management scope and system-only audit. |
+| 6 | Durable API-key lifecycle evidence | Transactional operation ledger and audit writes, encrypted expiring one-time-secret recovery, idempotent replay, concurrent duplicate create/revoke, failure injection and restart recovery in SQLite/PostgreSQL. The exact source/test head `8610c346e53480a68383fe8ebe66013884afad2b` passed the full required CI, Python matrix and PostgreSQL integration suite. | Independent state-machine/crash-boundary review; reconcile any reviewer findings. |
 | 7 | Concurrency, crash recovery and failure injection | Concurrent create/revoke/rotation/purge, expiry/confirmation races, commit-acknowledgement loss, restart/replay and rollback regressions; PostgreSQL migration serialization. | Independent review of untested interleavings and real deployment/pool failure behavior. |
 | 8 | Migration integrity and fail-closed startup | Transaction-scoped migration advisory lock, ledger recheck after serialization, canonical function-body/owner/search-path/ACL integrity checks, schema/role/trigger verification at startup. | Independent review of migration upgrade/rollback and restore compatibility across supported schema versions. |
 | 9 | Operations, deployment and recovery | Recovery-key injection in engine only, DB/Redis TLS controls, backup/restore drills, private metrics scrape topology, fixed-cardinality security metrics, Grafana panels and Prometheus alert rules. | Content-encryption-key re-encryption/rotation is not implemented; receipt/tombstone retention policy is unapproved; Alertmanager/notification receivers are not configured. |
 | 10 | Independent review and release approval | External review packet and this status ledger prepared; PR #155 records exact-head CI/test evidence and explicit exclusions. | Independent security, privacy/legal, operations and licensing sign-offs are **not obtained**. PR must remain draft and unmerged. |
+
+## Latest exact-head verification (2026-12-30)
+
+The source and test candidate at `8610c346e53480a68383fe8ebe66013884afad2b` completed all three required workflows:
+
+- Synapse CI/CD Matrix Pipeline — run [52809617964](https://github.com/721189/Synapse-Memory/actions/runs/52809617964): **success**.
+- License and SDK Distribution Check — run [52809617825](https://github.com/721189/Synapse-Memory/actions/runs/52809617825): **success**. SDK wheel and sdist Apache-2.0 metadata checks passed; the resolved dependency-license inventory was uploaded as artifact **18265451748** (SHA-256 `398a064f9e7bb3b8dcbf2868102262334f0e070013d5575b3e38ce4e012c52d9`).
+- MCP Registry metadata validation — run [52809617851](https://github.com/721189/Synapse-Memory/actions/runs/52809617851): **success**.
+
+Test evidence on that exact source/test head:
+
+- Python 3.10: **823 passed, 124 skipped, 90 subtests passed**.
+- Python 3.11: **840 passed, 123 skipped, 90 subtests passed**.
+- Python 3.12: **840 passed, 123 skipped, 90 subtests passed**.
+- PostgreSQL integration: **123 passed, 1 skipped, 31 subtests passed**.
+- Both platform-admin cross-organization HTTP regressions passed on all three Python versions. Rotation exercises the actual durable prepare/confirm flow and verifies old-key revocation only after replacement proof of possession.
+- Python lint/type checks, Node 20/22, Docker builds and scans, Compose deployment/split-image smoke, Helm, production startup guard, secret scan, deterministic reliability fault injection, wheel/erasure CLI smoke, version/docs validation, PostgreSQL backup/restore drill, and Prometheus config/rules validation passed.
+- The measured retrieval benchmark and semantic retrieval/packing evaluation jobs were **skipped by workflow policy** and are not counted as passes.
+
+This evidence applies to the source/test head above. The current PR head after this ledger-only documentation update must receive fresh exact-head CI before the PR is described as fully green. These results remain engineering evidence, not independent security assurance, legal advice or DPDP compliance certification.
 
 ## Required evidence before changing status
 
