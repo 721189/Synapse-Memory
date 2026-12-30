@@ -2839,6 +2839,111 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                 if pool is not None:
                     pool.closeall()
 
+
+    def test_postgres_retract_and_clear_audit_are_atomic_for_runtime_role(self):
+        """Retraction and bulk clear must roll back when their audit insert fails."""
+        runtime_store = self._runtime_store()
+        runtime_auth = SecurityManager(
+            connection_string=self.app_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        route_retract = "/tests/transactional-retract-audit/" + uuid.uuid4().hex
+        route_clear = "/tests/transactional-clear-audit/" + uuid.uuid4().hex
+        try:
+            def write_retract_audit(connection, changed):
+                self.assertTrue(changed)
+                self.assertTrue(runtime_auth.log_audit_action(
+                    actor_key_id=None,
+                    tenant_id=self.TENANT_A,
+                    action="MEMORY_RETRACT",
+                    resource="memory",
+                    status="SUCCESS",
+                    route=route_retract,
+                    force_flush=True,
+                    connection=connection,
+                    transaction_managed=True,
+                ))
+
+            self.assertTrue(runtime_store.retract_memory(
+                "rt_a1",
+                tenant_id=self.TENANT_A,
+                reason="user_requested",
+                audit_callback=write_retract_audit,
+            ))
+            self.assertIsNotNone(
+                runtime_store.get_memory_by_id("rt_a1", tenant_id=self.TENANT_A)["retracted_at"]
+            )
+
+            def fail_audit(_connection, _changed):
+                raise RuntimeError("synthetic PostgreSQL retraction audit failure")
+
+            with self.assertRaises(RuntimeError):
+                runtime_store.retract_memory(
+                    "rt_a2",
+                    tenant_id=self.TENANT_A,
+                    reason="user_requested",
+                    audit_callback=fail_audit,
+                )
+            self.assertIsNone(
+                runtime_store.get_memory_by_id("rt_a2", tenant_id=self.TENANT_A)["retracted_at"]
+            )
+
+            def fail_clear_audit(_connection, _deleted_count):
+                raise RuntimeError("synthetic PostgreSQL clear audit failure")
+
+            with self.assertRaises(RuntimeError):
+                runtime_store.clear_memories(
+                    tenant_id=self.TENANT_A,
+                    audit_callback=fail_clear_audit,
+                )
+            self.assertEqual(
+                self._raw_rows(self.TENANT_A), ["rt_a1", "rt_a2"],
+                "failed audit must roll back the complete tenant clear",
+            )
+
+            def write_clear_audit(connection, deleted_count):
+                self.assertEqual(deleted_count, 2)
+                self.assertTrue(runtime_auth.log_audit_action(
+                    actor_key_id=None,
+                    tenant_id=self.TENANT_A,
+                    action="MEMORIES_CLEAR",
+                    resource="memories",
+                    status="MEMORY_STORE_ONLY",
+                    route=route_clear,
+                    force_flush=True,
+                    connection=connection,
+                    transaction_managed=True,
+                ))
+
+            self.assertEqual(runtime_store.clear_memories(
+                tenant_id=self.TENANT_A,
+                audit_callback=write_clear_audit,
+            ), 2)
+            self.assertEqual(self._raw_rows(self.TENANT_A), [])
+            self.assertEqual(self._raw_rows(self.TENANT_B), ["rt_b1"])
+
+            audit_conn = psycopg2.connect(self.admin_url)
+            try:
+                with audit_conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT action, outcome, tenant_id FROM public.auth_audit_logs "
+                        "WHERE route = ANY(%s) ORDER BY action",
+                        ([route_retract, route_clear],),
+                    )
+                    rows = cur.fetchall()
+                self.assertEqual(rows, [
+                    ("MEMORIES_CLEAR", "MEMORIES_CLEAR:MEMORY_STORE_ONLY", self.TENANT_A),
+                    ("MEMORY_RETRACT", "MEMORY_RETRACT:SUCCESS:memory", self.TENANT_A),
+                ])
+            finally:
+                audit_conn.close()
+        finally:
+            for component in (runtime_store, runtime_auth):
+                pool = getattr(component, "_pool", None)
+                if pool is not None:
+                    pool.closeall()
+
 class TestSubjectErasurePostgresIntegration(unittest.TestCase):
     """Exercise erasure guarantees through the least-privilege runtime role."""
 
