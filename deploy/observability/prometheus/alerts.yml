@@ -28,6 +28,14 @@ groups:
           summary: "Fail-closed audit persistence failed"
           description: "At least one required audit write failed on {{ $labels.instance }}. Investigate database availability and reconcile operations with unknown outcomes."
 
+      - alert: SynapseAPIKeyLifecycleOutcomeUncertain
+        expr: increase(synapse_api_key_lifecycle_uncertain_outcomes_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "API-key lifecycle operation returned an uncertain outcome"
+          description: "A create, revoke, rotate, or confirmation request returned an unavailable/unknown-outcome response on {{ $labels.instance }}. Reconcile the operation ledger and retry only with the same Idempotency-Key or operation ID."
+
       - alert: SynapseAPIKeyRecoveryPurgeBatchFailed
         expr: increase(synapse_api_key_recovery_purge_batches_total{outcome="failure"}[10m]) > 0
         labels:
