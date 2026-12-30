@@ -1146,6 +1146,126 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
         )[0][0]
         self.assertEqual(audit_count, 8)
 
+    def test_concurrent_recovery_purge_workers_do_not_double_process_operations(self):
+        create_operation_ids = []
+        rotation_operation_ids = []
+        original_key_ids = []
+        replacement_key_ids = []
+
+        for index in range(4):
+            created = self._create(
+                f"postgres-concurrent-purge-create-{index:016d}"
+            )
+            create_operation_ids.append(created["operation_id"])
+            result = created["result"]
+            original_key_ids.append(result["key_id"])
+            old = {
+                "key_id": result["key_id"],
+                "organization_id": self.organization_id,
+                "project_id": result["project_id"],
+                "tenant_id": self.tenant_id,
+                "name": result["name"],
+                "scopes": result["scopes"],
+                "role": result["role"],
+                "is_active": True,
+                "expires_at": result["expires_at"],
+                "owner_id": self.actor_key_id,
+            }
+            pending = self.manager.rotate_api_key_operation(
+                old=old,
+                actor_key_id=self.actor_key_id,
+                idempotency_key=f"postgres-concurrent-purge-rotate-{index:016d}",
+                route="/api/auth/keys/rotate",
+            )
+            rotation_operation_ids.append(pending["operation_id"])
+            replacement_key_ids.append(pending["result"]["key_id"])
+
+        operation_ids = create_operation_ids + rotation_operation_ids
+        placeholders = ",".join("%s" for _ in operation_ids)
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                self.manager._set_auth_context(cur, self.organization_id)
+                cur.execute(
+                    "UPDATE public.auth_key_operations SET secret_expires_at = 1 "
+                    f"WHERE operation_id IN ({placeholders})",
+                    tuple(operation_ids),
+                )
+                self.assertEqual(cur.rowcount, len(operation_ids))
+            conn.commit()
+        finally:
+            conn.close()
+
+        barrier = threading.Barrier(2)
+
+        def purge_concurrently():
+            barrier.wait(timeout=10)
+            return self.manager.purge_expired_api_key_recovery_secrets(
+                batch_size=4
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                lambda _index: purge_concurrently(), (1, 2)
+            ))
+
+        # Each transaction has a four-operation total budget. Across both
+        # workers all eight expired operations must be processed exactly once.
+        self.assertEqual(sum(results), len(operation_ids))
+        states = dict(self._admin_rows(
+            f"SELECT operation_id, outcome FROM public.auth_key_operations "
+            f"WHERE operation_id IN ({placeholders})",
+            tuple(operation_ids),
+        ))
+        self.assertEqual(
+            [states[item] for item in create_operation_ids],
+            ["CREATED"] * 4,
+        )
+        self.assertEqual(
+            [states[item] for item in rotation_operation_ids],
+            ["EXPIRED"] * 4,
+        )
+
+        envelopes = self._admin_rows(
+            f"SELECT operation_id, secret_ciphertext IS NULL "
+            f"FROM public.auth_key_operations WHERE operation_id IN ({placeholders})",
+            tuple(operation_ids),
+        )
+        self.assertTrue(all(row[1] for row in envelopes))
+
+        audit_rows = self._admin_rows(
+            f"SELECT operation_id, outcome FROM public.auth_audit_logs "
+            f"WHERE operation_id IN ({placeholders}) "
+            f"AND outcome IN ('API_KEY_CREATE:RECOVERY_EXPIRED', 'API_KEY_ROTATE:EXPIRED')",
+            tuple(operation_ids),
+        )
+        self.assertEqual(len(audit_rows), len(operation_ids))
+        self.assertEqual(
+            sum(outcome == "API_KEY_CREATE:RECOVERY_EXPIRED"
+                for _operation_id, outcome in audit_rows),
+            4,
+        )
+        self.assertEqual(
+            sum(outcome == "API_KEY_ROTATE:EXPIRED"
+                for _operation_id, outcome in audit_rows),
+            4,
+        )
+
+        key_states = dict(self._admin_rows(
+            f"SELECT key_id, is_active FROM public.api_keys "
+            f"WHERE key_id IN ({','.join('%s' for _ in original_key_ids + replacement_key_ids)})",
+            tuple(original_key_ids + replacement_key_ids),
+        ))
+        for key_id in original_key_ids:
+            self.assertEqual(key_states[key_id], 1)
+        for key_id in replacement_key_ids:
+            self.assertEqual(key_states[key_id], 0)
+
+        self.assertEqual(
+            self.manager.purge_expired_api_key_recovery_secrets(batch_size=4),
+            0,
+        )
+
     def test_periodic_purge_respects_one_total_batch_across_create_and_rotation(self):
         created = self._create("postgres-create-before-mixed-purge-batch-0001")
         old = created["result"]
