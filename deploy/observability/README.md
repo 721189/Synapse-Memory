@@ -14,7 +14,8 @@ just scrapes it and renders a dashboard.
 
 ## What you get
 
-- **Prometheus** scrapes the engine every 15s.
+- **Prometheus** scrapes the engine every 15s and evaluates the checked-in
+  `prometheus/alerts.yml` rules every 15s.
 - **Grafana** (port `3001`) auto-loads a "Synapse Memory" dashboard with:
   - memories indexed, engine up, embedding dimension, rate-limiter backend
   - request rate + p95 latency per endpoint
