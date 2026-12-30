@@ -22,6 +22,7 @@ just scrapes it and renders a dashboard.
   - auth failures + rate-limit rejections
   - subject-erasure outcomes and supplementary erasure-audit persistence
   - fail-closed audit-persistence failures
+  - uncertain API-key create/revoke/rotate/confirm responses
   - API-key recovery-purge batch successes/failures, envelopes purged, batch-cap hits
   - DB pool utilization, packed tokens, retrieval candidates
 
