@@ -783,7 +783,21 @@ required API scopes, client configuration, and limitations. The integration is
 included in the published `1.5.2` package and registered as
 `io.github.721189/synapse-memory` in the official MCP Registry.
 
-### 10.5 Other languages
+### 10.5 CrewAI (via MCP)
+
+CrewAI can consume Synapse through its existing `MCPServerAdapter`; a
+CrewAI-specific Synapse adapter is unnecessary. The runnable example exposes
+only `synapse_retrieve_memory`, uses a tenant-bound `memories:read` key, and
+keeps model-provider credentials out of the MCP subprocess:
+
+- [CrewAI + Synapse MCP example](examples/crewai_mcp/README.md)
+- [Example source](examples/crewai_mcp/crew.py)
+
+Retrieval updates access metadata. Retrieved memory may be sensitive and is
+sent to the configured model provider, so use a trusted provider and a
+least-privilege API key.
+
+### 10.6 Other languages
 
 Any HTTP client works — the contract is just the envelope + API key header
 (see [`docs/api-reference.md`](docs/api-reference.md)). The Node gateway (`server.ts`) also exposes
