@@ -79,3 +79,45 @@ The remediation in the follow-up candidate makes `NODE_ENV=production` fail clos
 **Verification status: implementation and automated validation passed on the exact source/test commit `3a6aebf48f547b66fe2cde8e5e0d133321478d61`.** All five regression tests passed on Python 3.10, 3.11 and 3.12. The exact-head Synapse CI/CD Matrix Pipeline passed (run [52820254580](https://github.com/721189/Synapse-Memory/actions/runs/52820254580)); the License and SDK Distribution Check passed (run [52820254651](https://github.com/721189/Synapse-Memory/actions/runs/52820254651)); and MCP Registry metadata validation passed (run [52820254613](https://github.com/721189/Synapse-Memory/actions/runs/52820254613)). PostgreSQL integration, standard and split-image Compose smoke, Docker image scans, Helm validation, startup guard, secret scan, wheel/erasure CLI smoke, SDK metadata and dependency-license inventory passed. Python results: 3.10 `828 passed, 124 skipped`; 3.11 `845 passed, 123 skipped`; 3.12 `845 passed, 123 skipped`. The measured retrieval benchmark and semantic retrieval/packing evaluation jobs were skipped by workflow policy and are not counted as passes.
 
 This closes the specific implementation finding for this candidate; it does **not** establish independent security assurance, external KMS correctness, or consistency of operator-supplied keys across replicas. The configured key source and key material lifecycle still require deployment validation and independent review.
+
+
+## Internal security review — migration identity and public readiness (2026-12-31)
+
+### PostgreSQL migration identity boundary
+
+The internal review found that the role-provisioning preflight verified `current_user` and role attributes but did not verify the authenticated `session_user`. The SDK schema initializer also lacked an independent direct-login guard before its initial DDL. This allowed a privileged login using PostgreSQL role-startup settings to appear as the configured migration role during the preflight.
+
+The candidate now:
+- Requires both `session_user` and `current_user` to equal the configured migration role in the provisioning preflight.
+- Rechecks both identities inside the SDK schema initializer before DDL whenever production/fail-closed mode is active.
+- Rejects superuser, BYPASSRLS, CREATEROLE, CREATEDB, INHERIT, REPLICATION, and unexpected role memberships.
+- Preserves fail-closed behavior in both the general initializer and migration exception paths.
+- Adds regressions for privileged-login impersonation in the provisioning preflight and production schema initializer; both pass on Python 3.10, 3.11 and 3.12.
+
+### Public gateway readiness minimization
+
+The anonymous gateway `/api/ready` previously proxied the engine's `/health` payload, exposing aggregate indexed-memory count and internal backend/security details. It now calls the bounded engine `/readiness` probe and returns only `status`, `service`, and `python_engine`. Anonymous engine-probe exemptions are exact-path checks for `/health` and `/readiness`, not broad prefixes. Three Node regression tests verify response minimization, error sanitization, and exact-path anonymous probe handling. The gateway image explicitly copies the new readiness helper.
+
+### Exact-head verification
+
+Source head: `a2aed6c9fe16be8ff6c2760a02cac3b983112ecd`.
+
+All three required workflows passed:
+- Synapse CI/CD Matrix Pipeline — [run 52823778371](https://github.com/721189/Synapse-Memory/actions/runs/52823778371): success.
+- License and SDK Distribution Check — [run 52823778191](https://github.com/721189/Synapse-Memory/actions/runs/52823778191): success.
+- MCP Registry metadata validation — [run 52823778433](https://github.com/721189/Synapse-Memory/actions/runs/52823778433): success.
+
+Test evidence:
+- Python 3.10: `830 passed, 124 skipped, 90 subtests passed`.
+- Python 3.11: `847 passed, 123 skipped, 90 subtests passed`.
+- Python 3.12: `847 passed, 123 skipped, 90 subtests passed`.
+- PostgreSQL integration: `123 passed, 1 skipped, 31 subtests passed`.
+- Node 20 and Node 22: the three new readiness security tests, TypeScript lint, and production bundle build passed.
+- Docker builds and scans, standard Compose deployment smoke, split engine/gateway Compose validation and image scans, Helm validation, production startup guard, secret scan, reliability fault injection, version checks, wheel/erasure CLI smoke, SDK Apache-2.0 metadata, and resolved dependency-license inventory passed.
+- The measured retrieval benchmark and semantic retrieval/packing evaluation jobs were skipped by release-PR workflow policy; they are not counted as passes.
+
+### Remaining gates (unchanged)
+
+These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer remains process-local and can lose a failed event if the process exits before retry; protected operations are denied when their required audit write fails, but this does not make the buffered event durable. Content encryption-key re-encryption/rotation, receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval remain open.
+
+PR #155 remains open and draft. No merge, tag, SDK 1.5.3 publication or MCP publication is authorized by this verification.
