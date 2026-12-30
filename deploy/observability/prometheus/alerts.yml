@@ -60,4 +60,4 @@ groups:
           severity: warning
         annotations:
           summary: "Synapse security metrics are missing"
-          description: "The engine is scrapeable but does not expose the subject-erasure security metric. Verify the deployed engine version and metrics endpoint.";
+          description: "The engine is scrapeable but does not expose the subject-erasure security metric. Verify the deployed engine version and metrics endpoint."
