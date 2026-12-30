@@ -1382,24 +1382,36 @@ def run_migrations(
         _m2_migration_ledger(cur)
         conn.commit()
 
-        done = _applied_versions(cur)
         _validate_applied_migration_names(cur)
         for migration in MIGRATIONS:
-            if migration.version in done:
-                continue
             fn = migration.postgres if is_postgres else migration.sqlite
             if fn is None:
                 continue
             try:
-                # SQLite's Python driver does not implicitly begin a transaction
-                # for DDL. Explicitly begin each migration so schema changes and
-                # the schema_migrations ledger row commit or roll back together.
-                if not is_postgres:
+                if is_postgres:
+                    # Use a stable transaction-scoped lock shared by every
+                    # Synapse migration runner. Begin explicitly for autocommit
+                    # connections so the lock survives through DDL + ledger commit.
+                    if bool(getattr(conn, "autocommit", False)):
+                        cur.execute("BEGIN")
+                    cur.execute(
+                        "SELECT pg_catalog.pg_advisory_xact_lock(1397837645, 1296126533)"
+                    )
+                    # Another runner may have committed this version while we
+                    # waited. Re-read the ledger only after acquiring the lock.
+                    done = _applied_versions(cur)
+                    _validate_applied_migration_names(cur)
+                    if migration.version in done:
+                        conn.commit()
+                        continue
+                else:
+                    done = _applied_versions(cur)
+                    if migration.version in done:
+                        continue
+                    # SQLite's Python driver does not implicitly begin a transaction
+                    # for DDL. Explicitly begin each migration so schema changes and
+                    # the schema_migrations ledger row commit or roll back together.
                     conn.execute("BEGIN")
-                elif bool(getattr(conn, "autocommit", False)):
-                    # PostgreSQL migration DDL and data backfills must be atomic
-                    # even when the caller supplies an autocommit connection.
-                    cur.execute("BEGIN")
                 if is_postgres and migration.version == 15:
                     fn(
                         cur,
