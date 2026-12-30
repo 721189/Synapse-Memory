@@ -2254,6 +2254,137 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             conn.close()
 
 
+    def test_runtime_role_auth_tables_require_signed_context_but_exact_hash_lookup_works(self):
+        """Raw runtime SQL cannot enumerate or mutate auth rows outside signed APIs."""
+        created = self._create("postgres-runtime-auth-boundary-0001")
+        key_id = created["result"]["key_id"]
+        key_hash = SecurityManager.hash_secret(created["api_key"])
+        conn = psycopg2.connect(self.runtime_url)
+        try:
+            with conn.cursor() as cur:
+                # API-key table access is function-only; table-wide access must
+                # not be recoverable through a raw SQL connection.
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute("SELECT key_id FROM public.api_keys")
+                conn.rollback()
+
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "UPDATE public.api_keys SET is_active = 0 WHERE key_id = %s",
+                        (key_id,),
+                    )
+                conn.rollback()
+
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "DELETE FROM public.api_keys WHERE key_id = %s",
+                        (key_id,),
+                    )
+                conn.rollback()
+
+                # The deliberately narrow pre-authentication primitive remains
+                # usable for one exact high-entropy token hash. It returns
+                # metadata for that one matching key, never the stored hash.
+                cur.execute(
+                    "SELECT key_id, organization_id, tenant_id "
+                    "FROM public.synapse_auth_lookup_key(%s)",
+                    (key_hash,),
+                )
+                lookup = cur.fetchone()
+                self.assertIsNotNone(lookup)
+                self.assertEqual(lookup, (key_id, self.organization_id, self.tenant_id))
+
+                # Audit SELECT is granted only behind tenant RLS. Without a
+                # signed context, an existing tenant event is invisible.
+                cur.execute(
+                    "SELECT id FROM public.auth_audit_logs WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+
+                # A caller can set custom GUCs but cannot forge the HMAC. Force
+                # transaction-ID assignment as well, so failure is due to the
+                # signature rather than the missing-transaction guard.
+                cur.execute("SELECT pg_catalog.txid_current()")
+                cur.execute(
+                    "SELECT pg_catalog.set_config('app.auth_scope', %s, true)",
+                    (self.organization_id,),
+                )
+                cur.execute(
+                    "SELECT pg_catalog.set_config('app.auth_scope_signature', %s, true)",
+                    ("0" * 64,),
+                )
+                cur.execute(
+                    "SELECT id FROM public.auth_audit_logs WHERE tenant_id = %s",
+                    (self.tenant_id,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+
+                # SECURITY DEFINER list/revoke functions must enforce the same
+                # signed context and must not turn caller-controlled GUCs into
+                # an authorization assertion.
+                cur.execute(
+                    "SELECT key_id FROM public.synapse_auth_list_keys(%s)",
+                    (self.organization_id,),
+                )
+                self.assertEqual(cur.fetchall(), [])
+                cur.execute(
+                    "SELECT public.synapse_auth_revoke_key(%s)",
+                    (key_id,),
+                )
+                self.assertFalse(bool(cur.fetchone()[0]))
+
+                # Audit append is permitted at the SQL privilege layer, but
+                # RLS must reject a forged tenant context. Update/delete are
+                # denied outright by the append-only runtime grant.
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "INSERT INTO public.auth_audit_logs "
+                        "(id, timestamp, key_id, tenant_id, route, action, outcome, client_ip, metadata_json) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            "audit_raw_runtime_" + uuid.uuid4().hex,
+                            time.time(), self.actor_key_id, self.tenant_id,
+                            "/test/raw-runtime-audit", "RAW_SQL_PROBE", "SUCCESS",
+                            None, None,
+                        ),
+                    )
+                conn.rollback()
+
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "UPDATE public.auth_audit_logs SET outcome = 'TAMPERED' "
+                        "WHERE tenant_id = %s",
+                        (self.tenant_id,),
+                    )
+                conn.rollback()
+
+                with self.assertRaises(psycopg2.Error):
+                    cur.execute(
+                        "DELETE FROM public.auth_audit_logs WHERE tenant_id = %s",
+                        (self.tenant_id,),
+                    )
+                conn.rollback()
+        finally:
+            conn.close()
+
+        # The failed raw SQL probes cannot have changed key or audit state.
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+                (key_id,),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs "
+                "WHERE operation_id = %s AND action = 'API_KEY_CREATE'",
+                (created["operation_id"],),
+            )[0][0],
+            1,
+        )
+
     def test_tenant_audit_replay_requires_exact_existing_event_match(self):
         """Conflicting IDs must not be acknowledged as a successful audit replay."""
         event_id = "audit_tenant_replay_" + uuid.uuid4().hex
