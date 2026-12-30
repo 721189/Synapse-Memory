@@ -359,6 +359,64 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(audit.status_code, 403, audit.text)
         self.assertFalse(security_manager.is_system_principal(caller))
 
+    def test_platform_admin_can_prepare_cross_org_rotation_without_global_audit(self):
+        _target_token, target = self.mint(
+            org="org_issue118_global_rotate_target",
+            project="proj_issue118_global_rotate_target",
+            tenant="tenant_issue118_global_rotate_target",
+            scopes=["memories:read"],
+        )
+        caller_token, caller = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["auth:keys:rotate"],
+        )
+        headers = {
+            **self.headers(caller_token, "*"),
+            "Idempotency-Key": "platform-global-rotate-issue118-0001",
+        }
+        expected_operation = {
+            "status": "PENDING_CONFIRMATION",
+            "operation_id": "op_issue118_platform_global_rotate",
+            "replayed": False,
+            "api_key": "syn_test_replacement_credential",
+            "result": {
+                "old_key_id": target.key_id,
+                "key_id": "key_issue118_platform_replacement",
+                "expires_at": None,
+            },
+        }
+
+        with patch.object(
+            security_manager,
+            "rotate_api_key_operation",
+            return_value=expected_operation,
+        ) as rotate_operation:
+            response = self.client.post(
+                "/api/auth/keys/rotate",
+                json={"key_id": target.key_id},
+                headers=headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["data"]["status"], "PENDING_CONFIRMATION"
+        )
+        self.assertEqual(
+            rotate_operation.call_args.kwargs["old"]["key_id"], target.key_id
+        )
+
+        # The platform role can manage keys globally, but is still not a
+        # system principal and cannot inspect global audit evidence.
+        audit = self.client.get(
+            "/api/auth/audit",
+            headers=self.headers(caller_token, "*"),
+        )
+        self.assertEqual(audit.status_code, 403, audit.text)
+        self.assertFalse(security_manager.is_system_principal(caller))
+
     def test_platform_admin_compatibility_is_key_management_only(self):
         token, _ = self.mint(
             org="org_root",
