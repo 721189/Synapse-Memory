@@ -17,8 +17,11 @@ runs in CI against a pgvector container.
 import importlib.util
 import io
 import os
+import sys
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -92,6 +95,54 @@ class TestProvisioningContract(unittest.TestCase):
             validate(ADMIN, ADMIN, False, False, replication=True, session_user=ADMIN)
         with self.assertRaisesRegex(ValueError, "member of any additional"):
             validate(ADMIN, ADMIN, False, False, memberships=("pg_monitor",), session_user=ADMIN)
+
+    def test_migration_preflight_rejects_superuser_login_acting_as_admin_role(self):
+        class FakeCursor:
+            def __init__(self):
+                self.query = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query):
+                self.query = query
+
+            def fetchone(self):
+                # Model a privileged authenticated login whose startup role
+                # option changed current_user to the safe migration role.
+                return (
+                    "postgres", ADMIN,
+                    False, False, False, False, False, False, [],
+                )
+
+        class FakeConnection:
+            def __init__(self):
+                self.fake_cursor = FakeCursor()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def cursor(self):
+                return self.fake_cursor
+
+        connection = FakeConnection()
+        fake_driver = SimpleNamespace(
+            connect=lambda *_args, **_kwargs: connection
+        )
+        with patch.dict(sys.modules, {"psycopg2": fake_driver}):
+            with patch.dict(os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}):
+                with self.assertRaisesRegex(RuntimeError, "authenticate directly"):
+                    self.mod._verify_migration_role(
+                        "postgresql://migration:secret@localhost:5432/synapse_test",
+                        ADMIN,
+                    )
+        self.assertIn("SELECT session_user, current_user", connection.fake_cursor.query)
 
     def test_runtime_role_attributes_exclude_superuser_and_bypassrls(self):
         attrs = self.mod.LEAST_PRIVILEGE_ATTRS
