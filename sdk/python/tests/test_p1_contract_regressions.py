@@ -439,6 +439,48 @@ class TestApiKeyMinting(unittest.TestCase):
         after_ids = {key["key_id"] for key in after}
         self.assertEqual(after_ids, before_ids)
 
+    def test_api_key_lifecycle_uncertain_outcomes_are_counted_without_identifiers(self):
+        from synapse_memory.api import fastapi_server as srv
+
+        with srv._metrics_lock:
+            before = dict(srv._api_key_lifecycle_uncertain_outcomes)
+        payload = {
+            "name": "metrics-uncertain-create",
+            "organization_id": "org_root",
+            "project_id": "proj_root",
+            "tenant_id": "tenant_root",
+            "role": "developer",
+        }
+        headers = {
+            **self.headers,
+            "Idempotency-Key": "metrics-uncertain-create-operation-0001",
+        }
+        try:
+            with patch.object(
+                security_manager,
+                "create_api_key_operation",
+                side_effect=RuntimeError("synthetic lost commit acknowledgement"),
+            ):
+                response = self.client.post(
+                    "/api/auth/keys/create", json=payload, headers=headers
+                )
+            self.assertEqual(response.status_code, 503, response.text)
+            metrics = self.client.get("/metrics").text
+            for operation in ("create", "revoke", "rotate", "confirm"):
+                expected = (
+                    f'synapse_api_key_lifecycle_uncertain_outcomes_total'
+                    f'{{operation="{operation}"}} '
+                    f'{before[operation] + (1 if operation == "create" else 0)}'
+                )
+                self.assertIn(expected, metrics)
+            self.assertNotIn("metrics-uncertain-create-operation-0001", metrics)
+            with self.assertRaises(ValueError):
+                srv._record_api_key_lifecycle_uncertain_outcome("tenant-root")
+        finally:
+            with srv._metrics_lock:
+                srv._api_key_lifecycle_uncertain_outcomes.clear()
+                srv._api_key_lifecycle_uncertain_outcomes.update(before)
+
     def test_create_route_replays_same_secret_and_rejects_payload_substitution(self):
         headers = {
             **self.headers,
