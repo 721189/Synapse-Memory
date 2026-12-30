@@ -360,7 +360,7 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertFalse(security_manager.is_system_principal(caller))
 
     def test_platform_admin_can_prepare_cross_org_rotation_without_global_audit(self):
-        _target_token, target = self.mint(
+        target_token, target = self.mint(
             org="org_issue118_global_rotate_target",
             project="proj_issue118_global_rotate_target",
             tenant="tenant_issue118_global_rotate_target",
@@ -377,36 +377,63 @@ class TestGranularAuthzScopes(unittest.TestCase):
             **self.headers(caller_token, "*"),
             "Idempotency-Key": "platform-global-rotate-issue118-0001",
         }
-        expected_operation = {
-            "status": "PENDING_CONFIRMATION",
-            "operation_id": "op_issue118_platform_global_rotate",
-            "replayed": False,
-            "api_key": "syn_test_replacement_credential",
-            "result": {
-                "old_key_id": target.key_id,
-                "key_id": "key_issue118_platform_replacement",
-                "expires_at": None,
-            },
-        }
 
-        with patch.object(
-            security_manager,
-            "rotate_api_key_operation",
-            return_value=expected_operation,
-        ) as rotate_operation:
-            response = self.client.post(
-                "/api/auth/keys/rotate",
-                json={"key_id": target.key_id},
-                headers=headers,
-            )
-
+        # Exercise the real durable prepare/confirm state machine: the
+        # replacement is created in the target's organization and tenant,
+        # while the platform actor remains unable to read global audit data.
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(
-            response.json()["data"]["status"], "PENDING_CONFIRMATION"
+        data = response.json()["data"]
+        self.assertEqual(data["status"], "PENDING_CONFIRMATION")
+        self.assertEqual(data["old_key_id"], target.key_id)
+        self.assertRegex(data["operation_id"], r"^op_[0-9a-f]{32}$")
+        self.assertTrue(data["api_key"])
+        self.assertNotEqual(data["key_id"], target.key_id)
+
+        # The old credential remains active until the replacement proves
+        # possession; successful confirmation then revokes the old key.
+        old_valid, old_record, old_reason = security_manager.validate_api_key(
+            token=target_token,
+            required_scope="memories:read",
+            requested_tenant_id=target.tenant_id,
+            route="/test/platform-admin-global-rotate-before-confirm",
+            action="GET",
         )
-        self.assertEqual(
-            rotate_operation.call_args.kwargs["old"]["key_id"], target.key_id
+        self.assertTrue(old_valid, old_reason)
+        self.assertEqual(old_record.key_id, target.key_id)
+
+        confirmed = self.confirm_rotation(response, target.tenant_id)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["data"]["status"], "ROTATED")
+        self.assertEqual(confirmed.json()["data"]["old_key_id"], target.key_id)
+        self.assertEqual(confirmed.json()["data"]["key_id"], data["key_id"])
+
+        old_valid, _old_record, old_reason = security_manager.validate_api_key(
+            token=target_token,
+            required_scope="memories:read",
+            requested_tenant_id=target.tenant_id,
+            route="/test/platform-admin-global-rotate-after-confirm",
+            action="GET",
         )
+        self.assertFalse(old_valid, old_reason)
+        replacement_valid, replacement_record, replacement_reason = (
+            security_manager.validate_api_key(
+                token=data["api_key"],
+                required_scope="memories:read",
+                requested_tenant_id=target.tenant_id,
+                route="/test/platform-admin-global-rotate-replacement",
+                action="GET",
+            )
+        )
+        self.assertTrue(replacement_valid, replacement_reason)
+        self.assertEqual(replacement_record.key_id, data["key_id"])
+        self.assertEqual(replacement_record.organization_id, target.organization_id)
+        self.assertEqual(replacement_record.project_id, target.project_id)
+        self.assertEqual(replacement_record.tenant_id, target.tenant_id)
 
         # The platform role can manage keys globally, but is still not a
         # system principal and cannot inspect global audit evidence.
