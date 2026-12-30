@@ -1146,10 +1146,14 @@ class PGVectorMemoryStore:
     def _initialize_database(self) -> None:
         if not self._connected or not HAS_PSYCOPG2:
             return
+        must_fail_closed = (
+            self.fail_closed
+            or os.environ.get("NODE_ENV", "").strip().lower() == "production"
+        )
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
-                if self.fail_closed or os.environ.get("NODE_ENV", "").strip().lower() == "production":
+                if must_fail_closed:
                     # Do not trust current_user alone: a privileged login can use
                     # startup role options (or SET ROLE) to appear as the migration
                     # role while retaining the authenticated session_user privileges.
@@ -1161,7 +1165,7 @@ class PGVectorMemoryStore:
                         "FROM pg_catalog.pg_auth_members membership "
                         "JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid "
                         "WHERE membership.member = r.oid ORDER BY granted.rolname), "
-                        "ARRAY[]::name[]) "
+                        "ARRAY[]::name[]) AS memberships "
                         "FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;"
                     )
                     identity = cur.fetchone()
@@ -1176,7 +1180,7 @@ class PGVectorMemoryStore:
                             "rolcanlogin": identity.get("rolcanlogin"),
                             "rolinherit": identity.get("rolinherit"),
                             "rolreplication": identity.get("rolreplication"),
-                            "memberships": identity.get("coalesce"),
+                            "memberships": identity.get("memberships"),
                         }
                     else:
                         values = identity if identity else (None,) * 10
@@ -1398,7 +1402,7 @@ class PGVectorMemoryStore:
                 conn.commit()
         except Exception as e:
             conn.rollback()
-            if self.fail_closed:
+            if must_fail_closed:
                 raise RuntimeError(
                     "PostgreSQL/pgvector initialization failed; inspect sanitized server logs."
                 ) from None
@@ -1416,7 +1420,7 @@ class PGVectorMemoryStore:
             run_migrations(
                 self._get_connection,
                 is_postgres=True,
-                fail_closed=self.fail_closed,
+                fail_closed=must_fail_closed,
                 owns_connection=False,
                 admin_role=self.admin_role,
                 runtime_role=self.runtime_role,
