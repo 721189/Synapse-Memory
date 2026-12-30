@@ -298,7 +298,7 @@ _last_packed_tokens = 0
 _subject_erasure_outcomes = {"completed": 0, "partial": 0, "failed": 0}
 _subject_erasure_audit_outcomes = {"persisted": 0, "failed": 0}
 _audit_persistence_failures = 0
-_api_key_recovery_purge_runs = {"success": 0, "failure": 0}
+_api_key_recovery_purge_batches = {"success": 0, "failure": 0}
 _api_key_recovery_envelopes_purged_total = 0
 _api_key_recovery_purge_batch_cap_reached_total = 0
 _api_key_recovery_purge_last_success_timestamp_seconds = 0.0
@@ -330,14 +330,14 @@ def _record_recovery_purge_success(purged: int) -> None:
     global _api_key_recovery_envelopes_purged_total
     global _api_key_recovery_purge_last_success_timestamp_seconds
     with _metrics_lock:
-        _api_key_recovery_purge_runs["success"] += 1
+        _api_key_recovery_purge_batches["success"] += 1
         _api_key_recovery_envelopes_purged_total += max(0, int(purged))
         _api_key_recovery_purge_last_success_timestamp_seconds = time.time()
 
 
 def _record_recovery_purge_failure() -> None:
     with _metrics_lock:
-        _api_key_recovery_purge_runs["failure"] += 1
+        _api_key_recovery_purge_batches["failure"] += 1
 
 
 def _record_recovery_purge_batch_cap_reached() -> None:
@@ -2741,10 +2741,10 @@ def prometheus_metrics():
             "# TYPE synapse_subject_erasure_audit_persistence_total counter",
             f"synapse_subject_erasure_audit_persistence_total{{outcome=\"persisted\"}} {_subject_erasure_audit_outcomes['persisted']}",
             f"synapse_subject_erasure_audit_persistence_total{{outcome=\"failed\"}} {_subject_erasure_audit_outcomes['failed']}",
-            "# HELP synapse_api_key_recovery_purge_runs_total API-key recovery-envelope purge attempts",
-            "# TYPE synapse_api_key_recovery_purge_runs_total counter",
-            f"synapse_api_key_recovery_purge_runs_total{{outcome=\"success\"}} {_api_key_recovery_purge_runs['success']}",
-            f"synapse_api_key_recovery_purge_runs_total{{outcome=\"failure\"}} {_api_key_recovery_purge_runs['failure']}",
+            "# HELP synapse_api_key_recovery_purge_batches_total API-key recovery-envelope purge batches",
+            "# TYPE synapse_api_key_recovery_purge_batches_total counter",
+            f"synapse_api_key_recovery_purge_batches_total{{outcome=\"success\"}} {_api_key_recovery_purge_batches['success']}",
+            f"synapse_api_key_recovery_purge_batches_total{{outcome=\"failure\"}} {_api_key_recovery_purge_batches['failure']}",
             "# HELP synapse_api_key_recovery_envelopes_purged_total Expired API-key recovery envelopes cleared",
             "# TYPE synapse_api_key_recovery_envelopes_purged_total counter",
             f"synapse_api_key_recovery_envelopes_purged_total {_api_key_recovery_envelopes_purged_total}",
