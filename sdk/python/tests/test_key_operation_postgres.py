@@ -565,6 +565,53 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             1,
         )
 
+    def test_concurrent_duplicate_revoke_commits_one_operation_and_audit(self):
+        """Concurrent retries of one revoke must converge on one durable result."""
+        created = self._create("postgres-create-before-concurrent-revoke-0001")
+        key_id = created["result"]["key_id"]
+        barrier = threading.Barrier(2)
+
+        def revoke_at_once():
+            barrier.wait(timeout=10)
+            return self.manager.revoke_api_key_operation(
+                key_id=key_id,
+                organization_id=self.organization_id,
+                tenant_id=self.tenant_id,
+                actor_key_id=self.actor_key_id,
+                idempotency_key="postgres-concurrent-revoke-same-idem-0001",
+                route="/api/auth/keys/revoke",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(revoke_at_once) for _ in range(2)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(results[0]["operation_id"], results[1]["operation_id"])
+        self.assertEqual({result["replayed"] for result in results}, {False, True})
+        self.assertEqual({result["status"] for result in results}, {"REVOKED"})
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT is_active FROM public.api_keys WHERE key_id = %s",
+                (key_id,),
+            )[0][0],
+            0,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_key_operations "
+                "WHERE organization_id = %s AND actor_key_id = %s",
+                (self.organization_id, self.actor_key_id),
+            )[0][0],
+            2,
+        )
+        self.assertEqual(
+            self._admin_rows(
+                "SELECT count(*) FROM public.auth_audit_logs WHERE operation_id = %s",
+                (results[0]["operation_id"],),
+            )[0][0],
+            1,
+        )
+
     def test_revoke_and_audit_commit_in_one_transaction(self):
         created = self._create("postgres-create-before-revoke-0001")
         key_id = created["result"]["key_id"]
