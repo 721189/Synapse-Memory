@@ -314,6 +314,51 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertIn(same_org.key_id, visible_ids)
         self.assertNotIn(other_org.key_id, visible_ids)
 
+    def test_platform_admin_can_revoke_key_across_organizations_without_global_audit(self):
+        target_token, target = self.mint(
+            org="org_issue118_global_target",
+            project="proj_issue118_global_target",
+            tenant="tenant_issue118_global_target",
+            scopes=["memories:read"],
+        )
+        caller_token, caller = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="*",
+            role="platform_admin",
+            scopes=["auth:keys:revoke"],
+        )
+        headers = {
+            **self.headers(caller_token, "*"),
+            "Idempotency-Key": "platform-global-revoke-issue118-0001",
+        }
+
+        response = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": target.key_id},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["status"], "REVOKED")
+
+        valid, _record, reason = security_manager.validate_api_key(
+            token=target_token,
+            required_scope="memories:read",
+            requested_tenant_id="tenant_issue118_global_target",
+            route="/test/platform-admin-global-revoke",
+            action="GET",
+        )
+        self.assertFalse(valid, reason)
+
+        # A platform administrator's global key-management authority must not
+        # turn into a global audit capability.
+        audit = self.client.get(
+            "/api/auth/audit",
+            headers=self.headers(caller_token, "*"),
+        )
+        self.assertEqual(audit.status_code, 403, audit.text)
+        self.assertFalse(security_manager.is_system_principal(caller))
+
     def test_platform_admin_compatibility_is_key_management_only(self):
         token, _ = self.mint(
             org="org_root",
