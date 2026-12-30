@@ -6,7 +6,8 @@ import threading
 import time
 
 
-from synapse_memory.core.auth import SecurityManager
+import synapse_memory.core.auth as auth_module
+from synapse_memory.core.auth import AuditPersistenceError, SecurityManager
 
 
 class FakeCursor:
@@ -441,6 +442,56 @@ def test_fail_closed_audit_failure_aborts_and_retains_event_for_retry():
 
     assert len(manager._audit_buffer) == 1
     assert manager._audit_buffer[0][5:7] == ("AUTH_CHECK", "ALLOWED")
+
+
+def test_fail_closed_audit_retry_buffer_has_hard_capacity(monkeypatch):
+    monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 2)
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+
+    def unavailable_connection():
+        raise OSError("synthetic connection outage")
+
+    manager._get_connection = unavailable_connection
+
+    for index in range(3):
+        try:
+            manager._log_audit(
+                None,
+                None,
+                "/api/auth/keys",
+                f"AUTH_ATTEMPT_{index}",
+                "DENIED_INVALID_KEY",
+                None,
+            )
+        except AuditPersistenceError:
+            pass
+        else:
+            raise AssertionError("fail-closed audit write unexpectedly returned")
+
+    # The first two events remain queued in order; the third is rejected
+    # rather than allowing the in-memory retry queue to exceed its hard cap.
+    assert len(manager._audit_buffer) == 2
+    assert [row[5] for row in manager._audit_buffer] == [
+        "AUTH_ATTEMPT_0",
+        "AUTH_ATTEMPT_1",
+    ]
+    assert manager.audit_buffer_status() == (2, 1)
+
+
+def test_fail_closed_audit_retry_buffer_capacity_counts_inflight_batch(monkeypatch):
+    monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 1)
+    manager = _manager_with_connection(None)
+    manager._audit_buffer = []
+    manager._audit_buffer_inflight_count = 1
+
+    with manager._auth_lock:
+        queued = manager._append_audit_buffer_locked(
+            ("audit-new", time.time(), None, None, "/", "AUTH_CHECK", "DENIED", None, None)
+        )
+
+    assert queued is False
+    assert manager.audit_buffer_status() == (1, 1)
 
 
 def test_fail_closed_log_audit_action_does_not_swallow_persistence_failure():

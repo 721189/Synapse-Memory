@@ -171,6 +171,10 @@ _MAX_TRACKED_IPS = 8192
 # seconds have elapsed since the last flush, whichever comes first.
 _AUDIT_FLUSH_MAX = 50
 _AUDIT_FLUSH_INTERVAL = 2.0
+# Hard per-process cap for failed strict-mode audit events. Requests continue
+# to fail closed when the database is unavailable; the queue must not grow
+# without bound under distributed or missing-client-IP authentication floods.
+_AUDIT_BUFFER_CAPACITY = 4096
 # IP-based rate limiting for unauthenticated attempts (per IP, sliding window).
 _IP_RATE_WINDOW = 60.0
 _IP_RATE_MAX_FAILURES = 15
@@ -487,6 +491,10 @@ class SecurityManager:
                 Optional[str], Optional[str],
             ]
         ] = []
+        # Count rows temporarily removed from the visible buffer during a DB
+        # flush so the capacity limit also covers in-flight writes.
+        self._audit_buffer_inflight_count = 0
+        self._audit_buffer_overflow_total = 0
         self._auth_lock = threading.Lock()
         # Serialize database flushes without holding the auth/cache lock during I/O.
         self._audit_flush_lock = threading.Lock()
@@ -3380,6 +3388,27 @@ class SecurityManager:
         finally:
             self._return_connection(conn)
 
+    def _append_audit_buffer_locked(self, record: tuple) -> bool:
+        """Queue an event while the auth lock is held, respecting the hard cap."""
+        pending = len(self._audit_buffer) + getattr(
+            self, "_audit_buffer_inflight_count", 0
+        )
+        if pending >= _AUDIT_BUFFER_CAPACITY:
+            self._audit_buffer_overflow_total = (
+                getattr(self, "_audit_buffer_overflow_total", 0) + 1
+            )
+            return False
+        self._audit_buffer.append(record)
+        return True
+
+    def audit_buffer_status(self) -> Tuple[int, int]:
+        """Return pending event count and overflow count without exposing event data."""
+        with self._auth_lock:
+            pending = len(self._audit_buffer) + getattr(
+                self, "_audit_buffer_inflight_count", 0
+            )
+            return pending, getattr(self, "_audit_buffer_overflow_total", 0)
+
     def _log_audit(
         self,
         key_id: Optional[str],
@@ -3429,13 +3458,21 @@ class SecurityManager:
             # concurrently on their own checked-out connection.
             if has_pending and not self._flush_audit_buffer(connection=connection):
                 with self._auth_lock:
-                    self._audit_buffer.append(record)
+                    queued = self._append_audit_buffer_locked(record)
+                if not queued:
+                    raise AuditPersistenceError(
+                        "Required security audit persistence failed; pending queue is at capacity; operation aborted."
+                    )
                 raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
                 )
             if not self._persist_audit_batch([record], connection):
                 with self._auth_lock:
-                    self._audit_buffer.append(record)
+                    queued = self._append_audit_buffer_locked(record)
+                if not queued:
+                    raise AuditPersistenceError(
+                        "Required security audit persistence failed; pending queue is at capacity; operation aborted."
+                    )
                 raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
                 )
@@ -3452,13 +3489,15 @@ class SecurityManager:
                     return True
                 batch = self._audit_buffer
                 self._audit_buffer = []
+                self._audit_buffer_inflight_count = len(batch)
                 self._last_audit_flush = time.time()
 
             committed = self._persist_audit_batch(batch, connection)
-            if not committed:
-                with self._auth_lock:
+            with self._auth_lock:
+                if not committed:
                     # Preserve FIFO order ahead of events appended during I/O.
                     self._audit_buffer = batch + self._audit_buffer
+                self._audit_buffer_inflight_count = 0
             return committed
 
     def _persist_audit_batch(
