@@ -21,7 +21,7 @@ just scrapes it and renders a dashboard.
   - auth failures + rate-limit rejections
   - subject-erasure outcomes and supplementary erasure-audit persistence
   - fail-closed audit-persistence failures
-  - API-key recovery-purge successes/failures, envelopes purged, batch-cap hits
+  - API-key recovery-purge batch successes/failures, envelopes purged, batch-cap hits
   - DB pool utilization, packed tokens, retrieval candidates
 
 Security-operation counters use fixed outcome labels only, contain no customer
