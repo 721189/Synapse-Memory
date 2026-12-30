@@ -102,13 +102,20 @@ Service telemetry: `storage_backend`, `hnsw_enabled`, `row_level_security`
 `auth_engine`. HTTP 503 when the DB is offline.
 
 ### GET /metrics
-Prometheus text: `synapse_requests_total{path,status}`,
-`synapse_request_latency_seconds{path,quantile}` (+ sum/count),
-`synapse_auth_failures_total`, `synapse_rate_limit_rejections_total`,
-`synapse_ingest_total{outcome}`, `synapse_retrieval_total{outcome}`,
-`synapse_retrieval_candidates`, `synapse_context_tokens_packed`,
-`synapse_memories_total{backend}`, `synapse_db_pool_in_use/size`,
-`synapse_rate_limit_backend{backend}`, `synapse_up`. All values live.
+Prometheus text includes request/latency, auth, rate-limit, ingest/retrieval,
+memory and pool metrics, plus security-operation health signals:
+`synapse_subject_erasure_total{outcome}`,
+`synapse_subject_erasure_audit_persistence_total{outcome}`,
+`synapse_audit_persistence_failures_total`,
+`synapse_api_key_recovery_purge_runs_total{outcome}`,
+`synapse_api_key_recovery_envelopes_purged_total`,
+`synapse_api_key_recovery_purge_batch_cap_reached_total`, and
+`synapse_api_key_recovery_purge_last_success_timestamp_seconds`.
+Security counters use fixed outcome labels and expose no tenant, subject, key,
+receipt, request or exception identifiers. Metrics are process-local and reset
+on restart; scrape every engine replica separately. A purge batch-cap hit means
+the worker used all configured batches in one cycle and should be investigated;
+it does not prove that rows remain.
 
 ## Memory operations
 
