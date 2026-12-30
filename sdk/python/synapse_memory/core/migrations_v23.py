@@ -9,6 +9,85 @@ from typing import Any
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
+_DUPLICATE_KEY_VALIDATOR_SQL = """
+        CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
+            p_document json
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        STRICT
+        SET search_path = pg_catalog
+        AS $synapse_json_duplicate_keys$
+        DECLARE
+            v_stack json[] := ARRAY[p_document];
+            v_node json;
+            v_top integer;
+            v_node_count integer := 1;
+            v_pair record;
+            v_child record;
+            v_seen_keys text[];
+        BEGIN
+            WHILE pg_catalog.cardinality(v_stack) > 0 LOOP
+                v_top := pg_catalog.cardinality(v_stack);
+                v_node := v_stack[v_top];
+                IF v_top = 1 THEN
+                    v_stack := ARRAY[]::json[];
+                ELSE
+                    v_stack := v_stack[1:v_top - 1];
+                END IF;
+
+                IF pg_catalog.json_typeof(v_node) = 'object' THEN
+                    v_seen_keys := ARRAY[]::text[];
+                    FOR v_pair IN
+                        SELECT key, value FROM pg_catalog.json_each(v_node)
+                    LOOP
+                        IF v_pair.key = ANY(v_seen_keys) THEN
+                            RETURN TRUE;
+                        END IF;
+                        v_seen_keys := pg_catalog.array_append(
+                            v_seen_keys, v_pair.key
+                        );
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_pair.value
+                        );
+                    END LOOP;
+                ELSIF pg_catalog.json_typeof(v_node) = 'array' THEN
+                    FOR v_child IN
+                        SELECT value FROM pg_catalog.json_array_elements(v_node)
+                    LOOP
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_child.value
+                        );
+                    END LOOP;
+                END IF;
+            END LOOP;
+            RETURN FALSE;
+        END;
+        $synapse_json_duplicate_keys$;
+    """
+
+
+def expected_m23_duplicate_key_validator_source() -> str:
+    """Return the exact installed duplicate-key JSON validator body."""
+    marker = "$synapse_json_duplicate_keys$"
+    opening = _DUPLICATE_KEY_VALIDATOR_SQL.index("AS " + marker) + len("AS " + marker)
+    closing = _DUPLICATE_KEY_VALIDATOR_SQL.rindex(marker)
+    if closing <= opening:
+        raise RuntimeError("v23 duplicate-key SQL template is malformed")
+    return _DUPLICATE_KEY_VALIDATOR_SQL[opening:closing].strip()
+
+
 _TRACE_SCRUBBER_FUNCTION_SQL = """
         CREATE OR REPLACE FUNCTION public.synapse_scrub_agent_run_evidence(
             p_tenant_id text,
@@ -614,73 +693,7 @@ def m23_trace_evidence_scrub_postgres(
     runtime_literal = "'" + expected_runtime.replace("'", "''") + "'"
     crypto_ident = '"' + extension_schema.replace('"', '""') + '"'
 
-    duplicate_key_sql = """
-        CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
-            p_document json
-        )
-        RETURNS boolean
-        LANGUAGE plpgsql
-        STABLE
-        STRICT
-        SET search_path = pg_catalog
-        AS $synapse_json_duplicate_keys$
-        DECLARE
-            v_stack json[] := ARRAY[p_document];
-            v_node json;
-            v_top integer;
-            v_node_count integer := 1;
-            v_pair record;
-            v_child record;
-            v_seen_keys text[];
-        BEGIN
-            WHILE pg_catalog.cardinality(v_stack) > 0 LOOP
-                v_top := pg_catalog.cardinality(v_stack);
-                v_node := v_stack[v_top];
-                IF v_top = 1 THEN
-                    v_stack := ARRAY[]::json[];
-                ELSE
-                    v_stack := v_stack[1:v_top - 1];
-                END IF;
-
-                IF pg_catalog.json_typeof(v_node) = 'object' THEN
-                    v_seen_keys := ARRAY[]::text[];
-                    FOR v_pair IN
-                        SELECT key, value FROM pg_catalog.json_each(v_node)
-                    LOOP
-                        IF v_pair.key = ANY(v_seen_keys) THEN
-                            RETURN TRUE;
-                        END IF;
-                        v_seen_keys := pg_catalog.array_append(
-                            v_seen_keys, v_pair.key
-                        );
-                        v_node_count := v_node_count + 1;
-                        IF v_node_count > 10000 THEN
-                            RAISE EXCEPTION USING ERRCODE = '22023',
-                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
-                        END IF;
-                        v_stack := pg_catalog.array_append(
-                            v_stack, v_pair.value
-                        );
-                    END LOOP;
-                ELSIF pg_catalog.json_typeof(v_node) = 'array' THEN
-                    FOR v_child IN
-                        SELECT value FROM pg_catalog.json_array_elements(v_node)
-                    LOOP
-                        v_node_count := v_node_count + 1;
-                        IF v_node_count > 10000 THEN
-                            RAISE EXCEPTION USING ERRCODE = '22023',
-                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
-                        END IF;
-                        v_stack := pg_catalog.array_append(
-                            v_stack, v_child.value
-                        );
-                    END LOOP;
-                END IF;
-            END LOOP;
-            RETURN FALSE;
-        END;
-        $synapse_json_duplicate_keys$;
-    """
+    duplicate_key_sql = _DUPLICATE_KEY_VALIDATOR_SQL
     cur.execute(duplicate_key_sql)
     cur.execute(
         "ALTER FUNCTION public.synapse_json_has_duplicate_object_keys(json) OWNER TO "
