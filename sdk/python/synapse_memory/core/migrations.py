@@ -1382,11 +1382,20 @@ def run_migrations(
         _m2_migration_ledger(cur)
         conn.commit()
 
-        if not is_postgres:
-            _validate_applied_migration_names(cur)
+        if is_postgres:
+            # Keep the common already-migrated startup path cheap: inspect the
+            # ledger once, then take the advisory lock only for pending versions.
+            # READ COMMITTED is required so a post-lock recheck sees a concurrent
+            # runner's commit even when the connection defaults to REPEATABLE READ.
+            if bool(getattr(conn, "autocommit", False)):
+                cur.execute("BEGIN")
+            cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        done = _applied_versions(cur)
+        _validate_applied_migration_names(cur)
+        conn.commit()
         for migration in MIGRATIONS:
             fn = migration.postgres if is_postgres else migration.sqlite
-            if fn is None:
+            if fn is None or migration.version in done:
                 continue
             try:
                 if is_postgres:
@@ -1395,9 +1404,8 @@ def run_migrations(
                     # connections so the lock survives through DDL + ledger commit.
                     if bool(getattr(conn, "autocommit", False)):
                         cur.execute("BEGIN")
-                    # Force READ COMMITTED so the ledger read after a lock wait
-                    # receives a fresh snapshot even if the connection factory
-                    # configured REPEATABLE READ or SERIALIZABLE by default.
+                    # Force READ COMMITTED before lock acquisition so the ledger
+                    # recheck receives a fresh snapshot after any lock wait.
                     cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     cur.execute(
                         "SELECT pg_catalog.pg_advisory_xact_lock(1397837645, 1296126533)"
@@ -1410,9 +1418,6 @@ def run_migrations(
                         conn.commit()
                         continue
                 else:
-                    done = _applied_versions(cur)
-                    if migration.version in done:
-                        continue
                     # SQLite's Python driver does not implicitly begin a transaction
                     # for DDL. Explicitly begin each migration so schema changes and
                     # the schema_migrations ledger row commit or roll back together.
@@ -1447,6 +1452,7 @@ def run_migrations(
                     (migration.version, migration.name, time.time()),
                 )
                 conn.commit()
+                done.add(migration.version)
                 applied_total += 1
                 logger.info("Applied migration v%d: %s", migration.version, migration.name)
             except Exception as e:
