@@ -1428,7 +1428,7 @@ class PGVectorMemoryStore:
         except Exception as mig_err:
             error_label = _safe_database_error_label(mig_err)
             logger.error("Schema migration failed error=%s", error_label)
-            if self.fail_closed:
+            if must_fail_closed:
                 # Never surface migration-driver details: they may contain DSNs,
                 # SQL, schema data, or credentials.
                 raise RuntimeError(
