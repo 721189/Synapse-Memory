@@ -104,7 +104,9 @@ establishes that their receipts are no longer required.
 
 Passing automated CI and an automated code review is necessary but is not
 independent security assurance. Use the [independent security review packet](INDEPENDENT_SECURITY_REVIEW_PACKET.md)
-to scope the external assessment and record reproducible findings. Before
+to scope the external assessment and record reproducible findings. The
+[ten-workstream status ledger](SECURITY_HARDENING_STATUS.md) tracks implementation
+evidence separately from assurance and release approval. Before
 merging this release candidate or using it with regulated or production
 personal data, record approval from reviewers independent of the implementation
 author:
