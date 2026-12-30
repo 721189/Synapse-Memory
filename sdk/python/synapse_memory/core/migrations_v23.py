@@ -9,201 +9,7 @@ from typing import Any
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
-def m23_trace_evidence_scrub_sqlite(cur: Any) -> None:
-    """SQLite retains its single-writer transactional evidence scrub."""
-    return
-
-
-def m23_trace_evidence_scrub_postgres(
-    cur: Any,
-    expected_admin_role: str | None = None,
-    runtime_role: str | None = None,
-) -> None:
-    """Install a signed, tenant-scoped SECURITY DEFINER trace-evidence scrubber."""
-    expected_admin = (
-        expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
-    ).strip()
-    expected_runtime = (
-        runtime_role or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
-    ).strip()
-    if (
-        not _IDENTIFIER_RE.fullmatch(expected_admin)
-        or not _IDENTIFIER_RE.fullmatch(expected_runtime)
-        or expected_admin == expected_runtime
-    ):
-        raise RuntimeError("v23 database roles are invalid or identical")
-
-    cur.execute("SELECT session_user, current_user")
-    identity = cur.fetchone()
-    if (
-        not identity
-        or identity[0] != expected_admin
-        or identity[1] != expected_admin
-    ):
-        raise RuntimeError("v23 requires the direct configured migration role")
-
-    cur.execute(
-        "SELECT n.nspname FROM pg_catalog.pg_extension e "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace "
-        "WHERE e.extname = 'pgcrypto'"
-    )
-    extension_row = cur.fetchone()
-    extension_schema = extension_row[0] if extension_row else None
-    if (
-        not isinstance(extension_schema, str)
-        or not _IDENTIFIER_RE.fullmatch(extension_schema)
-    ):
-        raise RuntimeError("PostgreSQL pgcrypto extension is required for migration v23")
-
-    cur.execute(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = 'public' AND c.relname = 'agent_run_events' AND c.relkind = 'r'), "
-        "EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = 'public' AND c.relname = 'memories' AND c.relkind = 'r'), "
-        "EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
-        "AND c.relkind = 'r')"
-    )
-    objects = cur.fetchone()
-    if not objects or not all(bool(value) for value in objects):
-        raise RuntimeError("v23 requires trace, memory, and private tenant-key tables")
-
-    cur.execute(
-        "SELECT tableowner FROM pg_catalog.pg_tables "
-        "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
-    )
-    trace_owner = cur.fetchone()
-    if not trace_owner or trace_owner[0] != expected_admin:
-        raise RuntimeError(
-            "v23 requires public.agent_run_events to be owned by the migration role"
-        )
-
-    role_ident = '"' + expected_admin.replace('"', '""') + '"'
-    runtime_ident = '"' + expected_runtime.replace('"', '""') + '"'
-    runtime_literal = "'" + expected_runtime.replace("'", "''") + "'"
-    crypto_ident = '"' + extension_schema.replace('"', '""') + '"'
-
-    duplicate_key_sql = """
-        CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
-            p_document json
-        )
-        RETURNS boolean
-        LANGUAGE plpgsql
-        STABLE
-        STRICT
-        SET search_path = pg_catalog
-        AS $synapse_json_duplicate_keys$
-        DECLARE
-            v_stack json[] := ARRAY[p_document];
-            v_node json;
-            v_top integer;
-            v_node_count integer := 1;
-            v_pair record;
-            v_child record;
-            v_seen_keys text[];
-        BEGIN
-            WHILE pg_catalog.cardinality(v_stack) > 0 LOOP
-                v_top := pg_catalog.cardinality(v_stack);
-                v_node := v_stack[v_top];
-                IF v_top = 1 THEN
-                    v_stack := ARRAY[]::json[];
-                ELSE
-                    v_stack := v_stack[1:v_top - 1];
-                END IF;
-
-                IF pg_catalog.json_typeof(v_node) = 'object' THEN
-                    v_seen_keys := ARRAY[]::text[];
-                    FOR v_pair IN
-                        SELECT key, value FROM pg_catalog.json_each(v_node)
-                    LOOP
-                        IF v_pair.key = ANY(v_seen_keys) THEN
-                            RETURN TRUE;
-                        END IF;
-                        v_seen_keys := pg_catalog.array_append(
-                            v_seen_keys, v_pair.key
-                        );
-                        v_node_count := v_node_count + 1;
-                        IF v_node_count > 10000 THEN
-                            RAISE EXCEPTION USING ERRCODE = '22023',
-                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
-                        END IF;
-                        v_stack := pg_catalog.array_append(
-                            v_stack, v_pair.value
-                        );
-                    END LOOP;
-                ELSIF pg_catalog.json_typeof(v_node) = 'array' THEN
-                    FOR v_child IN
-                        SELECT value FROM pg_catalog.json_array_elements(v_node)
-                    LOOP
-                        v_node_count := v_node_count + 1;
-                        IF v_node_count > 10000 THEN
-                            RAISE EXCEPTION USING ERRCODE = '22023',
-                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
-                        END IF;
-                        v_stack := pg_catalog.array_append(
-                            v_stack, v_child.value
-                        );
-                    END LOOP;
-                END IF;
-            END LOOP;
-            RETURN FALSE;
-        END;
-        $synapse_json_duplicate_keys$;
-    """
-    cur.execute(duplicate_key_sql)
-    cur.execute(
-        "ALTER FUNCTION public.synapse_json_has_duplicate_object_keys(json) OWNER TO "
-        + role_ident
-    )
-    cur.execute(
-        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM PUBLIC"
-    )
-    cur.execute(
-        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM "
-        + runtime_ident
-    )
-
-    cur.execute(
-        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
-        "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
-        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
-        "pg_catalog.acldefault('f', p.proowner))) acl "
-        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), p.prosrc "
-        "FROM pg_catalog.pg_proc p "
-        "WHERE p.oid = pg_catalog.to_regprocedure("
-        "'public.synapse_json_has_duplicate_object_keys(json)')",
-        (expected_runtime,),
-    )
-    duplicate_guard = cur.fetchone()
-    duplicate_guard_source = duplicate_guard[5] if duplicate_guard else ""
-    if (
-        not duplicate_guard
-        or bool(duplicate_guard[0])
-        or duplicate_guard[1] != expected_admin
-        or list(duplicate_guard[2] or []) != ["search_path=pg_catalog"]
-        or bool(duplicate_guard[3])
-        or bool(duplicate_guard[4])
-        or not all(
-            fragment in str(duplicate_guard_source)
-            for fragment in (
-                "pg_catalog.json_each",
-                "pg_catalog.json_array_elements",
-                "v_pair.key = ANY(v_seen_keys)",
-                "v_node_count > 10000",
-            )
-        )
-    ):
-        raise RuntimeError(
-            "v23 duplicate-key validator must be migration-owned, SECURITY INVOKER, "
-            "fixed-search-path, and unavailable to PUBLIC and the runtime role"
-        )
-
-    # A plain template plus fixed identifier/literal substitution avoids
-    # accidental Python f-string interpretation of PostgreSQL regex/JSON braces.
-    function_sql = """
+_TRACE_SCRUBBER_FUNCTION_SQL = """
         CREATE OR REPLACE FUNCTION public.synapse_scrub_agent_run_evidence(
             p_tenant_id text,
             p_subject_refs text[],
@@ -710,6 +516,222 @@ def m23_trace_evidence_scrub_postgres(
         END;
         $synapse_scrub_agent_run_evidence$;
     """
+
+
+def expected_m23_trace_scrubber_source(runtime_role: str, crypto_schema: str) -> str:
+    """Return the exact installed v23 SECURITY DEFINER body for startup integrity checks."""
+    if not _IDENTIFIER_RE.fullmatch(runtime_role) or not _IDENTIFIER_RE.fullmatch(crypto_schema):
+        raise ValueError("runtime role or pgcrypto schema is invalid")
+    runtime_literal = "'" + runtime_role.replace("'", "''") + "'"
+    crypto_ident = '"' + crypto_schema.replace('"', '""') + '"'
+    rendered = (
+        _TRACE_SCRUBBER_FUNCTION_SQL
+        .replace("@RUNTIME_LITERAL@", runtime_literal)
+        .replace("@CRYPTO_SCHEMA@", crypto_ident)
+    )
+    marker = "$synapse_scrub_agent_run_evidence$"
+    opening = rendered.index("AS " + marker) + len("AS " + marker)
+    closing = rendered.rindex(marker)
+    if closing <= opening:
+        raise RuntimeError("v23 scrubber SQL template is malformed")
+    return rendered[opening:closing].strip()
+
+
+def m23_trace_evidence_scrub_sqlite(cur: Any) -> None:
+    """SQLite retains its single-writer transactional evidence scrub."""
+    return
+
+
+def m23_trace_evidence_scrub_postgres(
+    cur: Any,
+    expected_admin_role: str | None = None,
+    runtime_role: str | None = None,
+) -> None:
+    """Install a signed, tenant-scoped SECURITY DEFINER trace-evidence scrubber."""
+    expected_admin = (
+        expected_admin_role or os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "synapse_admin")
+    ).strip()
+    expected_runtime = (
+        runtime_role or os.environ.get("SYNAPSE_DB_RUNTIME_ROLE", "synapse_app")
+    ).strip()
+    if (
+        not _IDENTIFIER_RE.fullmatch(expected_admin)
+        or not _IDENTIFIER_RE.fullmatch(expected_runtime)
+        or expected_admin == expected_runtime
+    ):
+        raise RuntimeError("v23 database roles are invalid or identical")
+
+    cur.execute("SELECT session_user, current_user")
+    identity = cur.fetchone()
+    if (
+        not identity
+        or identity[0] != expected_admin
+        or identity[1] != expected_admin
+    ):
+        raise RuntimeError("v23 requires the direct configured migration role")
+
+    cur.execute(
+        "SELECT n.nspname FROM pg_catalog.pg_extension e "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace "
+        "WHERE e.extname = 'pgcrypto'"
+    )
+    extension_row = cur.fetchone()
+    extension_schema = extension_row[0] if extension_row else None
+    if (
+        not isinstance(extension_schema, str)
+        or not _IDENTIFIER_RE.fullmatch(extension_schema)
+    ):
+        raise RuntimeError("PostgreSQL pgcrypto extension is required for migration v23")
+
+    cur.execute(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = 'agent_run_events' AND c.relkind = 'r'), "
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = 'memories' AND c.relkind = 'r'), "
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'synapse_private' AND c.relname = 'tenant_context_keys' "
+        "AND c.relkind = 'r')"
+    )
+    objects = cur.fetchone()
+    if not objects or not all(bool(value) for value in objects):
+        raise RuntimeError("v23 requires trace, memory, and private tenant-key tables")
+
+    cur.execute(
+        "SELECT tableowner FROM pg_catalog.pg_tables "
+        "WHERE schemaname = 'public' AND tablename = 'agent_run_events'"
+    )
+    trace_owner = cur.fetchone()
+    if not trace_owner or trace_owner[0] != expected_admin:
+        raise RuntimeError(
+            "v23 requires public.agent_run_events to be owned by the migration role"
+        )
+
+    role_ident = '"' + expected_admin.replace('"', '""') + '"'
+    runtime_ident = '"' + expected_runtime.replace('"', '""') + '"'
+    runtime_literal = "'" + expected_runtime.replace("'", "''") + "'"
+    crypto_ident = '"' + extension_schema.replace('"', '""') + '"'
+
+    duplicate_key_sql = """
+        CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
+            p_document json
+        )
+        RETURNS boolean
+        LANGUAGE plpgsql
+        STABLE
+        STRICT
+        SET search_path = pg_catalog
+        AS $synapse_json_duplicate_keys$
+        DECLARE
+            v_stack json[] := ARRAY[p_document];
+            v_node json;
+            v_top integer;
+            v_node_count integer := 1;
+            v_pair record;
+            v_child record;
+            v_seen_keys text[];
+        BEGIN
+            WHILE pg_catalog.cardinality(v_stack) > 0 LOOP
+                v_top := pg_catalog.cardinality(v_stack);
+                v_node := v_stack[v_top];
+                IF v_top = 1 THEN
+                    v_stack := ARRAY[]::json[];
+                ELSE
+                    v_stack := v_stack[1:v_top - 1];
+                END IF;
+
+                IF pg_catalog.json_typeof(v_node) = 'object' THEN
+                    v_seen_keys := ARRAY[]::text[];
+                    FOR v_pair IN
+                        SELECT key, value FROM pg_catalog.json_each(v_node)
+                    LOOP
+                        IF v_pair.key = ANY(v_seen_keys) THEN
+                            RETURN TRUE;
+                        END IF;
+                        v_seen_keys := pg_catalog.array_append(
+                            v_seen_keys, v_pair.key
+                        );
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_pair.value
+                        );
+                    END LOOP;
+                ELSIF pg_catalog.json_typeof(v_node) = 'array' THEN
+                    FOR v_child IN
+                        SELECT value FROM pg_catalog.json_array_elements(v_node)
+                    LOOP
+                        v_node_count := v_node_count + 1;
+                        IF v_node_count > 10000 THEN
+                            RAISE EXCEPTION USING ERRCODE = '22023',
+                                MESSAGE = 'trace metadata exceeds the JSON validation node limit';
+                        END IF;
+                        v_stack := pg_catalog.array_append(
+                            v_stack, v_child.value
+                        );
+                    END LOOP;
+                END IF;
+            END LOOP;
+            RETURN FALSE;
+        END;
+        $synapse_json_duplicate_keys$;
+    """
+    cur.execute(duplicate_key_sql)
+    cur.execute(
+        "ALTER FUNCTION public.synapse_json_has_duplicate_object_keys(json) OWNER TO "
+        + role_ident
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM PUBLIC"
+    )
+    cur.execute(
+        "REVOKE ALL ON FUNCTION public.synapse_json_has_duplicate_object_keys(json) FROM "
+        + runtime_ident
+    )
+
+    cur.execute(
+        "SELECT p.prosecdef, pg_catalog.pg_get_userbyid(p.proowner), p.proconfig, "
+        "pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE'), "
+        "EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, "
+        "pg_catalog.acldefault('f', p.proowner))) acl "
+        "WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'), p.prosrc "
+        "FROM pg_catalog.pg_proc p "
+        "WHERE p.oid = pg_catalog.to_regprocedure("
+        "'public.synapse_json_has_duplicate_object_keys(json)')",
+        (expected_runtime,),
+    )
+    duplicate_guard = cur.fetchone()
+    duplicate_guard_source = duplicate_guard[5] if duplicate_guard else ""
+    if (
+        not duplicate_guard
+        or bool(duplicate_guard[0])
+        or duplicate_guard[1] != expected_admin
+        or list(duplicate_guard[2] or []) != ["search_path=pg_catalog"]
+        or bool(duplicate_guard[3])
+        or bool(duplicate_guard[4])
+        or not all(
+            fragment in str(duplicate_guard_source)
+            for fragment in (
+                "pg_catalog.json_each",
+                "pg_catalog.json_array_elements",
+                "v_pair.key = ANY(v_seen_keys)",
+                "v_node_count > 10000",
+            )
+        )
+    ):
+        raise RuntimeError(
+            "v23 duplicate-key validator must be migration-owned, SECURITY INVOKER, "
+            "fixed-search-path, and unavailable to PUBLIC and the runtime role"
+        )
+
+    # A plain template plus fixed identifier/literal substitution avoids
+    # accidental Python f-string interpretation of PostgreSQL regex/JSON braces.
+    function_sql = _TRACE_SCRUBBER_FUNCTION_SQL
     function_sql = (
         function_sql
         .replace("@RUNTIME_LITERAL@", runtime_literal)
