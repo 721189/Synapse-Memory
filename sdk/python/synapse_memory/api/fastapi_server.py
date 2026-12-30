@@ -1131,6 +1131,7 @@ def _record_api_key_lifecycle_event(
         force_flush=True,
     )
     if not recorded and security_manager.fail_closed:
+        _record_audit_persistence_failure()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="API-key lifecycle audit could not be durably recorded.",
