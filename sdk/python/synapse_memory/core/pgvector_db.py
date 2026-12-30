@@ -2729,11 +2729,11 @@ class PGVectorMemoryStore:
                 raise RuntimeError(
                     "Transactional action audit requires persistent PostgreSQL storage."
                 )
-            changed = cached is not None and cached.get("tenant_id") == tenant_id
-            if changed:
-                cached["retracted_at"] = timestamp
-                cached["retraction_reason"] = reason
-            return changed
+            if cached is None or cached.get("tenant_id") != tenant_id:
+                return False
+            cached["retracted_at"] = timestamp
+            cached["retraction_reason"] = reason
+            return True
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
