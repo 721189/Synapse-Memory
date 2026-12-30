@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 import httpProxy from "http-proxy";
+import { buildPublicReadinessResponse, isAnonymousHealthEndpoint } from "./readiness.ts";
 import { spawn } from "child_process";
 
 const app = express();
@@ -310,7 +311,7 @@ async function callPythonBackend(
   // Readiness probes are intentionally anonymous: /api/ready is a
   // non-tenant-scoped health endpoint that only checks the engine's /health.
   // All data-bearing endpoints must still supply caller credentials in production.
-  if (process.env.NODE_ENV === "production" && !apiKey && endpoint !== "/health") {
+  if (process.env.NODE_ENV === "production" && !apiKey && !isAnonymousHealthEndpoint(endpoint)) {
     const authErr: any = new Error("Missing caller authentication");
     authErr.status = 401;
     throw authErr;
@@ -424,19 +425,18 @@ app.get("/api/health", async (req, res) => {
 // Readiness: safe to accept workload (engine reachable).
 // Fails CLOSED: 503 when Python engine unavailable — never report ok.
 app.get("/api/ready", async (req, res) => {
-  const pyHealth = await callPythonBackend(req, "/health");
-  if (!pyHealth || (pyHealth as any).error) {
-    return res.status(503).json({
-      status: "not_ready",
-      service: "SynapseMemory Unified Gateway",
-      python_engine: pyHealth || { status: "offline", storage_backend: "none" },
-    });
+  let engineReadiness: unknown = null;
+  try {
+    // Use the bounded SELECT 1 readiness probe, not /health (which includes
+    // deployment details and a deployment-wide memory count).
+    engineReadiness = await callPythonBackend(req, "/readiness");
+  } catch {
+    // Keep this endpoint safe for anonymous orchestrator probes even when the
+    // engine is unavailable; expose only the not-ready state.
+    engineReadiness = null;
   }
-  res.json({
-    status: "ready",
-    service: "SynapseMemory Unified Gateway",
-    python_engine: pyHealth,
-  });
+  const publicReadiness = buildPublicReadinessResponse(engineReadiness);
+  return res.status(publicReadiness.statusCode).json(publicReadiness.body);
 });
 
 app.get(["/api/memories", "/api/memories/list"], async (req, res) => {
