@@ -176,7 +176,7 @@ class TestLiveMetrics(unittest.TestCase):
                 "erasure": dict(srv._subject_erasure_outcomes),
                 "erasure_audit": dict(srv._subject_erasure_audit_outcomes),
                 "audit_failures": srv._audit_persistence_failures,
-                "purge_runs": dict(srv._api_key_recovery_purge_batches),
+                "purge_batches": dict(srv._api_key_recovery_purge_batches),
                 "purged": srv._api_key_recovery_envelopes_purged_total,
                 "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
                 "last_success": srv._api_key_recovery_purge_last_success_timestamp_seconds,
@@ -193,46 +193,30 @@ class TestLiveMetrics(unittest.TestCase):
             srv._record_recovery_purge_batch_cap_reached()
 
             metrics = self.client.get("/metrics").text
-            self.assertIn(
-                f'synapse_subject_erasure_total{{outcome="completed"}} {before["erasure"]["completed"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_subject_erasure_total{{outcome="partial"}} {before["erasure"]["partial"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_subject_erasure_total{{outcome="failed"}} {before["erasure"]["failed"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_subject_erasure_audit_persistence_total{{outcome="persisted"}} {before["erasure_audit"]["persisted"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_subject_erasure_audit_persistence_total{{outcome="failed"}} {before["erasure_audit"]["failed"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f"synapse_audit_persistence_failures_total {before['audit_failures'] + 1}",
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_api_key_recovery_purge_batches_total{{outcome="success"}} {before["purge_runs"]["success"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f'synapse_api_key_recovery_purge_batches_total{{outcome="failure"}} {before["purge_runs"]["failure"] + 1}',
-                metrics,
-            )
-            self.assertIn(
-                f"synapse_api_key_recovery_envelopes_purged_total {before['purged'] + 3}",
-                metrics,
-            )
-            self.assertIn(
-                f"synapse_api_key_recovery_purge_batch_cap_reached_total {before['cap'] + 1}",
-                metrics,
-            )
+            expected_lines = [
+                'synapse_subject_erasure_total{outcome="completed"} '
+                + str(before["erasure"]["completed"] + 1),
+                'synapse_subject_erasure_total{outcome="partial"} '
+                + str(before["erasure"]["partial"] + 1),
+                'synapse_subject_erasure_total{outcome="failed"} '
+                + str(before["erasure"]["failed"] + 1),
+                'synapse_subject_erasure_audit_persistence_total{outcome="persisted"} '
+                + str(before["erasure_audit"]["persisted"] + 1),
+                'synapse_subject_erasure_audit_persistence_total{outcome="failed"} '
+                + str(before["erasure_audit"]["failed"] + 1),
+                "synapse_audit_persistence_failures_total "
+                + str(before["audit_failures"] + 1),
+                'synapse_api_key_recovery_purge_batches_total{outcome="success"} '
+                + str(before["purge_batches"]["success"] + 1),
+                'synapse_api_key_recovery_purge_batches_total{outcome="failure"} '
+                + str(before["purge_batches"]["failure"] + 1),
+                "synapse_api_key_recovery_envelopes_purged_total "
+                + str(before["purged"] + 3),
+                "synapse_api_key_recovery_purge_batch_cap_reached_total "
+                + str(before["cap"] + 1),
+            ]
+            for expected_line in expected_lines:
+                self.assertIn(expected_line, metrics)
             self.assertNotIn("tenant-secret-must-not-be-a-label", metrics)
             self.assertGreater(
                 srv._api_key_recovery_purge_last_success_timestamp_seconds,
@@ -246,10 +230,60 @@ class TestLiveMetrics(unittest.TestCase):
                 srv._subject_erasure_audit_outcomes.update(before["erasure_audit"])
                 srv._audit_persistence_failures = before["audit_failures"]
                 srv._api_key_recovery_purge_batches.clear()
-                srv._api_key_recovery_purge_batches.update(before["purge_runs"])
+                srv._api_key_recovery_purge_batches.update(before["purge_batches"])
                 srv._api_key_recovery_envelopes_purged_total = before["purged"]
                 srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
                 srv._api_key_recovery_purge_last_success_timestamp_seconds = before["last_success"]
+
+    def test_subject_erasure_route_records_outcome_and_audit_persistence(self):
+        from synapse_memory.api import fastapi_server as srv
+
+        token, _ = security_manager.generate_api_key(
+            name="Erasure Metrics Key",
+            organization_id="org_metrics",
+            project_id="project_metrics",
+            tenant_id="tenant_metrics",
+            scopes=["memories:delete"],
+            role="developer",
+        )
+        headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_metrics"}
+
+        class SuccessfulErasureService:
+            def erase_subject(self, tenant_id, subject_id):
+                assert tenant_id == "tenant_metrics"
+                assert subject_id == "synthetic-metric-subject"
+                return {
+                    "status": "COMPLETED",
+                    "receipt": {"payload": {"receipt_id": "receipt_metrics_only"}},
+                    "receipt_hash": "a" * 64,
+                }
+
+        with srv._metrics_lock:
+            completed_before = srv._subject_erasure_outcomes["completed"]
+            audit_failure_before = srv._subject_erasure_audit_outcomes["failed"]
+
+        with patch.object(srv, "erasure_service", SuccessfulErasureService()):
+            with patch.object(
+                security_manager, "log_audit_action", return_value=False
+            ):
+                response = self.client.post(
+                    "/api/memories/erase-subject",
+                    json={"subject_id": "synthetic-metric-subject"},
+                    headers=headers,
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["status"], "COMPLETED")
+        self.assertFalse(data["operation_audit_persisted"])
+        with srv._metrics_lock:
+            self.assertEqual(
+                srv._subject_erasure_outcomes["completed"], completed_before + 1
+            )
+            self.assertEqual(
+                srv._subject_erasure_audit_outcomes["failed"],
+                audit_failure_before + 1,
+            )
 
     def test_recovery_purge_worker_records_success_failure_and_batch_cap(self):
         import asyncio
@@ -257,7 +291,7 @@ class TestLiveMetrics(unittest.TestCase):
 
         with srv._metrics_lock:
             before = {
-                "runs": dict(srv._api_key_recovery_purge_batches),
+                "batches": dict(srv._api_key_recovery_purge_batches),
                 "purged": srv._api_key_recovery_envelopes_purged_total,
                 "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
             }
@@ -292,11 +326,11 @@ class TestLiveMetrics(unittest.TestCase):
             with srv._metrics_lock:
                 self.assertEqual(
                     srv._api_key_recovery_purge_batches["success"],
-                    before["runs"]["success"] + 1 + srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE,
+                    before["batches"]["success"] + 1 + srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE,
                 )
                 self.assertEqual(
                     srv._api_key_recovery_purge_batches["failure"],
-                    before["runs"]["failure"] + 1,
+                    before["batches"]["failure"] + 1,
                 )
                 self.assertEqual(
                     srv._api_key_recovery_envelopes_purged_total,
@@ -311,7 +345,7 @@ class TestLiveMetrics(unittest.TestCase):
         finally:
             with srv._metrics_lock:
                 srv._api_key_recovery_purge_batches.clear()
-                srv._api_key_recovery_purge_batches.update(before["runs"])
+                srv._api_key_recovery_purge_batches.update(before["batches"])
                 srv._api_key_recovery_envelopes_purged_total = before["purged"]
                 srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
 
