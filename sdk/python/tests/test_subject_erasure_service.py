@@ -950,3 +950,69 @@ def test_signing_key_rotation_without_retired_public_key_fails_closed():
         assert rows[1][1] == retry["receipt_hash"]
     finally:
         store.close()
+
+def test_completed_tombstone_replay_does_not_create_partial_receipt_on_commit_ack_loss(tmp_path):
+    store = SQLiteMemoryStore(
+        str(tmp_path / "completed-replay-ack-loss.db"),
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    tenant_id = "tenant-completed-replay"
+    subject_id = "subject-completed-replay"
+    subject_ref = keyring.derive(tenant_id, subject_id)
+    tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+    store.insert_memory(
+        _memory("mem_completed_replay", tenant_id, subject_ref, tombstone_ref)
+    )
+
+    try:
+        original = service.erase_subject(tenant_id, subject_id)
+        assert original["status"] == "COMPLETED"
+
+        # Continuity was established by the first erase. Inject a lost COMMIT
+        # acknowledgement only into the read-only tombstone replay transaction.
+        service.verify_tombstone_key_continuity = lambda _tenant_id: None
+        original_open = service._open
+        wrapped = False
+
+        class CommitAcknowledgementLost:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def commit(self):
+                self._connection.commit()
+                raise RuntimeError("synthetic lost read-only COMMIT acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        def open_with_ambiguous_read_only_commit(requested_tenant):
+            nonlocal wrapped
+            connection, cursor = original_open(requested_tenant)
+            if not wrapped:
+                wrapped = True
+                return CommitAcknowledgementLost(connection), cursor
+            return connection, cursor
+
+        service._open = open_with_ambiguous_read_only_commit
+        replay = service.erase_subject(tenant_id, subject_id)
+
+        assert wrapped
+        assert replay["status"] == "COMPLETED"
+        assert replay["receipt_hash"] == original["receipt_hash"]
+        assert replay["receipt"]["payload"]["receipt_id"] == (
+            original["receipt"]["payload"]["receipt_id"]
+        )
+
+        with store._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT receipt_id, payload_sha256 FROM erasure_receipts "
+                "WHERE tenant_id = ? ORDER BY created_at",
+                (tenant_id,),
+            ).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == original["receipt"]["payload"]["receipt_id"]
+        assert rows[0][1] == original["receipt_hash"]
+    finally:
+        store.close()
+
