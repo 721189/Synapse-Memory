@@ -1044,6 +1044,74 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
+    def test_rotation_response_construction_failure_after_commit_recovers_after_restart(self):
+        created = self._create(idem="create-before-rotate-response-failure-0001")
+        old = dict(created["result"])
+        old["is_active"] = True
+        idempotency_key = "rotate-response-failure-restart-0001"
+        original_response = self.manager._operation_response
+
+        def fail_first_response(operation, *, replayed, include_secret):
+            if operation.get("action") == "API_KEY_ROTATE" and not replayed:
+                raise RuntimeError("injected rotation response construction failure")
+            return original_response(
+                operation, replayed=replayed, include_secret=include_secret
+            )
+
+        with patch.object(
+            self.manager, "_operation_response", side_effect=fail_first_response
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "rotation response construction failure"
+            ):
+                self.manager.rotate_api_key_operation(
+                    old=old,
+                    actor_key_id="key_actor",
+                    idempotency_key=idempotency_key,
+                    route="/api/auth/keys/rotate",
+                )
+
+        # A new manager instance models process restart. The committed encrypted
+        # envelope must recover the same replacement credential, not mint a new one.
+        self.manager.close()
+        self.manager = SecurityManager(self.db_path, fail_closed=True)
+        recovered = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id="key_actor",
+            idempotency_key=idempotency_key,
+            route="/api/auth/keys/rotate",
+        )
+        self.assertTrue(recovered["replayed"])
+        self.assertEqual(recovered["status"], "PENDING_CONFIRMATION")
+        replacement_id = recovered["result"]["key_id"]
+        stored_hash = self._rows(
+            "SELECT key_hash FROM api_keys WHERE key_id = ?", (replacement_id,)
+        )[0][0]
+        self.assertEqual(stored_hash, SecurityManager.hash_secret(recovered["api_key"]))
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_key_operations "
+                "WHERE actor_key_id = ? AND idempotency_hash = ?",
+                ("key_actor", SecurityManager._idempotency_digest(idempotency_key)),
+            )[0][0],
+            1,
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT count(*) FROM auth_audit_logs WHERE operation_id = ?",
+                (recovered["operation_id"],),
+            )[0][0],
+            1,
+        )
+        states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual(
+            {row[0]: row[1] for row in states},
+            {old["key_id"]: 1, replacement_id: 1},
+        )
+
     def test_periodic_purge_clears_abandoned_expired_create_envelope(self):
         created = self._create(idem="create-abandoned-expiry-purge-0001")
         operation_id = created["operation_id"]
