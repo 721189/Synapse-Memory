@@ -19,8 +19,15 @@ just scrapes it and renders a dashboard.
   - memories indexed, engine up, embedding dimension, rate-limiter backend
   - request rate + p95 latency per endpoint
   - auth failures + rate-limit rejections
-  - ingest/retrieval volume
+  - subject-erasure outcomes and supplementary erasure-audit persistence
+  - fail-closed audit-persistence failures
+  - API-key recovery-purge successes/failures, envelopes purged, batch-cap hits
   - DB pool utilization, packed tokens, retrieval candidates
+
+Security-operation counters use fixed outcome labels only, contain no customer
+identifiers, and are local to each engine process. Scrape every replica. A
+recovery-purge batch-cap hit is an investigation signal, not proof of a remaining
+backlog; correlate it with the last-success timestamp and database state.
 
 ## Quick start (Docker Compose)
 
