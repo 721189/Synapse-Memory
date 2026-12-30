@@ -298,6 +298,9 @@ _last_packed_tokens = 0
 _subject_erasure_outcomes = {"completed": 0, "partial": 0, "failed": 0}
 _subject_erasure_audit_outcomes = {"persisted": 0, "failed": 0}
 _audit_persistence_failures = 0
+_api_key_lifecycle_uncertain_outcomes = {
+    "create": 0, "revoke": 0, "rotate": 0, "confirm": 0,
+}
 _api_key_recovery_purge_batches = {"success": 0, "failure": 0}
 _api_key_recovery_envelopes_purged_total = 0
 _api_key_recovery_purge_batch_cap_reached_total = 0
@@ -324,6 +327,13 @@ def _record_audit_persistence_failure() -> None:
     global _audit_persistence_failures
     with _metrics_lock:
         _audit_persistence_failures += 1
+
+
+def _record_api_key_lifecycle_uncertain_outcome(operation: str) -> None:
+    if operation not in _api_key_lifecycle_uncertain_outcomes:
+        raise ValueError("unsupported API-key lifecycle operation metric label")
+    with _metrics_lock:
+        _api_key_lifecycle_uncertain_outcomes[operation] += 1
 
 
 def _record_recovery_purge_success(purged: int) -> None:
@@ -2199,6 +2209,7 @@ def create_api_key(
             detail="Database authorization rejected the API-key operation.",
         ) from None
     except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("create")
         raise HTTPException(
             status_code=503,
             detail="API-key creation outcome may be unknown; retry with the same Idempotency-Key to recover the original result.",
@@ -2288,6 +2299,7 @@ def revoke_api_key(
     except APIKeyOperationConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except (RuntimeError, ValueError, PermissionError):
+        _record_api_key_lifecycle_uncertain_outcome("revoke")
         raise HTTPException(
             status_code=503,
             detail="API-key revocation outcome may be unknown; retry with the same Idempotency-Key to resolve it.",
@@ -2530,6 +2542,7 @@ def rotate_api_key(
             detail="Database authorization rejected the API-key rotation.",
         ) from None
     except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("rotate")
         raise HTTPException(
             status_code=503,
             detail="API-key rotation outcome may be unknown; retry with the same Idempotency-Key to recover the same replacement credential.",
@@ -2582,6 +2595,7 @@ def confirm_api_key_rotation(
     except APIKeyOperationConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("confirm")
         raise HTTPException(
             status_code=503,
             detail="Rotation confirmation is unavailable; retry the same operation.",
@@ -2735,6 +2749,12 @@ def prometheus_metrics():
             "# HELP synapse_audit_persistence_failures_total Fail-closed audit persistence failures",
             "# TYPE synapse_audit_persistence_failures_total counter",
             f"synapse_audit_persistence_failures_total {_audit_persistence_failures}",
+            "# HELP synapse_api_key_lifecycle_uncertain_outcomes_total API-key lifecycle requests returned an uncertain-outcome response",
+            "# TYPE synapse_api_key_lifecycle_uncertain_outcomes_total counter",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"create\"}} {_api_key_lifecycle_uncertain_outcomes['create']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"revoke\"}} {_api_key_lifecycle_uncertain_outcomes['revoke']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"rotate\"}} {_api_key_lifecycle_uncertain_outcomes['rotate']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"confirm\"}} {_api_key_lifecycle_uncertain_outcomes['confirm']}",
             "# HELP synapse_subject_erasure_total Subject-erasure operations by durable outcome",
             "# TYPE synapse_subject_erasure_total counter",
             f"synapse_subject_erasure_total{{outcome=\"completed\"}} {_subject_erasure_outcomes['completed']}",
