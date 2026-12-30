@@ -208,7 +208,7 @@ _SUBJECT_ATTRIBUTION_GUARD_FUNCTION_SQL = """
                 || ':' || v_tenant
                 || pg_catalog.octet_length(pg_catalog.convert_to(v_refs_text, 'UTF8'))::text
                 || ':' || v_refs_text;
-            EXECUTE 'SELECT {crypto_schema}.hmac(pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
+            EXECUTE 'SELECT @CRYPTO_SCHEMA@.hmac(pg_catalog.convert_to($1, ''UTF8''), $2, ''sha256'')'
                 INTO v_expected USING v_message, v_key;
 
             v_signature_bytes := pg_catalog.decode(v_signature, 'hex');
