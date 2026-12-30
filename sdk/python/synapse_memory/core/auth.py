@@ -494,6 +494,9 @@ class SecurityManager:
         # Count rows temporarily removed from the visible buffer during a DB
         # flush so the capacity limit also covers in-flight writes.
         self._audit_buffer_inflight_count = 0
+        # Reserve capacity for each direct strict-mode DB write before it starts;
+        # otherwise many concurrent first-attempt failures could bypass the cap.
+        self._audit_write_reservations = 0
         self._audit_buffer_overflow_total = 0
         self._auth_lock = threading.Lock()
         # Serialize database flushes without holding the auth/cache lock during I/O.
@@ -3388,26 +3391,48 @@ class SecurityManager:
         finally:
             self._return_connection(conn)
 
-    def _append_audit_buffer_locked(self, record: tuple) -> bool:
-        """Queue an event while the auth lock is held, respecting the hard cap."""
-        pending = len(self._audit_buffer) + getattr(
-            self, "_audit_buffer_inflight_count", 0
+    def _pending_audit_count_locked(self) -> int:
+        """Count queued, batch-flushing and first-attempt audit writes."""
+        return (
+            len(self._audit_buffer)
+            + getattr(self, "_audit_buffer_inflight_count", 0)
+            + getattr(self, "_audit_write_reservations", 0)
         )
-        if pending >= _AUDIT_BUFFER_CAPACITY:
+
+    def _reserve_audit_write_locked(self) -> bool:
+        """Reserve bounded capacity before a strict-mode DB write starts."""
+        if self._pending_audit_count_locked() >= _AUDIT_BUFFER_CAPACITY:
             self._audit_buffer_overflow_total = (
                 getattr(self, "_audit_buffer_overflow_total", 0) + 1
             )
             return False
-        self._audit_buffer.append(record)
+        self._audit_write_reservations = (
+            getattr(self, "_audit_write_reservations", 0) + 1
+        )
         return True
+
+    def _queue_reserved_audit_write_locked(self, record: tuple) -> None:
+        """Convert one in-flight reservation into a queued retry event atomically."""
+        reservations = getattr(self, "_audit_write_reservations", 0)
+        if reservations < 1:
+            raise RuntimeError("audit write reservation accounting underflow")
+        self._audit_write_reservations = reservations - 1
+        self._audit_buffer.append(record)
+
+    def _release_audit_write_reservation_locked(self) -> None:
+        """Release capacity after the corresponding audit DB write commits."""
+        reservations = getattr(self, "_audit_write_reservations", 0)
+        if reservations < 1:
+            raise RuntimeError("audit write reservation accounting underflow")
+        self._audit_write_reservations = reservations - 1
 
     def audit_buffer_status(self) -> Tuple[int, int]:
         """Return pending event count and overflow count without exposing event data."""
         with self._auth_lock:
-            pending = len(self._audit_buffer) + getattr(
-                self, "_audit_buffer_inflight_count", 0
+            return (
+                self._pending_audit_count_locked(),
+                getattr(self, "_audit_buffer_overflow_total", 0),
             )
-            return pending, getattr(self, "_audit_buffer_overflow_total", 0)
 
     def _log_audit(
         self,
@@ -3437,9 +3462,14 @@ class SecurityManager:
 
         with self._auth_lock:
             if require_durable_audit:
-                # A retry batch is temporarily removed from the buffer while
-                # its database commit runs. Treat an active retry flush as
-                # pending so new strict-mode events cannot bypass it.
+                # Count in-flight first-attempt writes as well as failed retry
+                # events and retry batches. This closes the concurrent outage
+                # path where many simultaneous writes could otherwise bypass
+                # the memory bound before they fail.
+                if not self._reserve_audit_write_locked():
+                    raise AuditPersistenceError(
+                        "Required security audit persistence failed; pending queue is at capacity; operation aborted."
+                    )
                 has_pending = (
                     bool(self._audit_buffer) or self._audit_flush_lock.locked()
                 )
@@ -3453,29 +3483,38 @@ class SecurityManager:
                 )
 
         if require_durable_audit:
-            # Drain any previously failed events first. The flush lock is used
-            # only for this recovery queue; normal strict-mode writes proceed
-            # concurrently on their own checked-out connection.
-            if has_pending and not self._flush_audit_buffer(connection=connection):
-                with self._auth_lock:
-                    queued = self._append_audit_buffer_locked(record)
-                if not queued:
+            reservation_active = True
+            try:
+                # Drain any previously failed events first. The flush lock is
+                # used only for this recovery queue; direct writes retain their
+                # own reservations while waiting for a retry flush.
+                if has_pending and not self._flush_audit_buffer(connection=connection):
+                    with self._auth_lock:
+                        self._queue_reserved_audit_write_locked(record)
+                    reservation_active = False
                     raise AuditPersistenceError(
-                        "Required security audit persistence failed; pending queue is at capacity; operation aborted."
+                        "Required security audit persistence failed; operation aborted."
                     )
+                if not self._persist_audit_batch([record], connection):
+                    with self._auth_lock:
+                        self._queue_reserved_audit_write_locked(record)
+                    reservation_active = False
+                    raise AuditPersistenceError(
+                        "Required security audit persistence failed; operation aborted."
+                    )
+                with self._auth_lock:
+                    self._release_audit_write_reservation_locked()
+                reservation_active = False
+            except AuditPersistenceError:
+                raise
+            except Exception:
+                if reservation_active:
+                    with self._auth_lock:
+                        self._queue_reserved_audit_write_locked(record)
+                    reservation_active = False
                 raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."
-                )
-            if not self._persist_audit_batch([record], connection):
-                with self._auth_lock:
-                    queued = self._append_audit_buffer_locked(record)
-                if not queued:
-                    raise AuditPersistenceError(
-                        "Required security audit persistence failed; pending queue is at capacity; operation aborted."
-                    )
-                raise AuditPersistenceError(
-                    "Required security audit persistence failed; operation aborted."
-                )
+                ) from None
         elif should_flush:
             # Best-effort/development mode retains its existing bounded batch.
             self._flush_audit_buffer(connection=connection)
@@ -3489,15 +3528,23 @@ class SecurityManager:
                     return True
                 batch = self._audit_buffer
                 self._audit_buffer = []
-                self._audit_buffer_inflight_count = len(batch)
+                self._audit_buffer_inflight_count += len(batch)
                 self._last_audit_flush = time.time()
 
-            committed = self._persist_audit_batch(batch, connection)
+            try:
+                committed = self._persist_audit_batch(batch, connection)
+            except Exception as exc:
+                logger.warning(
+                    "Unexpected auth audit flush failure (error_type=%s).",
+                    _safe_error_type(exc),
+                )
+                committed = False
+
             with self._auth_lock:
                 if not committed:
                     # Preserve FIFO order ahead of events appended during I/O.
                     self._audit_buffer = batch + self._audit_buffer
-                self._audit_buffer_inflight_count = 0
+                self._audit_buffer_inflight_count -= len(batch)
             return committed
 
     def _persist_audit_batch(

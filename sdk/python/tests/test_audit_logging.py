@@ -482,16 +482,125 @@ def test_fail_closed_audit_retry_buffer_has_hard_capacity(monkeypatch):
 def test_fail_closed_audit_retry_buffer_capacity_counts_inflight_batch(monkeypatch):
     monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 1)
     manager = _manager_with_connection(None)
+    manager.fail_closed = True
     manager._audit_buffer = []
     manager._audit_buffer_inflight_count = 1
 
-    with manager._auth_lock:
-        queued = manager._append_audit_buffer_locked(
-            ("audit-new", time.time(), None, None, "/", "AUTH_CHECK", "DENIED", None, None)
+    try:
+        manager._log_audit(None, None, "/api/auth/keys", "AUTH_CHECK", "DENIED_INVALID_KEY", None)
+    except AuditPersistenceError:
+        pass
+    else:
+        raise AssertionError("audit write bypassed the in-flight capacity limit")
+
+    assert manager.audit_buffer_status() == (1, 1)
+
+
+def test_fail_closed_audit_buffer_reserves_capacity_for_concurrent_first_writes(monkeypatch):
+    monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 1)
+    commit_entered = threading.Event()
+    allow_commit = threading.Event()
+
+    class BlockingCommitConnection(FakeConnection):
+        def commit(self):
+            commit_entered.set()
+            assert allow_commit.wait(timeout=3)
+            super().commit()
+
+    connection = BlockingCommitConnection()
+    manager = _manager_with_connection(connection)
+    manager.fail_closed = True
+    outcome = {}
+
+    def first_writer():
+        outcome["event_id"] = manager._log_audit(
+            "key-1", "tenant-a", "/api/memories", "AUTH_CHECK", "ALLOWED", None
         )
 
-    assert queued is False
+    worker = threading.Thread(target=first_writer)
+    worker.start()
+    assert commit_entered.wait(timeout=2)
+
+    # The first direct database write holds the sole capacity reservation. A
+    # simultaneous request must fail before opening another database write.
+    assert manager.audit_buffer_status() == (1, 0)
+    try:
+        manager._log_audit(
+            "key-2", "tenant-a", "/api/memories", "AUTH_CHECK", "ALLOWED", None
+        )
+    except AuditPersistenceError:
+        pass
+    else:
+        raise AssertionError("concurrent audit write bypassed reserved capacity")
+
     assert manager.audit_buffer_status() == (1, 1)
+    allow_commit.set()
+    worker.join(timeout=3)
+    assert not worker.is_alive()
+    assert "event_id" in outcome
+    assert manager.audit_buffer_status() == (0, 1)
+
+
+def test_fail_closed_audit_retry_buffer_capacity_counts_inflight_batch(monkeypatch):
+    monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 1)
+    manager = _manager_with_connection(None)
+    manager.fail_closed = True
+    manager._audit_buffer = []
+    manager._audit_buffer_inflight_count = 1
+
+    try:
+        manager._log_audit(None, None, "/api/auth/keys", "AUTH_CHECK", "DENIED_INVALID_KEY", None)
+    except AuditPersistenceError:
+        pass
+    else:
+        raise AssertionError("audit write bypassed the in-flight capacity limit")
+
+    assert manager.audit_buffer_status() == (1, 1)
+
+
+def test_fail_closed_audit_buffer_reserves_capacity_for_concurrent_first_writes(monkeypatch):
+    monkeypatch.setattr(auth_module, "_AUDIT_BUFFER_CAPACITY", 1)
+    commit_entered = threading.Event()
+    allow_commit = threading.Event()
+
+    class BlockingCommitConnection(FakeConnection):
+        def commit(self):
+            commit_entered.set()
+            assert allow_commit.wait(timeout=3)
+            super().commit()
+
+    connection = BlockingCommitConnection()
+    manager = _manager_with_connection(connection)
+    manager.fail_closed = True
+    outcome = {}
+
+    def first_writer():
+        outcome["event_id"] = manager._log_audit(
+            "key-1", "tenant-a", "/api/memories", "AUTH_CHECK", "ALLOWED", None
+        )
+
+    worker = threading.Thread(target=first_writer)
+    worker.start()
+    assert commit_entered.wait(timeout=2)
+
+    # The first direct database write holds the sole capacity reservation. A
+    # simultaneous request must fail before opening another database write.
+    assert manager.audit_buffer_status() == (1, 0)
+    try:
+        manager._log_audit(
+            "key-2", "tenant-a", "/api/memories", "AUTH_CHECK", "ALLOWED", None
+        )
+    except AuditPersistenceError:
+        pass
+    else:
+        raise AssertionError("concurrent audit write bypassed reserved capacity")
+
+    assert manager.audit_buffer_status() == (1, 1)
+    allow_commit.set()
+    worker.join(timeout=3)
+    assert not worker.is_alive()
+    assert "event_id" in outcome
+    assert manager.audit_buffer_status() == (0, 1)
 
 
 def test_fail_closed_log_audit_action_does_not_swallow_persistence_failure():
