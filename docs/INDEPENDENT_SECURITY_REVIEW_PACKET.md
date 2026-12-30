@@ -167,7 +167,13 @@ Do not use production personal data in review drills.
 - Exact-head required CI and deployment validation after every security-related change.
 - Explicit maintainer approval before merge/tag/publication.
 
-## 8. Reviewer report template
+## 8. Programme status ledger
+
+The current implementation and release-gate status for all ten hardening
+workstreams is tracked in [SECURITY_HARDENING_STATUS.md](SECURITY_HARDENING_STATUS.md).
+Use it as an index only; verify the current source and exact candidate commit.
+
+## 9. Reviewer report template
 
 Please attach a report containing:
 
