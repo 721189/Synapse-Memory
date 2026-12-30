@@ -228,7 +228,9 @@ class TestPGVectorIntegration(unittest.TestCase):
         first_entered = threading.Event()
         release_first = threading.Event()
         second_started = threading.Event()
+        second_connection_ready = threading.Event()
         invocation_lock = threading.Lock()
+        second_backend_pid = []
         invocations = []
         results = []
         errors = []
@@ -249,6 +251,9 @@ class TestPGVectorIntegration(unittest.TestCase):
         def migration_connection():
             conn = psycopg2.connect(self.db_url)
             conn.set_session(isolation_level="REPEATABLE READ")
+            if threading.current_thread().name == "migration-runner-2":
+                second_backend_pid.append(conn.get_backend_pid())
+                second_connection_ready.set()
             return conn
 
         def run_first():
@@ -279,7 +284,34 @@ class TestPGVectorIntegration(unittest.TestCase):
             self.assertTrue(first_entered.wait(timeout=10), "first runner never entered migration")
             second.start()
             self.assertTrue(second_started.wait(timeout=5), "second runner did not start")
-            time.sleep(0.4)
+            self.assertTrue(
+                second_connection_ready.wait(timeout=5),
+                "second runner did not establish its PostgreSQL connection",
+            )
+            deadline = time.monotonic() + 10
+            waiting_on_advisory_lock = False
+            while time.monotonic() < deadline:
+                probe = psycopg2.connect(self.db_url)
+                try:
+                    with probe.cursor() as cur:
+                        cur.execute(
+                            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks "
+                            "WHERE pid = %s AND locktype = 'advisory' AND NOT granted)",
+                            (second_backend_pid[0],),
+                        )
+                        waiting_on_advisory_lock = bool(cur.fetchone()[0])
+                finally:
+                    probe.close()
+                with invocation_lock:
+                    if len(invocations) > 1:
+                        break
+                if waiting_on_advisory_lock:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(
+                waiting_on_advisory_lock,
+                "second runner never blocked on the migration advisory lock",
+            )
             with invocation_lock:
                 self.assertEqual(
                     len(invocations), 1,
