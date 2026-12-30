@@ -50,6 +50,26 @@ Triage order: gateway `/api/ready` 503 → engine `/readiness` → `/health`
 (`storage_backend`, `row_level_security`) → `/metrics`
 (`synapse_db_pool_in_use/size`, `synapse_rate_limit_rejections_total`).
 
+Configure alerts for any increase in subject-erasure `partial` or `failed`
+outcomes, failed supplementary erasure-audit persistence, fail-closed audit
+persistence failures, and recovery-purge batch failures. Also alert when the
+last successful recovery-purge timestamp is more than 10 minutes old. Example
+PromQL conditions (apply the deployment's service/replica selectors):
+
+```promql
+increase(synapse_subject_erasure_total{outcome=~"partial|failed"}[15m]) > 0
+increase(synapse_subject_erasure_audit_persistence_total{outcome="failed"}[5m]) > 0
+increase(synapse_audit_persistence_failures_total[5m]) > 0
+increase(synapse_api_key_recovery_purge_batches_total{outcome="failure"}[10m]) > 0
+time() - synapse_api_key_recovery_purge_last_success_timestamp_seconds > 600
+increase(synapse_api_key_recovery_purge_batch_cap_reached_total[1h]) > 0
+```
+
+Treat a purge batch-cap alert as a warning to inspect the recovery-envelope
+table and worker logs: the counter records a fully saturated cycle and does
+not prove that rows remain. Metrics are per engine process, so scrape every
+replica; counters reset when a process restarts.
+
 Envelope: successes `{success: true, data, request_id}`; failures
 `{success: false, error, request_id}`. Pass `X-Request-ID` to trace end to end.
 
