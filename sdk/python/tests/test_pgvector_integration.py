@@ -246,10 +246,15 @@ class TestPGVectorIntegration(unittest.TestCase):
         migration = Migration(version=version, name=name, postgres=migration_body)
         migrations_module.MIGRATIONS.append(migration)
 
+        def migration_connection():
+            conn = psycopg2.connect(self.db_url)
+            conn.set_session(isolation_level="REPEATABLE READ")
+            return conn
+
         def run_first():
             try:
                 results.append(run_migrations(
-                    lambda: psycopg2.connect(self.db_url),
+                    migration_connection,
                     is_postgres=True,
                     fail_closed=True,
                 ))
@@ -260,7 +265,7 @@ class TestPGVectorIntegration(unittest.TestCase):
             second_started.set()
             try:
                 results.append(run_migrations(
-                    lambda: psycopg2.connect(self.db_url),
+                    migration_connection,
                     is_postgres=True,
                     fail_closed=True,
                 ))
