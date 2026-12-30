@@ -176,7 +176,7 @@ class TestLiveMetrics(unittest.TestCase):
                 "erasure": dict(srv._subject_erasure_outcomes),
                 "erasure_audit": dict(srv._subject_erasure_audit_outcomes),
                 "audit_failures": srv._audit_persistence_failures,
-                "purge_runs": dict(srv._api_key_recovery_purge_runs),
+                "purge_runs": dict(srv._api_key_recovery_purge_batches),
                 "purged": srv._api_key_recovery_envelopes_purged_total,
                 "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
                 "last_success": srv._api_key_recovery_purge_last_success_timestamp_seconds,
@@ -218,11 +218,11 @@ class TestLiveMetrics(unittest.TestCase):
                 metrics,
             )
             self.assertIn(
-                f'synapse_api_key_recovery_purge_runs_total{{outcome="success"}} {before["purge_runs"]["success"] + 1}',
+                f'synapse_api_key_recovery_purge_batches_total{{outcome="success"}} {before["purge_runs"]["success"] + 1}',
                 metrics,
             )
             self.assertIn(
-                f'synapse_api_key_recovery_purge_runs_total{{outcome="failure"}} {before["purge_runs"]["failure"] + 1}',
+                f'synapse_api_key_recovery_purge_batches_total{{outcome="failure"}} {before["purge_runs"]["failure"] + 1}',
                 metrics,
             )
             self.assertIn(
@@ -245,8 +245,8 @@ class TestLiveMetrics(unittest.TestCase):
                 srv._subject_erasure_audit_outcomes.clear()
                 srv._subject_erasure_audit_outcomes.update(before["erasure_audit"])
                 srv._audit_persistence_failures = before["audit_failures"]
-                srv._api_key_recovery_purge_runs.clear()
-                srv._api_key_recovery_purge_runs.update(before["purge_runs"])
+                srv._api_key_recovery_purge_batches.clear()
+                srv._api_key_recovery_purge_batches.update(before["purge_runs"])
                 srv._api_key_recovery_envelopes_purged_total = before["purged"]
                 srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
                 srv._api_key_recovery_purge_last_success_timestamp_seconds = before["last_success"]
@@ -257,7 +257,7 @@ class TestLiveMetrics(unittest.TestCase):
 
         with srv._metrics_lock:
             before = {
-                "runs": dict(srv._api_key_recovery_purge_runs),
+                "runs": dict(srv._api_key_recovery_purge_batches),
                 "purged": srv._api_key_recovery_envelopes_purged_total,
                 "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
             }
@@ -291,11 +291,11 @@ class TestLiveMetrics(unittest.TestCase):
             self.assertEqual(capped_calls, srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE)
             with srv._metrics_lock:
                 self.assertEqual(
-                    srv._api_key_recovery_purge_runs["success"],
+                    srv._api_key_recovery_purge_batches["success"],
                     before["runs"]["success"] + 1 + srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE,
                 )
                 self.assertEqual(
-                    srv._api_key_recovery_purge_runs["failure"],
+                    srv._api_key_recovery_purge_batches["failure"],
                     before["runs"]["failure"] + 1,
                 )
                 self.assertEqual(
@@ -310,8 +310,8 @@ class TestLiveMetrics(unittest.TestCase):
                 )
         finally:
             with srv._metrics_lock:
-                srv._api_key_recovery_purge_runs.clear()
-                srv._api_key_recovery_purge_runs.update(before["runs"])
+                srv._api_key_recovery_purge_batches.clear()
+                srv._api_key_recovery_purge_batches.update(before["runs"])
                 srv._api_key_recovery_envelopes_purged_total = before["purged"]
                 srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
 
