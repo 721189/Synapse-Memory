@@ -2621,6 +2621,73 @@ class TestSubjectErasurePostgresIntegration(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
 
+    def test_completed_tombstone_replay_does_not_commit_a_new_receipt(self):
+        tenant_id = self.tenant_id
+        subject_id = self.subject_id + "_completed_replay"
+        memory_id = "pg_completed_replay_" + uuid.uuid4().hex
+        subject_ref = self.keyring.derive(tenant_id, subject_id)
+        tombstone_ref = self.keyring.derive_tombstone_ref(tenant_id, subject_id)
+        self.service.verify_tombstone_key_continuity(tenant_id)
+        self.store.insert_memory(
+            self._memory(memory_id, tenant_id, subject_ref, tombstone_ref)
+        )
+        original = self.service.erase_subject(tenant_id, subject_id)
+        self.assertEqual(original["status"], "COMPLETED")
+
+        # The next call is a read-only lookup of the durable tombstone. Make
+        # COMMIT fail after the server has accepted it; replay must not depend
+        # on COMMIT and must not append a misleading PARTIAL receipt.
+        self.service.verify_tombstone_key_continuity = lambda _tenant_id: None
+        original_open = self.service._open
+        wrapped = False
+
+        class CommitAcknowledgementLost:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def commit(self):
+                self._connection.commit()
+                raise RuntimeError("synthetic lost read-only COMMIT acknowledgement")
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        def open_with_ambiguous_read_only_commit(requested_tenant):
+            nonlocal wrapped
+            connection, cursor = original_open(requested_tenant)
+            if not wrapped:
+                wrapped = True
+                return CommitAcknowledgementLost(connection), cursor
+            return connection, cursor
+
+        self.service._open = open_with_ambiguous_read_only_commit
+        replay = self.service.erase_subject(tenant_id, subject_id)
+
+        self.assertTrue(wrapped)
+        self.assertEqual(replay["status"], "COMPLETED")
+        self.assertEqual(replay["receipt_hash"], original["receipt_hash"])
+        self.assertEqual(
+            replay["receipt"]["payload"]["receipt_id"],
+            original["receipt"]["payload"]["receipt_id"],
+        )
+
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, tenant_id)
+                cur.execute(
+                    "SELECT receipt_id, payload_sha256 FROM public.erasure_receipts "
+                    "WHERE tenant_id = %s ORDER BY created_at",
+                    (tenant_id,),
+                )
+                rows = cur.fetchall()
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], original["receipt"]["payload"]["receipt_id"])
+        self.assertEqual(rows[0][1], original["receipt_hash"])
+
     def test_runtime_role_cannot_insert_complete_attribution_with_forged_gucs(self):
         source_id = "pg_attribution_forgery_source_" + uuid.uuid4().hex
         rejected_id = "pg_attribution_forgery_rejected_" + uuid.uuid4().hex
