@@ -42,7 +42,7 @@ Every PostgreSQL API process verifies the applied schema ledger, signed tenant R
 | `GET /liveness` | engine | Process alive. DB-independent — stays OK during a DB outage. K8s `livenessProbe`. |
 | `GET /readiness` | engine | DB + auth usable. 503 when pgvector is down. K8s `readinessProbe`; compose `healthcheck`. |
 | `GET /health` | engine | Telemetry: backend, HNSW, RLS mode, memory count, provider. 503 when DB offline. |
-| `GET /metrics` | engine | Prometheus text: requests, latency p50/p95, auth/429, ingest/retrieval, pool, erasure outcomes, audit-persistence failures, recovery-purge batches/envelopes, last successful purge, packed tokens, and rate-limit backend. |
+| `GET /metrics` | engine | Prometheus text: requests, latency p50/p95, auth/429, ingest/retrieval, pool, erasure outcomes, audit-persistence failures, uncertain API-key lifecycle 503s, recovery-purge batches/envelopes, last successful purge, packed tokens, and rate-limit backend. |
 | `GET /api/health` | gateway | Gateway liveness. K8s `livenessProbe`. |
 | `GET /api/ready` | gateway | 503 until engine + auth are healthy. K8s `readinessProbe`; compose `healthcheck`. |
 
@@ -53,8 +53,8 @@ Triage order: gateway `/api/ready` 503 → engine `/readiness` → `/health`
 The bundled Prometheus rule group at
 `deploy/observability/prometheus/alerts.yml` evaluates alerts for partial or
 failed subject erasure, erasure-audit and general audit-persistence failures,
-recovery-purge failures, stale purge success, saturated purge cycles, and
-missing security metrics. Configure an authenticated Alertmanager or managed
+uncertain API-key lifecycle outcomes, recovery-purge failures, stale purge
+success, saturated purge cycles, and missing security metrics. Configure an authenticated Alertmanager or managed
 alerting receiver for notification delivery; the bundled Compose stack only
 evaluates and displays alert state.
 
@@ -65,10 +65,16 @@ the bundled rules (apply the deployment's service/replica selectors):
 increase(synapse_subject_erasure_total{outcome=~"partial|failed"}[15m]) > 0
 increase(synapse_subject_erasure_audit_persistence_total{outcome="failed"}[5m]) > 0
 increase(synapse_audit_persistence_failures_total[5m]) > 0
+increase(synapse_api_key_lifecycle_uncertain_outcomes_total[5m]) > 0
 increase(synapse_api_key_recovery_purge_batches_total{outcome="failure"}[10m]) > 0
 time() - synapse_api_key_recovery_purge_last_success_timestamp_seconds > 600
 increase(synapse_api_key_recovery_purge_batch_cap_reached_total[1h]) > 0
 ```
+
+An API-key lifecycle uncertain-outcome alert requires reconciliation,
+not a fresh request with a new idempotency key. Retry with the original
+`Idempotency-Key` (or the same rotation operation ID for confirmation), then
+verify the operation ledger and resulting key state before reporting success.
 
 Treat a purge batch-cap alert as a warning to inspect the recovery-envelope
 table and worker logs: the counter records a fully saturated cycle and does
