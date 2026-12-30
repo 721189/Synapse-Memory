@@ -18,6 +18,7 @@ from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.postgres_security import validate_postgres_dsn
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
+from synapse_memory.core.migrations_v23 import expected_m23_trace_scrubber_source
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
     KeyManagementProvider,
@@ -811,6 +812,19 @@ class PGVectorMemoryStore:
                 )
                 trace_scrubber = cur.fetchone()
                 trace_scrubber_source = trace_scrubber[8] if trace_scrubber else ""
+                cur.execute(
+                    "SELECT n.nspname FROM pg_catalog.pg_extension e "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace "
+                    "WHERE e.extname = 'pgcrypto'"
+                )
+                crypto_schema_row = cur.fetchone()
+                expected_trace_scrubber_source = (
+                    expected_m23_trace_scrubber_source(
+                        self.runtime_role, crypto_schema_row[0]
+                    )
+                    if crypto_schema_row and crypto_schema_row[0]
+                    else None
+                )
                 if (
                     not trace_scrubber
                     or not bool(trace_scrubber[0])
@@ -821,21 +835,8 @@ class PGVectorMemoryStore:
                     or bool(trace_scrubber[5])
                     or bool(trace_scrubber[6])
                     or bool(trace_scrubber[7])
-                    or not all(
-                        fragment in str(trace_scrubber_source)
-                        for fragment in (
-                            "synapse-memory-subject-erasure-delete-v1",
-                            "public.synapse_tenant_context_valid(p_tenant_id)",
-                            "synapse-memory:subject-inventory:",
-                            "pg_advisory_xact_lock",
-                            "FOR UPDATE",
-                            "synapse_json_has_duplicate_object_keys",
-                            "octet_length(v_event.metadata_json) > 262144",
-                            "jsonb_array_elements",
-                            "v_remaining_hits",
-                            "UPDATE public.agent_run_events",
-                        )
-                    )
+                    or expected_trace_scrubber_source is None
+                    or str(trace_scrubber_source).strip() != expected_trace_scrubber_source
                 ):
                     raise RuntimeError(
                         "Security violation: trace evidence scrub boundary must be "
