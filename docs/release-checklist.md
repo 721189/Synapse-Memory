@@ -103,9 +103,11 @@ establishes that their receipts are no longer required.
 ## Independent security, privacy and operational sign-off
 
 Passing automated CI and an automated code review is necessary but is not
-independent security assurance. Before merging this release candidate or using
-it with regulated or production personal data, record approval from reviewers
-independent of the implementation author:
+independent security assurance. Use the [independent security review packet](INDEPENDENT_SECURITY_REVIEW_PACKET.md)
+to scope the external assessment and record reproducible findings. Before
+merging this release candidate or using it with regulated or production
+personal data, record approval from reviewers independent of the implementation
+author:
 
 - **Security review:** assess signed tenant RLS and cross-tenant isolation,
   runtime/migration role boundaries, SECURITY DEFINER function ownership and
