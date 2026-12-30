@@ -19,6 +19,7 @@ from synapse_memory.core.postgres_security import validate_postgres_dsn
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.migrations_v18 import STRICT_SUBJECT_ATTRIBUTION_TRIGGER_SOURCE
 from synapse_memory.core.migrations_v23 import expected_m23_trace_scrubber_source
+from synapse_memory.core.migrations_v24 import expected_m24_trace_metadata_guard_source
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
     KeyManagementProvider,
@@ -912,6 +913,9 @@ class PGVectorMemoryStore:
                 metadata_guard_source = (
                     trace_metadata_guard[12] if trace_metadata_guard else ""
                 )
+                expected_metadata_guard_source = (
+                    expected_m24_trace_metadata_guard_source(self.runtime_role)
+                )
                 if (
                     not trace_metadata_guard
                     or trace_metadata_guard[0] not in {"O", "A"}
@@ -927,20 +931,7 @@ class PGVectorMemoryStore:
                     or not bool(trace_metadata_guard[10])
                     or trace_metadata_guard[11] != ""
                     or not bool(trace_metadata_guard[13])
-                    or not all(
-                        fragment in str(metadata_guard_source)
-                        for fragment in (
-                            "session_user::text <>",
-                            f"session_user::text <> '{self.runtime_role}'",
-                            "public.synapse_tenant_context_valid(NEW.tenant_id::text)",
-                            "public.synapse_json_has_duplicate_object_keys(v_document)",
-                            "pg_catalog.octet_length",
-                            "memory_evidence",
-                            "FROM public.memories AS m",
-                            "m.tenant_id::text = NEW.tenant_id::text",
-                            "RETURN NEW",
-                        )
-                    )
+                    or str(metadata_guard_source).strip() != expected_metadata_guard_source
                 ):
                     raise RuntimeError(
                         "Security violation: schema v24 trace metadata guard must be "
