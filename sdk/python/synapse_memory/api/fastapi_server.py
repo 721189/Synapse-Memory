@@ -2033,6 +2033,11 @@ def delete_memory(
             status_code=status.HTTP_409_CONFLICT,
             detail="Subject-attributed memories must be removed through the subject-erasure endpoint.",
         ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory deletion could not be committed.",
+        ) from exc
     return envelope(
         {
             "status": "DELETED",
@@ -2110,15 +2115,15 @@ def clear_memories(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Destructive memory operation could not be durably committed with its security audit.",
         ) from exc
-    except AuditPersistenceError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Destructive memory operation could not be durably committed with its security audit.",
-        ) from exc
     except SubjectErasureRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be committed.",
         ) from exc
     return envelope(
         {
@@ -2164,6 +2169,11 @@ def gdpr_delete(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be committed.",
         ) from exc
     return envelope(
         {

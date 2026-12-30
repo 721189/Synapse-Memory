@@ -2772,6 +2772,70 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
 
 
 
+    def test_destructive_action_audit_shares_signed_tenant_transaction(self):
+        """Runtime role can audit a delete on the same signed tenant transaction."""
+        runtime_store = self._runtime_store()
+        runtime_auth = SecurityManager(
+            connection_string=self.app_url,
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        route = "/tests/transactional-destructive-audit/" + uuid.uuid4().hex
+
+        try:
+            def write_audit(connection, deleted):
+                self.assertTrue(deleted)
+                self.assertTrue(runtime_auth.log_audit_action(
+                    actor_key_id=None,
+                    tenant_id=self.TENANT_A,
+                    action="MEMORY_ROW_DELETE",
+                    resource="rt_a1",
+                    status="SUCCESS",
+                    route=route,
+                    force_flush=True,
+                    connection=connection,
+                    transaction_managed=True,
+                ))
+
+            runtime_store.delete_memory(
+                "rt_a1",
+                tenant_id=self.TENANT_A,
+                audit_callback=write_audit,
+            )
+
+            audit_conn = psycopg2.connect(self.admin_url)
+            try:
+                with audit_conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT action, outcome, tenant_id FROM public.auth_audit_logs "
+                        "WHERE route = %s",
+                        (route,),
+                    )
+                    rows = cur.fetchall()
+                self.assertEqual(rows, [(
+                    "MEMORY_ROW_DELETE",
+                    "MEMORY_ROW_DELETE:SUCCESS:rt_a1",
+                    self.TENANT_A,
+                )])
+            finally:
+                audit_conn.close()
+
+            # A failed audit callback rolls the database delete back.
+            def fail_audit(_connection, _deleted):
+                raise RuntimeError("synthetic audit persistence failure")
+
+            with self.assertRaises(RuntimeError):
+                runtime_store.delete_memory(
+                    "rt_a2",
+                    tenant_id=self.TENANT_A,
+                    audit_callback=fail_audit,
+                )
+            self.assertIsNotNone(
+                self.admin.get_memory_by_id("rt_a2", tenant_id=self.TENANT_A)
+            )
+        finally:
+            runtime_store.close()
+
 class TestSubjectErasurePostgresIntegration(unittest.TestCase):
     """Exercise erasure guarantees through the least-privilege runtime role."""
 
