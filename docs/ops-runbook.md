@@ -70,6 +70,13 @@ table and worker logs: the counter records a fully saturated cycle and does
 not prove that rows remain. Metrics are per engine process, so scrape every
 replica; counters reset when a process restarts.
 
+The engine health and metrics routes are intentionally unauthenticated for
+orchestrator and scraper probes. Keep port 8008 private: the Compose engine is
+reachable only on the private bridge network and the Helm engine Service is
+`ClusterIP`. Do not publish the engine port or proxy `/metrics` through the
+public gateway. Remote scraping must use a private network or an authenticated
+TLS ingress.
+
 Envelope: successes `{success: true, data, request_id}`; failures
 `{success: false, error, request_id}`. Pass `X-Request-ID` to trace end to end.
 
