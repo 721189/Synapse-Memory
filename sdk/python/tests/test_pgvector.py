@@ -174,15 +174,16 @@ class TestPGVectorMemoryStore(unittest.TestCase):
 
         store = PGVectorMemoryStore.__new__(PGVectorMemoryStore)
         store._connected = True
-        store.fail_closed = True
+        store.fail_closed = False
         store.admin_role = "synapse_admin"
         connection = IdentityConnection()
         store._get_connection = lambda: connection
         store._return_connection = lambda _connection: None
 
         with patch.object(pgvector_db, "HAS_PSYCOPG2", True):
-            with self.assertRaisesRegex(RuntimeError, "initialization failed"):
-                store._initialize_database()
+            with patch.dict(os.environ, {"NODE_ENV": "production"}):
+                with self.assertRaisesRegex(RuntimeError, "initialization failed"):
+                    store._initialize_database()
 
         self.assertTrue(connection.rolled_back)
         self.assertEqual(len(connection.identity_cursor.queries), 1)
