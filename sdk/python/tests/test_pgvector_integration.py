@@ -1148,6 +1148,132 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
             finally:
                 restore.close()
 
+    def test_runtime_startup_rejects_comment_stuffed_subject_attribution_guard(self):
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION public.synapse_guard_subject_memory_attribution()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog
+                    AS $tampered_subject_guard$
+                    BEGIN
+                        -- IF TG_OP = 'UPDATE' THEN
+                        -- NEW.subject_ref IS DISTINCT FROM OLD.subject_ref
+                        -- IF TG_OP = 'INSERT' THEN
+                        -- app.subject_attribution_signature
+                        -- synapse-memory-subject-attribution-insert-v1
+                        -- synapse-memory-subject-erasure-delete-v1
+                        -- pg_advisory_xact_lock_shared
+                        -- pg_advisory_xact_lock
+                        -- synapse-memory:subject-inventory:
+                        -- subject_erasure_tombstones
+                        -- OLD.tenant_id::text
+                        -- RETURN OLD
+                        IF TG_OP = 'DELETE' THEN
+                            RETURN OLD;
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $tampered_subject_guard$;
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "PostgreSQL initialization failed"
+            ):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            from synapse_memory.core.migrations_v17 import (
+                m17_subject_attribution_delete_guard_postgres,
+            )
+
+            restore = psycopg2.connect(self.admin_url)
+            try:
+                with restore.cursor() as cur:
+                    m17_subject_attribution_delete_guard_postgres(
+                        cur, expected_admin_role=self.admin_role
+                    )
+                restore.commit()
+            except Exception:
+                restore.rollback()
+                raise
+            finally:
+                restore.close()
+
+    def test_runtime_startup_rejects_comment_stuffed_duplicate_key_validator(self):
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION public.synapse_json_has_duplicate_object_keys(
+                        p_document json
+                    )
+                    RETURNS boolean
+                    LANGUAGE plpgsql
+                    STABLE
+                    STRICT
+                    SET search_path = pg_catalog
+                    AS $tampered_duplicate_validator$
+                    BEGIN
+                        -- pg_catalog.json_each
+                        -- pg_catalog.json_array_elements
+                        -- v_pair.key = ANY(v_seen_keys)
+                        -- v_node_count > 10000
+                        RETURN FALSE;
+                    END;
+                    $tampered_duplicate_validator$;
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "PostgreSQL initialization failed"
+            ):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            from synapse_memory.core.migrations_v23 import (
+                m23_trace_evidence_scrub_postgres,
+            )
+
+            restore = psycopg2.connect(self.admin_url)
+            try:
+                with restore.cursor() as cur:
+                    m23_trace_evidence_scrub_postgres(
+                        cur,
+                        expected_admin_role=self.admin_role,
+                        runtime_role=self.runtime_role,
+                    )
+                restore.commit()
+            except Exception:
+                restore.rollback()
+                raise
+            finally:
+                restore.close()
+
     def test_runtime_startup_refuses_disabled_v24_trace_metadata_guard(self):
         # A migration can succeed and the trigger can later be disabled by
         # privileged database maintenance. Runtime startup must detect that
