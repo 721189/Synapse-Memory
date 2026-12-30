@@ -1,0 +1,189 @@
+# Independent Security Review Packet — Synapse Memory 1.5.3 candidate
+
+**Review target:** [PR #155 — release(1.5.3) integration](https://github.com/721189/Synapse-Memory/pull/155)  
+**Candidate schema:** v26  
+**Review type requested:** Independent application, database, privacy-engineering and deployment security assessment  
+**Maintainer status:** Draft integration candidate; not approved for production or release
+
+This packet is an engineering handoff for a reviewer who is independent of the implementation author. It is not a penetration-test report, certification, legal opinion, or claim of DPDP compliance. Review the exact PR head and deployment configuration visible when the review begins. Do not rely on historical CI results for a later commit.
+
+## 1. Requested reviewer outcome
+
+Please review the candidate's security properties and record:
+
+1. The exact commit SHA, test/deployment configuration and schema state reviewed.
+2. Threat model assumptions and trust boundaries that are valid, invalid or incomplete.
+3. Reproducible findings, severity, preconditions, impact, exploitability and evidence.
+4. Required remediation and a retest result for every finding.
+5. Explicit residual risks accepted or rejected by the reviewer.
+6. Whether the reviewed commit is suitable for merge, and separately whether it is suitable for any specified production data class.
+
+A general statement such as “looks secure” is not sufficient. Please test the boundaries below directly where feasible.
+
+## 2. System and data-flow scope
+
+The candidate includes a Python memory engine, Node gateway, SQLite and PostgreSQL/pgvector storage modes, API-key authentication and administration, signed PostgreSQL tenant context, subject-scoped erasure, signed erasure receipts, built-in agent-run trace evidence, audit records, and bounded API-key recovery-envelope cleanup.
+
+The candidate's principal trust boundaries are:
+
+- **Client/gateway to engine:** authenticated API-key identity, explicit tenant selection, scope checks, request validation and rate limiting.
+- **Engine to PostgreSQL:** distinct bootstrap, migration and runtime database identities; runtime credentials must not own security objects or gain elevated role membership.
+- **Engine to tenant RLS:** transaction-bound HMAC assertions; raw session GUCs are not identity proof.
+- **Runtime role to auth tables:** narrowly scoped database functions rather than direct API-key/audit-table access.
+- **Lifecycle operation to response:** durable operation ledger and audit evidence, idempotency, encrypted short-lived one-time-secret recovery.
+- **Erasure request to durable evidence:** tenant/subject attribution, tombstone, transactionally bounded deletion and verification, signed receipt.
+- **Deployment/operator to secrets and backups:** coordinated key distribution, restore order, role provisioning, retention and response procedures.
+
+The reviewer should treat all stored content, tenant IDs, subject references, keys, receipts, audit entries, logs and backup copies as potentially sensitive.
+
+## 3. Required security invariants to verify
+
+### A. Tenant isolation and signed RLS context
+
+- Every tenant-scoped PostgreSQL table must enforce the intended RLS policy for both reads and writes.
+- The signed context must bind tenant, database, authenticated login, backend PID and transaction ID.
+- Missing, forged, modified, stale or cross-transaction assertions must fail closed.
+- A caller must not obtain cross-tenant access by changing a GUC, switching roles, using a pooled connection, invoking a SECURITY DEFINER function directly, or exploiting an owner/privilege misconfiguration.
+- Pool rollback failures must not return a contaminated connection to another request.
+
+### B. Database privilege and function boundaries
+
+- Bootstrap, migration and runtime roles must remain distinct.
+- Runtime identity must have no superuser/BYPASSRLS/CREATEROLE/CREATEDB privileges, unexpected membership, schema CREATE, protected table ownership, or direct security-table privileges.
+- Exact-hash authentication must return only the intended minimal key metadata and never expose stored key hashes through general enumeration.
+- SECURITY DEFINER functions must have verified owners, fixed search paths, narrow execute grants, safe argument validation, and no unintended PUBLIC/runtime grant.
+- Default privileges must keep future tables, sequences and functions deny-by-default for runtime and PUBLIC.
+- The system-maintenance path must require a valid, transaction-bound system assertion and must not be reachable by ordinary platform or workspace administrators.
+
+### C. API authorization and delegation
+
+- Generic memory `admin` must not imply key-management or audit capabilities.
+- Workspace administrators must remain confined to their workspace/project and tenant.
+- Organization administrators must remain within their organization.
+- Platform administrators may have the explicitly granted global key-management capabilities, but must not thereby gain global audit access.
+- Global audit operations must require both a system principal and the operation-specific audit scope.
+- Cross-boundary key targets must not disclose existence through different endpoint responses from nonexistent targets.
+- Delegation must not permit a caller to mint a stronger key, wildcard tenant authority, or a system principal.
+
+### D. API-key lifecycle durability
+
+Review create, revoke, rotation preparation, rotation confirmation, recovery and expiry as one state machine.
+
+- The key mutation, operation state and durable lifecycle audit evidence must be transactionally coherent.
+- A failed audit insert must not result in an unaccounted mutation.
+- Retries must be idempotent across connection loss, commit-acknowledgement loss and process restart.
+- One-time credentials must not be stored in plaintext; recovery must be time-bounded, tenant-bound and unavailable after expiry.
+- A client must be able to resolve an unknown response outcome using the same idempotency key/operation ID without generating a second credential or mutation.
+- Concurrent duplicate requests, concurrent purge workers, expiry and confirmation races must not create conflicting terminal states.
+- Verify failure injection at pre-mutation, post-mutation, audit insert, commit, response construction and restart boundaries for both SQLite and PostgreSQL.
+
+### E. DPDP subject-scoped erasure and evidence
+
+- Erasure must use an authenticated tenant plus subject attribution; caller-controlled tenant values must not broaden scope.
+- The transaction must remove matching in-scope memory rows, plaintext projection/vector data on those rows, and configured built-in trace evidence.
+- Post-checks must not report COMPLETED when any in-scope matching row/reference remains or cannot be attributed safely.
+- Tombstones must block re-ingestion across single and bulk writer paths under the same transaction/locking boundary.
+- Receipt signing, verification-key rotation, tombstone key stability, retry after restart and ambiguous commit handling must be reviewed.
+- Review both SQLite application-enforced boundaries and PostgreSQL database-enforced triggers/functions/RLS.
+- Verify that pseudonymous receipt/tombstone records are not described as erased by the same operation they prove.
+
+## 4. Representative implementation and regression evidence
+
+The following paths are a map for review, not a substitute for independently reproducing the claims.
+
+| Security area | Source / tests to inspect |
+|---|---|
+| Auth scopes, list filtering, target authorization | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/tests/test_authz_granular_scopes.py` |
+| API-key transaction ledger and SQLite failure injection | `sdk/python/tests/test_key_operation_ledger.py` |
+| Live PostgreSQL API-key, signed-context, RLS and cross-tenant tests | `sdk/python/tests/test_key_operation_postgres.py` |
+| Runtime role plan, SQL grants, ownership and privilege verification | `scripts/provision_db_roles.py`; `sdk/python/tests/test_db_role_provisioning.py` |
+| Subject erasure and receipt lifecycle | `sdk/python/synapse_memory/compliance/erasure_service.py`; `sdk/python/synapse_memory/compliance/erasure_receipt.py`; `sdk/python/tests/test_subject_erasure_service.py`; `test_subject_erasure_storage.py`; `test_subject_erasure_concurrency.py`; `test_subject_erasure_traces.py`; `test_erasure_receipt.py` |
+| PostgreSQL migration definitions and function integrity checks | `sdk/python/synapse_memory/core/migrations_v13.py` through current schema migration; `sdk/python/synapse_memory/core/postgres_security.py`; relevant migration and startup tests |
+| Backup/restore and erasure recovery drill | `docs/backup-recovery.md`; recovery drill scripts and their tests |
+| Metrics, alerting and private scrape boundary | `sdk/python/synapse_memory/api/fastapi_server.py`; `deploy/observability/prometheus/prometheus.yml`; `deploy/observability/prometheus/alerts.yml`; Grafana dashboard JSON; `docs/ops-runbook.md` |
+| Deployment secret injection and process topology | `deploy/docker-compose.yml`; `deploy/helm-chart/templates/deployment.yaml`; `deploy/helm-chart/templates/service.yaml`; Helm/Compose contract tests |
+| Privacy scope and release gates | `docs/DPDP_ERASURE_COVERAGE.md`; `docs/privacy-data-flow-review.md`; `docs/release-checklist.md`; `SECURITY.md` |
+
+Representative regression names include:
+
+- `test_runtime_role_auth_tables_require_signed_context_but_exact_hash_lookup_works`
+- `test_signed_runtime_context_cannot_cross_org_keys_or_tenant_audit_operations`
+- `test_legacy_admin_scope_cannot_access_privileged_routes`
+- `test_workspace_admin_listing_is_project_and_tenant_scoped`
+- `test_workspace_admin_cannot_revoke_or_rotate_keys_outside_project_tenant_boundary`
+- `test_platform_admin_with_audit_scope_still_cannot_access_global_audit`
+- `test_system_principal_with_explicit_audit_scopes_can_read_export_and_prune`
+- `test_rotation_confirmation_audit_insert_failure_rolls_back_key_transition`
+- `test_rotation_response_construction_failure_after_commit_recovers_after_restart`
+- `test_concurrent_duplicate_create_commits_one_key_operation_and_audit`
+- `test_concurrent_duplicate_revoke_commits_one_operation_and_audit`
+- `test_completed_tombstone_replay_does_not_create_partial_receipt_on_commit_ack_loss`
+- `test_concurrent_recovery_purge_workers_do_not_double_process_operations`
+
+Please inspect current file/test contents and exact commit history; test names can be moved or changed.
+
+## 5. DPDP and operational guarantee boundaries
+
+The current erasure claim is limited to the configured SQLite/PostgreSQL memory store and the built-in agent-run trace store covered by the implementation and post-checks.
+
+The candidate does **not** claim automatic erasure from:
+
+- Database backups, snapshots, WAL/PITR archives, replicas or replication slots.
+- External processors, analytics stores, client-side SDK copies, proxy logs or custom caches.
+- Model weights or downstream model-training artifacts.
+- Physical storage remnants or independently managed infrastructure copies.
+
+Receipts and tombstones are retained pseudonymous records and are not currently covered by an automated retention/expiry workflow. A controller/operator must establish a reviewed lawful basis, duration, access policy and deletion/retirement process before production use.
+
+A built-in content-encryption-key re-encryption/rotation workflow is not implemented. Do not improvise rotation by replacing `SYNAPSE_ENCRYPTION_KEY` or adding an assumed next-key variable; that can make stored ciphertext unreadable. Environments requiring periodic content-key rotation remain blocked until a separately reviewed, tested migration/recovery workflow is implemented.
+
+The supplementary authentication audit path can still have an in-process retry queue after a failed database commit. A process loss before a successful retry can lose a queued event. Review this residual limitation and the exact scope of the fail-closed guarantee.
+
+The Prometheus metrics endpoint is unauthenticated for scrape/probe integration and must remain on a private network. Metrics are process-local and reset on restart; every engine replica must be scraped. This repository's monitoring stack evaluates Prometheus rules but does not configure an Alertmanager receiver or notification channel.
+
+## 6. Deployment and recovery review
+
+Please verify on a disposable, sanitized environment:
+
+- Fresh migrate-then-run PostgreSQL deployment with distinct bootstrap, migration and DML-only runtime credentials.
+- Correct TLS/CA/hostname verification on remote PostgreSQL and Redis deployments.
+- All replicas receive the same required HMAC/reference/tombstone/signing/recovery secrets and the intended key IDs.
+- Runtime startup refuses unsafe schema/role/trigger/function drift.
+- A backup is restored with the exact corresponding encryption, subject-reference, tombstone and receipt verification keys.
+- Synthetic subject erasure after restore produces a valid tenant-bound receipt and continues to block re-ingestion.
+- Recovery purge operates only under signed system context and is bounded, observable and retry-safe.
+- Engine port 8008 and unauthenticated metrics routes remain inaccessible from the public network.
+- Incident procedures preserve evidence, isolate compromised replicas and coordinate API-key/HMAC-key rotation without introducing tenant-context split-brain.
+
+Do not use production personal data in review drills.
+
+## 7. Release blockers that must not be waived implicitly
+
+- Independent human security review and disposition of findings.
+- Privacy/legal review of controller/processor responsibilities, lawful basis, pseudonymous references, receipt/tombstone retention and the exact erasure claim.
+- Approved policy and implementation for receipt/tombstone retention and expiry.
+- Content-encryption-key re-encryption/rotation workflow for deployments requiring periodic rotation.
+- Qualified licensing review for optional dependencies and any artifact distribution scope that is not covered by the standard SDK/image inventory.
+- Exact-head required CI and deployment validation after every security-related change.
+- Explicit maintainer approval before merge/tag/publication.
+
+## 8. Reviewer report template
+
+Please attach a report containing:
+
+- Reviewer name/organization and relevant independence/conflict statement.
+- Date, commit SHA, schema version and deployment profile reviewed.
+- Scope and methodology (source review, static analysis, test review, live PostgreSQL testing, penetration testing, restore drills).
+- Findings table: ID, severity, affected component, preconditions, impact, evidence/reproduction, remediation, retest result.
+- Areas not tested and why.
+- Residual risks and deployment restrictions.
+- Final recommendation: reject / remediation required / approve for merge only / approve for a named production profile.
+
+| Sign-off | Reviewer | Date | Decision | Evidence/report |
+|---|---|---|---|---|
+| Security | Pending | Pending | Pending | Pending |
+| Privacy / legal | Pending | Pending | Pending | Pending |
+| Operations / recovery | Pending | Pending | Pending | Pending |
+| Licensing | Pending | Pending | Pending | Pending |
+
+**Current state:** all sign-off rows are intentionally pending. Maintainer-authored tests and CI do not satisfy independent review. Keep PR #155 in draft and do not merge, tag or publish until the required approvals and release gates are explicitly completed.
