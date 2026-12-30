@@ -30,6 +30,12 @@ identifiers, and are local to each engine process. Scrape every replica. A
 recovery-purge batch-cap hit is an investigation signal, not proof of a remaining
 backlog; correlate it with the last-success timestamp and database state.
 
+Prometheus loads the version-controlled rules in `prometheus/alerts.yml` and
+evaluates them locally. Firing alerts are visible in the Prometheus UI. This
+stack does **not** configure Alertmanager receivers or deliver email, chat, or
+paging notifications. Configure and test an authenticated Alertmanager (or
+managed alerting service) separately before relying on out-of-band notification.
+
 ## Alert rules and notification delivery
 
 The bundled Prometheus rule group covers partial/failed subject erasure,
