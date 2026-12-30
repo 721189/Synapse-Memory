@@ -30,6 +30,30 @@ identifiers, and are local to each engine process. Scrape every replica. A
 recovery-purge batch-cap hit is an investigation signal, not proof of a remaining
 backlog; correlate it with the last-success timestamp and database state.
 
+## Alert rules and notification delivery
+
+The bundled Prometheus rule group covers partial/failed subject erasure,
+supplementary erasure-audit persistence failures, fail-closed audit-persistence
+failures, recovery-purge batch failures, stale purge success, saturated purge
+cycles, and missing security metrics. Prometheus evaluates and displays these
+alerts; **this Compose stack does not configure notification delivery**. Connect
+Prometheus to an operator-managed Alertmanager or managed alerting service and
+configure an authenticated receiver (for example, an on-call system) before
+relying on paging or email notifications.
+
+Validate changes locally with:
+
+```bash
+docker run --rm --entrypoint=promtool \
+  -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+  prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint=promtool \
+  -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+  prom/prometheus:v2.53.0 check rules /etc/prometheus/alerts.yml
+```
+
+The CI deployment-smoke job runs the same `promtool` checks.
+
 ## Quick start (Docker Compose)
 
 ```bash
