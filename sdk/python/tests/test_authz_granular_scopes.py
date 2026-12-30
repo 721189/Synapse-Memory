@@ -388,6 +388,24 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()["data"]
+        # Register fixture cleanup as soon as the replacement exists, so a
+        # failure in any later assertion/confirmation cannot leak an active key.
+        replacement_cleanup_record = APIKeyRecord(
+            key_id=data["key_id"],
+            key_hash=security_manager.hash_secret(data["api_key"]),
+            name=target.name,
+            organization_id=target.organization_id,
+            project_id=target.project_id,
+            tenant_id=target.tenant_id,
+            scopes=list(target.scopes),
+            role=target.role,
+            is_active=True,
+            expires_at=data["expires_at"],
+            created_at=time.time(),
+            last_used_at=None,
+            owner_id=target.owner_id,
+        )
+        self._tokens.append((data["api_key"], replacement_cleanup_record))
         self.assertEqual(data["status"], "PENDING_CONFIRMATION")
         self.assertEqual(data["old_key_id"], target.key_id)
         self.assertRegex(data["operation_id"], r"^op_[0-9a-f]{32}$")
@@ -434,10 +452,6 @@ class TestGranularAuthzScopes(unittest.TestCase):
         self.assertEqual(replacement_record.organization_id, target.organization_id)
         self.assertEqual(replacement_record.project_id, target.project_id)
         self.assertEqual(replacement_record.tenant_id, target.tenant_id)
-        # Ensure the newly minted credential is revoked by test teardown so
-        # this end-to-end case leaves no active key in the shared test store.
-        self._tokens.append((data["api_key"], replacement_record))
-
         # The platform role can manage keys globally, but is still not a
         # system principal and cannot inspect global audit evidence.
         audit = self.client.get(
