@@ -305,7 +305,11 @@ _api_key_recovery_purge_last_success_timestamp_seconds = 0.0
 
 
 def _record_subject_erasure_outcome(outcome: str) -> None:
-    label = outcome if outcome in _subject_erasure_outcomes else "failed"
+    label = (
+        outcome
+        if isinstance(outcome, str) and outcome in _subject_erasure_outcomes
+        else "failed"
+    )
     with _metrics_lock:
         _subject_erasure_outcomes[label] += 1
 
@@ -1409,7 +1413,8 @@ def erase_subject_memories(
     erasure_status = result.get("status")
     _record_subject_erasure_outcome(
         erasure_status.lower()
-        if erasure_status in {"COMPLETED", "PARTIAL"}
+        if isinstance(erasure_status, str)
+        and erasure_status in {"COMPLETED", "PARTIAL"}
         else "failed"
     )
     # Record the durable operation outcome separately from the authentication
