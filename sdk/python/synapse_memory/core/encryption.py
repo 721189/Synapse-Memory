@@ -77,8 +77,14 @@ class KeyManagementProvider:
                         if file_key:
                             logger.info("Loaded encryption key from SYNAPSE_ENCRYPTION_KEY_B64_FILE.")
                             keys.append(file_key)
-                except Exception as e:
-                    logger.warning(f"Could not read key file {b64_file}: {e}")
+                except OSError as e:
+                    raise RuntimeError(
+                        "Could not read the configured SYNAPSE_ENCRYPTION_KEY_B64_FILE."
+                    ) from e
+                if not file_key:
+                    raise RuntimeError(
+                        "The configured SYNAPSE_ENCRYPTION_KEY_B64_FILE is empty."
+                    )
 
         # 4. KMS/Vault provider hook.
         if not keys:
@@ -94,6 +100,17 @@ class KeyManagementProvider:
                 logger.info(f"Loading encryption key via KMS provider '{kms_provider}'.")
                 keys.append(loader(kms_ref))
 
+        # Production deployments must use an explicitly managed source. A local
+        # writable keyfile is not a safe fallback for replicas because each
+        # instance may have a different filesystem or lifecycle.
+        if not keys and os.environ.get("NODE_ENV", "").strip().lower() == "production":
+            raise RuntimeError(
+                "Production encryption requires SYNAPSE_ENCRYPTION_KEYS, "
+                "SYNAPSE_ENCRYPTION_KEY, SYNAPSE_ENCRYPTION_KEY_B64_FILE, or "
+                "SYNAPSE_KMS_PROVIDER. Local SYNAPSE_KEY_FILE fallback and "
+                "automatic key generation are disabled."
+            )
+
         # 5. Local dev fallback keyfile.
         if not keys:
             target_file = key_file or os.environ.get("SYNAPSE_KEY_FILE", ".synapse_key")
@@ -101,10 +118,15 @@ class KeyManagementProvider:
                 try:
                     with open(target_file, "rb") as f:
                         file_key = f.read().strip()
-                        if file_key:
-                            keys.append(file_key)
-                except Exception as e:
-                    logger.warning(f"Could not read key file {target_file}: {e}")
+                except OSError as e:
+                    raise RuntimeError(
+                        "Could not read the local development encryption keyfile."
+                    ) from e
+                if not file_key:
+                    raise RuntimeError(
+                        "The local development encryption keyfile is empty; refusing to replace it."
+                    )
+                keys.append(file_key)
 
         # 6. Generate a durable 32-byte urlsafe base64 key (dev only).
         if not keys:
@@ -114,8 +136,10 @@ class KeyManagementProvider:
                 with open(target_file, "wb") as f:
                     f.write(new_key)
                 os.chmod(target_file, 0o600)
-            except Exception as e:
-                logger.warning(f"Could not persist encryption key to {target_file}: {e}")
+            except OSError as e:
+                raise RuntimeError(
+                    "Could not persist the generated development encryption key; refusing an ephemeral key."
+                ) from e
             keys.append(new_key)
 
         return keys

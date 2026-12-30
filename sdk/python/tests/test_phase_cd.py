@@ -7,7 +7,10 @@ import tempfile
 import unittest
 
 from synapse_memory.core.auth import SecurityManager
-from synapse_memory.core.encryption import KeyManagementProvider
+from synapse_memory.core.encryption import (
+    FernetEncryptionProvider,
+    KeyManagementProvider,
+)
 
 
 class TestHierarchyEnforcement(unittest.TestCase):
@@ -102,6 +105,16 @@ class TestAuditExportRetention(unittest.TestCase):
 class TestKMSKeyLoading(unittest.TestCase):
     def setUp(self):
         self._saved = dict(os.environ)
+        for name in (
+            "NODE_ENV",
+            "SYNAPSE_ENCRYPTION_KEYS",
+            "SYNAPSE_ENCRYPTION_KEY",
+            "SYNAPSE_ENCRYPTION_KEY_B64_FILE",
+            "SYNAPSE_KMS_PROVIDER",
+            "SYNAPSE_KMS_KEY_REF",
+            "SYNAPSE_KEY_FILE",
+        ):
+            os.environ.pop(name, None)
 
     def tearDown(self):
         os.environ.clear()
@@ -134,6 +147,75 @@ class TestKMSKeyLoading(unittest.TestCase):
         os.environ["SYNAPSE_KMS_PROVIDER"] = "nope"
         key = KeyManagementProvider.get_encryption_key()
         self.assertTrue(key.startswith(b"2N53Wk7u2V5bK1wU"))
+
+    def test_production_rejects_local_keyfile_even_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = os.path.join(temp_dir, ".synapse_key")
+            existing_key = FernetEncryptionProvider.generate_key()
+            with open(local_path, "wb") as handle:
+                handle.write(existing_key)
+
+            os.environ["NODE_ENV"] = "production"
+            os.environ["SYNAPSE_KEY_FILE"] = local_path
+            # An empty secret is not a usable production key and must not
+            # silently activate the local keyfile fallback.
+            os.environ["SYNAPSE_ENCRYPTION_KEY"] = ""
+
+            with self.assertRaisesRegex(RuntimeError, "Production encryption requires"):
+                KeyManagementProvider.get_encryption_key()
+
+            with open(local_path, "rb") as handle:
+                self.assertEqual(handle.read(), existing_key)
+
+    def test_production_does_not_generate_a_local_key(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = os.path.join(temp_dir, ".synapse_key")
+            os.environ["NODE_ENV"] = "production"
+            os.environ["SYNAPSE_KEY_FILE"] = local_path
+
+            with self.assertRaisesRegex(RuntimeError, "Production encryption requires"):
+                KeyManagementProvider.get_encryption_key()
+
+            self.assertFalse(os.path.exists(local_path))
+
+    def test_production_accepts_explicit_environment_key(self):
+        expected_key = FernetEncryptionProvider.generate_key()
+        os.environ["NODE_ENV"] = "production"
+        os.environ["SYNAPSE_ENCRYPTION_KEY"] = expected_key.decode("ascii")
+
+        self.assertEqual(KeyManagementProvider.get_encryption_key(), expected_key)
+
+    def test_production_rejects_unreadable_secret_file_without_local_fallback(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_secret_path = os.path.join(temp_dir, "missing-secret")
+            local_path = os.path.join(temp_dir, ".synapse_key")
+            local_key = FernetEncryptionProvider.generate_key()
+            with open(local_path, "wb") as handle:
+                handle.write(local_key)
+
+            os.environ["NODE_ENV"] = "production"
+            os.environ["SYNAPSE_ENCRYPTION_KEY_B64_FILE"] = missing_secret_path
+            os.environ["SYNAPSE_KEY_FILE"] = local_path
+
+            with self.assertRaisesRegex(RuntimeError, "Could not read the configured"):
+                KeyManagementProvider.get_encryption_key()
+
+            with open(local_path, "rb") as handle:
+                self.assertEqual(handle.read(), local_key)
+
+    def test_development_still_generates_and_persists_local_key(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = os.path.join(temp_dir, ".synapse_key")
+            os.environ["NODE_ENV"] = "development"
+            os.environ["SYNAPSE_KEY_FILE"] = local_path
+
+            key = KeyManagementProvider.get_encryption_key()
+
+            self.assertTrue(os.path.exists(local_path))
+            with open(local_path, "rb") as handle:
+                self.assertEqual(handle.read(), key)
+            if os.name != "nt":
+                self.assertEqual(os.stat(local_path).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

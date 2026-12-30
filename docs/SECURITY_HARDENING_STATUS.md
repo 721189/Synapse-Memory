@@ -68,3 +68,12 @@ For every workstream, retain:
 A workstream may be marked **implementation complete** only when its acceptance criteria are mapped to source and reproducible tests on the exact candidate head. It may be marked **assurance complete** only after the independent reviewer signs the relevant scope. It may be marked **release cleared** only after required privacy, operations, licensing and maintainer approvals are recorded.
 
 Current programme state: implementation is materially advanced, but independent assurance and the listed operational gates remain open.
+
+
+## Production content-encryption-key resolution finding
+
+The internal source review of PR #155 head `fa954597925a5cb60c3196b959bf5fcbf2f4a5ef` confirmed that the key manager did not enforce its documented production rule: when configured key sources were absent or treated as empty, it could read or generate the development-local `SYNAPSE_KEY_FILE` (default `.synapse_key`) even when the API had detected `NODE_ENV=production`. A blank mounted secret could therefore reach the local fallback. In a replicated deployment, local filesystems need not contain the same key.
+
+The remediation in the follow-up candidate makes `NODE_ENV=production` fail closed unless an explicit environment key, secret file, or configured KMS provider supplies the encryption key. An explicitly configured but unreadable/empty secret file now raises instead of falling through. Local keyfile loading and automatic generation remain development-only. The development path also refuses unreadable/empty existing keyfiles and fails if it cannot persist a generated key rather than returning an ephemeral key.
+
+**Verification status:** regression tests added for production missing/blank key, existing local keyfile rejection, missing secret-file rejection, explicit production key acceptance, and preserved development generation/permissions. Exact-head CI is pending; do not mark this finding closed until the test matrix and deployment checks pass.
