@@ -31,6 +31,56 @@ def _keyring():
     )
 
 
+
+
+def test_destructive_action_audit_uses_route_template_and_generic_resource(monkeypatch):
+    from types import SimpleNamespace
+
+    db_path = "/tmp/synapse-shared-audit-test.db"
+
+    class RecordingSecurityManager:
+        _is_postgres = False
+        db_path = db_path
+
+        def __init__(self):
+            self.calls = []
+
+        def log_audit_action(self, **kwargs):
+            self.calls.append(kwargs)
+            return True
+
+    audit = RecordingSecurityManager()
+    monkeypatch.setattr(server, "ACTIVE_BACKEND", "sqlite")
+    monkeypatch.setattr(server, "store", SimpleNamespace(db_path=db_path))
+    monkeypatch.setattr(server, "security_manager", audit)
+
+    concrete_id = "mem-secret-123"
+    request = SimpleNamespace(
+        scope={"route": SimpleNamespace(path="/api/memories/{memory_id}")},
+        url=SimpleNamespace(path=f"/api/memories/{concrete_id}"),
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    principal = SimpleNamespace(key_id="key-test")
+    connection = object()
+
+    callback = server._transactional_action_audit_callback(
+        request,
+        principal,
+        "tenant-test",
+        "MEMORY_ROW_DELETE",
+        "memory",
+        "SUCCESS",
+    )
+    callback(connection, True)
+
+    assert len(audit.calls) == 1
+    recorded = audit.calls[0]
+    assert recorded["route"] == "/api/memories/{memory_id}"
+    assert recorded["resource"] == "memory"
+    assert recorded["connection"] is connection
+    assert recorded["transaction_managed"] is True
+    assert concrete_id not in repr(recorded)
+
 def test_generic_mode_does_not_require_subject_or_signing_configuration():
     server._validate_subject_attribution_configuration(False, None, None)
 
