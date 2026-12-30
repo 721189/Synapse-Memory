@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import time
 
+import pytest
 
 import synapse_memory.core.auth as auth_module
 from synapse_memory.core.auth import AuditPersistenceError, SecurityManager
@@ -60,6 +61,52 @@ def _manager_with_connection(connection):
     manager._return_connection = lambda _connection: None
     manager._format_sql = lambda sql: sql
     return manager
+
+
+
+def test_transaction_managed_action_audit_uses_caller_transaction_without_commit():
+    connection = FakeConnection()
+    manager = _manager_with_connection(connection)
+
+    persisted = manager.log_audit_action(
+        actor_key_id="key-atomic",
+        tenant_id="tenant-atomic",
+        action="MEMORY_ROW_DELETE",
+        resource="memory-atomic",
+        status="SUCCESS",
+        force_flush=True,
+        connection=connection,
+        transaction_managed=True,
+    )
+
+    assert persisted is True
+    assert connection.committed is False
+    assert manager._audit_buffer == []
+    assert connection.fake_cursor.rows[0][5] == "MEMORY_ROW_DELETE"
+
+
+def test_transaction_managed_action_audit_failure_is_not_requeued():
+    connection = FakeConnection()
+    manager = _manager_with_connection(connection)
+
+    def fail_write(_batch, connection=None, commit=True):
+        return False
+
+    manager._persist_audit_batch = fail_write
+    with pytest.raises(AuditPersistenceError):
+        manager.log_audit_action(
+            actor_key_id="key-atomic",
+            tenant_id="tenant-atomic",
+            action="MEMORY_ROW_DELETE",
+            resource="memory-atomic",
+            status="SUCCESS",
+            force_flush=True,
+            connection=connection,
+            transaction_managed=True,
+        )
+
+    assert manager._audit_buffer == []
+    assert connection.committed is False
 
 
 def test_subject_erasure_audit_is_committed_and_persists_only_receipt_digest():

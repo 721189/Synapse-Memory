@@ -4,7 +4,7 @@ import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
@@ -523,6 +523,7 @@ class SQLiteMemoryStore:
         tenant_id: str,
         reason: str,
         retracted_at: Optional[float] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
     ) -> bool:
         """Mark a memory retracted without erasing its audit lineage."""
         if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,127}", reason):
@@ -544,6 +545,8 @@ class SQLiteMemoryStore:
                 (timestamp, reason, memory_id, tenant_id),
             )
             changed = cursor.rowcount > 0
+            if changed and audit_callback is not None:
+                audit_callback(conn, changed)
             conn.commit()
             return changed
 
@@ -604,7 +607,12 @@ class SQLiteMemoryStore:
                 "lineage_references_removed": lineage_references_removed,
             }
 
-    def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
+    def delete_memory(
+        self,
+        memory_id: str,
+        tenant_id: Optional[str] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
+    ) -> None:
         """Hard-delete an ordinary memory, refusing subject-attributed records."""
         with self._get_connection() as conn:
             # Serialize the attribution check with concurrent writes. A generic
@@ -643,9 +651,15 @@ class SQLiteMemoryStore:
                     "DELETE FROM memories WHERE id = ? AND tenant_id = ?",
                     (memory_id, row_tenant),
                 )
+            if audit_callback is not None:
+                audit_callback(conn, row is not None)
             conn.commit()
 
-    def clear_memories(self, tenant_id: Optional[str] = None) -> int:
+    def clear_memories(
+        self,
+        tenant_id: Optional[str] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
+    ) -> int:
         """Clear ordinary memories, refusing to bypass subject-erasure controls."""
         with self._get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE;")
@@ -676,6 +690,8 @@ class SQLiteMemoryStore:
                 )
                 cursor.execute("DELETE FROM memories")
             deleted_count = cursor.rowcount
+            if audit_callback is not None:
+                audit_callback(conn, deleted_count)
             conn.commit()
             return deleted_count
 

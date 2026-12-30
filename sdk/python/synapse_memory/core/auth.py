@@ -3444,6 +3444,7 @@ class SecurityManager:
         client_ip: Optional[str],
         metadata_json: Optional[str] = None,
         connection: Optional[Any] = None,
+        transaction_managed: bool = False,
     ) -> str:
         """Persist strict-mode events before acknowledgement; batch other modes."""
         record_id = f"audit_{secrets.token_hex(8)}"
@@ -3459,6 +3460,21 @@ class SecurityManager:
             metadata_json,
         )
         require_durable_audit = bool(getattr(self, "fail_closed", False))
+
+        if transaction_managed:
+            if connection is None:
+                raise AuditPersistenceError(
+                    "Transactional action audit requires the domain transaction connection."
+                )
+            if not self._persist_audit_batch(
+                [record], connection=connection, commit=False
+            ):
+                # Do not queue this event: the operation's storage transaction
+                # must roll back instead of replaying a false success record.
+                raise AuditPersistenceError(
+                    "Transactional action audit could not be written; operation aborted."
+                )
+            return record_id
 
         with self._auth_lock:
             if require_durable_audit:
@@ -3556,8 +3572,13 @@ class SecurityManager:
             ]
         ],
         connection: Optional[Any] = None,
+        commit: bool = True,
     ) -> bool:
-        """Persist one stable audit batch using an owned or caller-owned connection."""
+        """Persist one stable audit batch using an owned or caller-owned connection.
+
+        When commit is false, the caller owns the transaction and must commit
+        or roll it back together with its domain mutation.
+        """
         if not batch:
             return True
         conn = connection
@@ -3635,7 +3656,8 @@ class SecurityManager:
                         raise RuntimeError(
                             "SQLite audit ID conflict does not match buffered event"
                         )
-            conn.commit()
+            if commit:
+                conn.commit()
             committed = True
         except Exception as e:
             logger.warning(
@@ -3664,6 +3686,8 @@ class SecurityManager:
         route: str = "/",
         client_ip: Optional[str] = None,
         force_flush: bool = False,
+        connection: Optional[Any] = None,
+        transaction_managed: bool = False,
     ) -> bool:
         """Record an action; optionally require its row to be committed before returning.
 
@@ -3703,11 +3727,17 @@ class SecurityManager:
             record_id = self._log_audit(
                 actor_key_id, tenant_id, route, action, outcome, client_ip,
                 metadata_json=persisted_metadata_json,
+                connection=connection,
+                transaction_managed=transaction_managed,
             )
+
+            if transaction_managed:
+                # The storage transaction commits the audit row and mutation together.
+                return True
 
             if not force_flush:
                 return True
-            self._flush_audit_buffer()
+            self._flush_audit_buffer(connection=connection)
             with self._auth_lock:
                 return not any(
                     row[0] == record_id for row in self._audit_buffer
@@ -3717,8 +3747,9 @@ class SecurityManager:
                 "Failed to record audit action %s (error_type=%s).",
                 action, _safe_error_type(e),
             )
-            if getattr(self, "fail_closed", False):
-                # The event remains queued for retry, but a strict deployment
+            if transaction_managed or getattr(self, "fail_closed", False):
+                # Transaction-managed events are never queued: the domain
+                # transaction must abort rather than create a false later record.
                 # must not return success when it cannot commit the audit row.
                 raise AuditPersistenceError(
                     "Required security audit persistence failed; operation aborted."

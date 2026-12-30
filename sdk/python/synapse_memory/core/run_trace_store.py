@@ -11,7 +11,7 @@ import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from synapse_memory.runtime import RunEventType, RunStatus
 from synapse_memory.core.runtime_config import parse_bool_env
@@ -888,7 +888,12 @@ class RunTraceStore:
                 result.append(item)
             return result
 
-    def delete_run(self, tenant_id: str, run_id: str) -> bool:
+    def delete_run(
+        self,
+        tenant_id: str,
+        run_id: str,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
+    ) -> bool:
         tenant = self._validate_tenant(tenant_id)
         run = self._validate_id(run_id, "run_id")
         p = self._placeholder()
@@ -903,16 +908,19 @@ class RunTraceStore:
                     (tenant, run),
                 )
                 result = cur.fetchone()
-                return bool(result[0]) if result else False
-
-            # Explicitly delete children as well: this remains correct even on old
-            # SQLite connections created before foreign-key enforcement was enabled.
-            cur.execute(
-                f"DELETE FROM agent_run_events WHERE tenant_id = {p} AND run_id = {p}",
-                (tenant, run),
-            )
-            cur.execute(
-                f"DELETE FROM agent_runs WHERE tenant_id = {p} AND run_id = {p}",
-                (tenant, run),
-            )
-            return cur.rowcount > 0
+                deleted = bool(result[0]) if result else False
+            else:
+                # Explicitly delete children as well: this remains correct even on old
+                # SQLite connections created before foreign-key enforcement was enabled.
+                cur.execute(
+                    f"DELETE FROM agent_run_events WHERE tenant_id = {p} AND run_id = {p}",
+                    (tenant, run),
+                )
+                cur.execute(
+                    f"DELETE FROM agent_runs WHERE tenant_id = {p} AND run_id = {p}",
+                    (tenant, run),
+                )
+                deleted = cur.rowcount > 0
+            if audit_callback is not None:
+                audit_callback(_conn, deleted)
+            return deleted

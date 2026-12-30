@@ -568,6 +568,23 @@ class TestRunTraceStore(unittest.TestCase):
             self.traces.get_run("tenant-alpha", run.run_id)
         self.assertFalse(self.traces.delete_run("tenant-alpha", run.run_id))
 
+    def test_delete_run_audit_callback_failure_rolls_back_trace_deletion(self):
+        run = self._completed_run("trace-delete-audit-rollback")
+        self._persist("tenant-alpha", run)
+
+        def fail_audit(_connection, _deleted):
+            raise RuntimeError("synthetic audit failure")
+
+        with self.assertRaises(RunTraceError):
+            self.traces.delete_run(
+                "tenant-alpha", run.run_id, audit_callback=fail_audit
+            )
+
+        self.assertEqual(
+            self.traces.get_run("tenant-alpha", run.run_id)["run_id"],
+            run.run_id,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

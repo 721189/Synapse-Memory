@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.postgres_security import validate_postgres_dsn
@@ -2707,6 +2707,7 @@ class PGVectorMemoryStore:
         tenant_id: str,
         reason: str,
         retracted_at: Optional[float] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
     ) -> bool:
         """Mark a memory retracted without erasing its audit lineage."""
         if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,127}", reason):
@@ -2723,10 +2724,16 @@ class PGVectorMemoryStore:
         if cached is not None and cached.get("tenant_id") == tenant_id:
             if cached.get("retracted_at") is not None:
                 return False
-            cached["retracted_at"] = timestamp
-            cached["retraction_reason"] = reason
         if not self._connected or not HAS_PSYCOPG2:
-            return cached is not None and cached.get("tenant_id") == tenant_id
+            if audit_callback is not None:
+                raise RuntimeError(
+                    "Transactional action audit requires persistent PostgreSQL storage."
+                )
+            changed = cached is not None and cached.get("tenant_id") == tenant_id
+            if changed:
+                cached["retracted_at"] = timestamp
+                cached["retraction_reason"] = reason
+            return changed
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
@@ -2737,7 +2744,12 @@ class PGVectorMemoryStore:
                     (timestamp, reason, memory_id, tenant_id),
                 )
                 changed = cur.rowcount > 0
+                if changed and audit_callback is not None:
+                    audit_callback(conn, changed)
                 conn.commit()
+                if changed and cached is not None and cached.get("tenant_id") == tenant_id:
+                    cached["retracted_at"] = timestamp
+                    cached["retraction_reason"] = reason
                 return changed
         except Exception as e:
             conn.rollback()
@@ -2799,7 +2811,12 @@ class PGVectorMemoryStore:
         finally:
             self._return_connection(conn)
 
-    def delete_memory(self, memory_id: str, tenant_id: Optional[str] = None) -> None:
+    def delete_memory(
+        self,
+        memory_id: str,
+        tenant_id: Optional[str] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
+    ) -> None:
         """Hard-delete an ordinary memory after clearing inbound lineage links."""
         cached = self._fallback_cache.get(memory_id)
         if (
@@ -2811,6 +2828,10 @@ class PGVectorMemoryStore:
                 "Subject-attributed memories require the verified subject-erasure workflow."
             )
         if not self._connected or not HAS_PSYCOPG2:
+            if audit_callback is not None:
+                raise RuntimeError(
+                    "Transactional action audit requires persistent PostgreSQL storage."
+                )
             target_tenant = cached.get("tenant_id") if cached is not None else None
             if cached is not None and self._fallback_tenant_matches(cached, tenant_id):
                 for value in self._fallback_cache.values():
@@ -2845,6 +2866,7 @@ class PGVectorMemoryStore:
                         (memory_id,),
                     )
                 tenant_row = cur.fetchone()
+                deleted = tenant_row is not None
                 if tenant_row is not None:
                     target_tenant = (
                         tenant_row.get("tenant_id")
@@ -2880,6 +2902,8 @@ class PGVectorMemoryStore:
                             "DELETE FROM memories WHERE id = %s AND tenant_id = %s",
                             (memory_id, target_tenant),
                         )
+                if audit_callback is not None:
+                    audit_callback(conn, deleted)
                 conn.commit()
             if target_tenant is not None:
                 for value in self._fallback_cache.values():
@@ -2896,11 +2920,17 @@ class PGVectorMemoryStore:
             raise
         except Exception as exc:
             conn.rollback()
+            if audit_callback is not None:
+                raise
             self._handle_db_error("delete_memory", exc)
         finally:
             self._return_connection(conn)
 
-    def clear_memories(self, tenant_id: Optional[str] = None) -> int:
+    def clear_memories(
+        self,
+        tenant_id: Optional[str] = None,
+        audit_callback: Optional[Callable[[Any, Any], None]] = None,
+    ) -> int:
         """Clear ordinary memories, refusing to bypass subject-erasure controls."""
         def in_scope(value: Dict[str, Any]) -> bool:
             return tenant_id is None or tenant_id == "*" or value.get("tenant_id") == tenant_id
@@ -2914,6 +2944,10 @@ class PGVectorMemoryStore:
             )
 
         if not self._connected or not HAS_PSYCOPG2:
+            if audit_callback is not None:
+                raise RuntimeError(
+                    "Transactional action audit requires persistent PostgreSQL storage."
+                )
             deleted_ids = {
                 key for key, value in self._fallback_cache.items() if in_scope(value)
             }
@@ -2977,6 +3011,8 @@ class PGVectorMemoryStore:
                     )
                     cur.execute("DELETE FROM memories")
                 deleted_count = max(0, int(cur.rowcount))
+                if audit_callback is not None:
+                    audit_callback(conn, deleted_count)
                 conn.commit()
             deleted_ids = {
                 key for key, value in self._fallback_cache.items() if in_scope(value)
@@ -2996,6 +3032,8 @@ class PGVectorMemoryStore:
             raise
         except Exception as exc:
             conn.rollback()
+            if audit_callback is not None:
+                raise
             self._handle_db_error("clear_memories", exc)
             return 0
         finally:
