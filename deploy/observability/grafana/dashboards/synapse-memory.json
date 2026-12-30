@@ -521,7 +521,7 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Security Audit Persistence Failures",
+      "title": "Audit and API-Key Lifecycle Failures",
       "datasource": {
         "type": "prometheus",
         "uid": "Prometheus"
@@ -556,6 +556,11 @@
           "expr": "increase(synapse_subject_erasure_audit_persistence_total{outcome=\"failed\"}[1h])",
           "legendFormat": "erasure audit persistence failures",
           "refId": "B"
+        },
+        {
+          "expr": "increase(synapse_api_key_lifecycle_uncertain_outcomes_total[1h])",
+          "legendFormat": "API-key lifecycle uncertain outcomes",
+          "refId": "C"
         }
       ]
     },
