@@ -50,11 +50,16 @@ Triage order: gateway `/api/ready` 503 → engine `/readiness` → `/health`
 (`storage_backend`, `row_level_security`) → `/metrics`
 (`synapse_db_pool_in_use/size`, `synapse_rate_limit_rejections_total`).
 
-Configure alerts for any increase in subject-erasure `partial` or `failed`
-outcomes, failed supplementary erasure-audit persistence, fail-closed audit
-persistence failures, and recovery-purge batch failures. Also alert when the
-last successful recovery-purge timestamp is more than 10 minutes old. Example
-PromQL conditions (apply the deployment's service/replica selectors):
+The bundled Prometheus rule group at
+`deploy/observability/prometheus/alerts.yml` evaluates alerts for partial or
+failed subject erasure, erasure-audit and general audit-persistence failures,
+recovery-purge failures, stale purge success, saturated purge cycles, and
+missing security metrics. Configure an authenticated Alertmanager or managed
+alerting receiver for notification delivery; the bundled Compose stack only
+evaluates and displays alert state.
+
+The following representative PromQL conditions show the thresholds used by
+the bundled rules (apply the deployment's service/replica selectors):
 
 ```promql
 increase(synapse_subject_erasure_total{outcome=~"partial|failed"}[15m]) > 0
