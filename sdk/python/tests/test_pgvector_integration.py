@@ -220,6 +220,103 @@ class TestPGVectorIntegration(unittest.TestCase):
                 conn.close()
             migrations_module.MIGRATIONS.remove(migration)
 
+    def test_postgres_concurrent_migration_runners_serialize_and_recheck_ledger(self):
+        """Concurrent runners must execute a pending migration exactly once."""
+        version = max(m.version for m in migrations_module.MIGRATIONS) + 1
+        name = "test_concurrent_serialization_" + uuid.uuid4().hex
+        table = "migration_concurrent_" + uuid.uuid4().hex
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+        invocation_lock = threading.Lock()
+        invocations = []
+        results = []
+        errors = []
+
+        def migration_body(cur):
+            with invocation_lock:
+                invocations.append(threading.current_thread().name)
+                invocation_number = len(invocations)
+            if invocation_number == 1:
+                first_entered.set()
+                if not release_first.wait(timeout=10):
+                    raise RuntimeError("test timed out waiting to release first migration")
+            cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+
+        migration = Migration(version=version, name=name, postgres=migration_body)
+        migrations_module.MIGRATIONS.append(migration)
+
+        def run_first():
+            try:
+                results.append(run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        def run_second():
+            second_started.set()
+            try:
+                results.append(run_migrations(
+                    lambda: psycopg2.connect(self.db_url),
+                    is_postgres=True,
+                    fail_closed=True,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        first = threading.Thread(target=run_first, name="migration-runner-1")
+        second = threading.Thread(target=run_second, name="migration-runner-2")
+        try:
+            first.start()
+            self.assertTrue(first_entered.wait(timeout=10), "first runner never entered migration")
+            second.start()
+            self.assertTrue(second_started.wait(timeout=5), "second runner did not start")
+            time.sleep(0.4)
+            with invocation_lock:
+                self.assertEqual(
+                    len(invocations), 1,
+                    "second runner entered migration before the first committed",
+                )
+            release_first.set()
+            first.join(timeout=15)
+            second.join(timeout=15)
+            self.assertFalse(first.is_alive(), "first migration runner did not finish")
+            self.assertFalse(second.is_alive(), "second migration runner did not finish")
+            self.assertEqual(errors, [])
+            self.assertCountEqual(results, [0, 1])
+            with invocation_lock:
+                self.assertEqual(len(invocations), 1, "migration body must execute exactly once")
+
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT to_regclass(%s), COUNT(*) FROM schema_migrations WHERE version = %s",
+                        (table, version),
+                    )
+                    relation, ledger_rows = cur.fetchone()
+                    self.assertIsNotNone(relation)
+                    self.assertEqual(ledger_rows, 1)
+                conn.rollback()
+            finally:
+                conn.close()
+        finally:
+            release_first.set()
+            first.join(timeout=15)
+            second.join(timeout=15)
+            conn = psycopg2.connect(self.db_url)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"DROP TABLE IF EXISTS {table}")
+                    cur.execute("DELETE FROM schema_migrations WHERE version = %s", (version,))
+                conn.commit()
+            finally:
+                conn.close()
+            migrations_module.MIGRATIONS.remove(migration)
+
     def test_v15_auth_functions_enforce_granular_privileges(self):
         """Exercise the SECURITY DEFINER auth API through the real runtime DB role."""
         organization_id = "org_v15_auth_function_test"
