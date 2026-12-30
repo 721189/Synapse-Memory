@@ -1008,6 +1008,82 @@ class TestRuntimeRoleIsolation(unittest.TestCase):
                         "scripts/provision_db_roles.py run?")
         return store
 
+    def test_runtime_startup_rejects_comment_stuffed_erasure_scrubber(self):
+        # The previous startup check searched for security-critical SQL
+        # fragments. A replacement function could retain those strings in
+        # comments while returning without validating or deleting anything.
+        conn = psycopg2.connect(self.admin_url)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION public.synapse_scrub_agent_run_evidence(
+                        p_tenant_id text,
+                        p_subject_refs text[],
+                        p_memory_ids text[]
+                    )
+                    RETURNS TABLE (
+                        attempted_events integer,
+                        updated_events integer,
+                        evidence_removed integer,
+                        lineage_references_removed integer,
+                        remaining_hits integer
+                    )
+                    LANGUAGE plpgsql
+                    SECURITY DEFINER
+                    SET search_path = pg_catalog
+                    AS $tampered_scrubber$
+                    BEGIN
+                        -- synapse-memory-subject-erasure-delete-v1
+                        -- public.synapse_tenant_context_valid(p_tenant_id)
+                        -- synapse-memory:subject-inventory:
+                        -- pg_advisory_xact_lock
+                        -- FOR UPDATE
+                        -- synapse_json_has_duplicate_object_keys
+                        -- octet_length(v_event.metadata_json) > 262144
+                        -- jsonb_array_elements
+                        -- v_remaining_hits
+                        -- UPDATE public.agent_run_events
+                        RETURN QUERY SELECT 0, 0, 0, 0, 0;
+                    END;
+                    $tampered_scrubber$;
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "PostgreSQL initialization failed"
+            ):
+                PGVectorMemoryStore(
+                    connection_string=self.app_url,
+                    dimension=384,
+                    fail_closed=True,
+                    apply_schema=False,
+                    encryption_provider=self.provider,
+                )
+        finally:
+            from synapse_memory.core.migrations_v23 import (
+                m23_trace_evidence_scrub_postgres,
+            )
+
+            restore = psycopg2.connect(self.admin_url)
+            try:
+                with restore.cursor() as cur:
+                    m23_trace_evidence_scrub_postgres(
+                        cur,
+                        expected_admin_role=self.admin_role,
+                        runtime_role=self.runtime_role,
+                    )
+                restore.commit()
+            except Exception:
+                restore.rollback()
+                raise
+            finally:
+                restore.close()
+
     def test_runtime_startup_refuses_disabled_v24_trace_metadata_guard(self):
         # A migration can succeed and the trigger can later be disabled by
         # privileged database maintenance. Runtime startup must detect that
