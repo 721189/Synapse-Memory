@@ -343,6 +343,111 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 2)
         self.assertEqual(self._count("auth_audit_logs"), 3)
 
+    def test_rotation_confirmation_audit_insert_failure_rolls_back_key_transition(self):
+        created = self._create(idem="create-before-confirm-audit-failure-0001")
+        old = dict(created["result"])
+        old["is_active"] = True
+        pending = self.manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id="key_actor",
+            idempotency_key="rotate-before-confirm-audit-failure-0001",
+            route="/api/auth/keys/rotate",
+        )
+        replacement_id = pending["result"]["key_id"]
+        confirm_kwargs = {
+            "operation_id": pending["operation_id"],
+            "replacement_key_id": replacement_id,
+            "replacement_key_hash": SecurityManager.hash_secret(pending["api_key"]),
+            "organization_id": "org_alpha",
+            "tenant_id": "tenant_alpha",
+            "route": "/api/auth/keys/operations/confirm",
+        }
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                """
+                CREATE TRIGGER reject_rotation_confirmation_audit
+                BEFORE INSERT ON auth_audit_logs
+                WHEN NEW.action = 'API_KEY_ROTATE'
+                 AND NEW.outcome = 'API_KEY_ROTATE:ROTATED'
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected rotation confirmation audit failure');
+                END
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            with self.assertRaisesRegex(
+                sqlite3.Error, "injected rotation confirmation audit failure"
+            ):
+                self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+
+            states = self._rows(
+                "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+                (old["key_id"], replacement_id),
+            )
+            self.assertEqual(
+                {row[0]: row[1] for row in states},
+                {old["key_id"]: 1, replacement_id: 1},
+            )
+            operation = self._rows(
+                "SELECT outcome, secret_ciphertext FROM auth_key_operations "
+                "WHERE operation_id = ?",
+                (pending["operation_id"],),
+            )[0]
+            self.assertEqual(operation[0], "PENDING_CONFIRMATION")
+            self.assertIsNotNone(operation[1])
+            self.assertEqual(
+                self._rows(
+                    "SELECT outcome FROM auth_audit_logs "
+                    "WHERE operation_id = ? ORDER BY timestamp, id",
+                    (pending["operation_id"],),
+                ),
+                [("API_KEY_ROTATE:PENDING_CONFIRMATION",)],
+            )
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute(
+                    "DROP TRIGGER IF EXISTS reject_rotation_confirmation_audit"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        recovered = self.manager.confirm_api_key_rotation_operation(**confirm_kwargs)
+        self.assertEqual(recovered["status"], "ROTATED")
+        final_states = self._rows(
+            "SELECT key_id, is_active FROM api_keys WHERE key_id IN (?, ?)",
+            (old["key_id"], replacement_id),
+        )
+        self.assertEqual(
+            {row[0]: row[1] for row in final_states},
+            {old["key_id"]: 0, replacement_id: 1},
+        )
+        operation = self._rows(
+            "SELECT outcome, secret_ciphertext FROM auth_key_operations "
+            "WHERE operation_id = ?",
+            (pending["operation_id"],),
+        )[0]
+        self.assertEqual(operation[0], "ROTATED")
+        self.assertIsNone(operation[1])
+        self.assertEqual(
+            self._rows(
+                "SELECT outcome FROM auth_audit_logs "
+                "WHERE operation_id = ? ORDER BY timestamp, id",
+                (pending["operation_id"],),
+            ),
+            [
+                ("API_KEY_ROTATE:PENDING_CONFIRMATION",),
+                ("API_KEY_ROTATE:ROTATED",),
+            ],
+        )
+
     def test_only_one_pending_rotation_can_exist_for_a_target_key(self):
         created = self._create(idem="create-before-competing-rotations-0001")
         old = {
