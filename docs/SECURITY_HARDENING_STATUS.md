@@ -251,3 +251,24 @@ A workflow gap was identified: the Python inventory did not explicitly install t
 5. Optional GPU/local-model redistribution is not licensed-cleared. Any image that includes the flagged NVIDIA/CUDA components remains on hold pending qualified review and notice handling.
 
 **Disposition:** implementation evidence materially improved and exact-head automated validation passed on 5f8dd. PR #155 remains draft, unmerged and not approved for customer production or release. The later workflow/docs update that expands the Python license inventory to `[all,mcp,dev]` requires its own fresh exact-head checks.
+
+
+### Exact-head automated evidence — 2026-12-31 (commit 13e1951)
+
+The following required workflows completed successfully on exact source/test head `13e195128002d0755b9a679823950f04bb9e40bf`:
+
+- Synapse CI/CD Matrix Pipeline — [run 52974724965](https://github.com/721189/Synapse-Memory/actions/runs/52974724965): success; every executed job succeeded.
+- License and SDK Distribution Check — [run 52974725020](https://github.com/721189/Synapse-Memory/actions/runs/52974725020): success; dependency inventories uploaded and SDK wheel/sdist Apache-2.0 metadata checks passed.
+- MCP Registry metadata validation — [run 52974724995](https://github.com/721189/Synapse-Memory/actions/runs/52974724995): success.
+
+Exact test summaries from the workflow logs:
+- Python 3.10: `900 passed, 131 skipped, 93 subtests passed`.
+- Python 3.11: `917 passed, 130 skipped, 93 subtests passed`.
+- Python 3.12: `917 passed, 130 skipped, 93 subtests passed`.
+- PostgreSQL integration: `130 passed, 1 skipped, 31 subtests passed`.
+- Python lint/type/security checks on 3.10, 3.11 and 3.12 passed. Node 20/22 builds, Docker validation and image scans, split engine/gateway Compose smoke, standard Compose smoke, Helm validation, production startup guard, secret scan, deterministic fault injection, wheel/CLI smoke, documentation validation and Prometheus rule validation passed.
+- The two retrieval evaluation jobs were skipped by PR workflow policy; they are not passing results.
+
+The exact-head license artifact is [18334705172](https://github.com/721189/Synapse-Memory/actions/runs/52974725020/artifacts/18334705172), SHA-256 `e5f10b3bb6216e40a136a26e0f3d8d22b5327bf1c66e97d9251000872c3819be`. It contains 23 base Python records, 154 all-extras Python records, and 185 Node records (184 third-party plus the private gateway workspace). The base Python inventory has no unknown/proprietary-labelled packages; the all-extras inventory retains 15 NVIDIA-associated proprietary-labelled distributions and `cuda-toolkit==13.2.2` marked `UNKNOWN`. Optional GPU/local-model redistribution remains blocked pending component-level legal review. See [licensing.md](licensing.md) for the full triage.
+
+This evidence applies only to commit `13e1951`. Any subsequent documentation or source commit requires fresh exact-head CI before its result can be treated as current. Automated CI does not satisfy independent security, privacy/legal, operations/recovery or licensing sign-off. PR #155 remains draft and is not approved for customer production or release.
