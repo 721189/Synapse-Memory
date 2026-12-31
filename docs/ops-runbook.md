@@ -99,6 +99,7 @@ multi-replica limiting, otherwise `in-process`).
 ## 3. Deploy checklist (first install + every release)
 
 1. **Secrets.** Compose requires separate root `SYNAPSE_API_KEY`,
+   `SYNAPSE_ENCRYPTION_KEYS` (preferred ordered keyring) or the legacy
    `SYNAPSE_ENCRYPTION_KEY`, bootstrap-superuser `POSTGRES_PASSWORD`,
    migration-role `SYNAPSE_ADMIN_DB_PASSWORD`, and runtime-role
    `SYNAPSE_APP_DB_PASSWORD`. Supply the API key for the selected provider
@@ -111,7 +112,7 @@ multi-replica limiting, otherwise `in-process`).
 2. **Database.** Provision pgvector PostgreSQL (managed service or `pgvector/pgvector:pg16`) and enable volume encryption at rest. Compose uses `POSTGRES_USER=postgres` as bootstrap, `SYNAPSE_DB_ADMIN_ROLE=synapse_admin` for schema migration, and `SYNAPSE_DB_RUNTIME_ROLE=synapse_app` for requests.
    For 3,072-dimensional Gemini embeddings, the PostgreSQL `vector` extension must be **0.7.0 or newer** for halfvec HNSW support; verify with `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
 
-   **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and `SYNAPSE_ENCRYPTION_KEY` before provisioning. Bootstrap and migration role names must differ.
+   **Existing Compose volumes from before v1.3.1:** do not delete or recreate the PostgreSQL volume to make new defaults work. Older Compose defaults initialized the bootstrap superuser as `synapse_admin`; fresh installs now default to `postgres`. PostgreSQL only applies `POSTGRES_USER` during first-time volume initialization, so changing it does not create a new superuser. Preserve the original bootstrap username/password explicitly (for the old default, set `POSTGRES_USER=synapse_admin`), set `SYNAPSE_DB_ADMIN_ROLE=synapse_migrator` to a distinct migration role, provide a separate `SYNAPSE_ADMIN_DB_PASSWORD`, and back up both the database and the active content-encryption keyring before provisioning. Bootstrap and migration role names must differ.
 3. **Roles — migrate-then-run (once per cluster):**
    ```bash
    # Store credentials in a protected libpq passfile rather than DSNs.
@@ -125,7 +126,7 @@ multi-replica limiting, otherwise `in-process`).
    export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres@<host>:5432/<db>?sslmode=verify-full"
    export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin@<host>:5432/<db>?sslmode=verify-full"
    export SYNAPSE_API_KEY="<generated-root-api-key>"
-   export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+   export SYNAPSE_ENCRYPTION_KEYS="<new-active-key>,<legacy-key>"  # or legacy SYNAPSE_ENCRYPTION_KEY
    export SYNAPSE_TENANT_CONTEXT_HMAC_KEY="<64-hex-random-key>"
    export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
    export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
