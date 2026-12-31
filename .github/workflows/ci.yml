@@ -986,7 +986,7 @@ jobs:
           retention-days: 30
 
   python-wheel-install-smoke:
-    name: Python Wheel Install + Erasure CLI Smoke
+    name: Python Wheel Install + Erasure and Rotation CLI Smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1002,7 +1002,7 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build --wheel --outdir dist sdk/python
 
-      - name: Install wheel into a clean environment and verify erasure CLI
+      - name: Install wheel into a clean environment and verify erasure and rotation CLIs
         run: |
           set -euo pipefail
           python -m venv /tmp/synapse-wheel-smoke
@@ -1014,6 +1014,12 @@ jobs:
             exit 1
           }
           "$VERIFIER" --help
+          ROTATOR="/tmp/synapse-wheel-smoke/bin/synapse-memory-rotate-encryption"
+          test -x "$ROTATOR" || {
+            echo "::error::Content encryption rotation CLI is missing from the built wheel."
+            exit 1
+          }
+          "$ROTATOR" --help
           /tmp/synapse-wheel-smoke/bin/python - <<'PY'
           import importlib.metadata as metadata
           import synapse_memory
@@ -1024,4 +1030,4 @@ jobs:
           )
           print(f"Verified clean wheel install: synapse-memory-engine=={installed}")
           PY
-          echo "OK: erasure verifier is installed and starts from the built wheel."
+          echo "OK: erasure verifier and encryption rotation CLI are installed and start from the built wheel."
