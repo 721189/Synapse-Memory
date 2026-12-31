@@ -1101,7 +1101,10 @@ def test_completed_erasure_retry_rejects_incomplete_tombstone_scope():
         store.close()
 
 
-def test_completed_erasure_retry_rejects_receipt_without_signed_tombstone_binding():
+@pytest.mark.parametrize("unsupported_schema_version", [3, 4, 6])
+def test_completed_erasure_retry_rejects_receipt_without_signed_tombstone_binding(
+    unsupported_schema_version,
+):
     from synapse_memory.compliance.erasure_service import ErasureOperationError
 
     store = SQLiteMemoryStore(
@@ -1125,7 +1128,7 @@ def test_completed_erasure_retry_rejects_receipt_without_signed_tombstone_bindin
         # A legacy schema-v4 receipt lacks the tombstone ID binding and must
         # never authorize an idempotent COMPLETED response.
         legacy_receipt = json.loads(json.dumps(completed["receipt"]))
-        legacy_receipt["payload"]["schema_version"] = 4
+        legacy_receipt["payload"]["schema_version"] = unsupported_schema_version
         legacy_receipt["payload"].pop("tombstone_ref", None)
         with pytest.raises(ErasureOperationError) as raised:
             service._verify_existing_completed_tombstone(
