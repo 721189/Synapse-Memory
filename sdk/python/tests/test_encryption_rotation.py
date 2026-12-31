@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet, InvalidToken
@@ -9,6 +10,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.encryption_rotation import (
     EncryptionRotationError,
+    _assert_postgres_runtime_role,
     rotate_sqlite_store,
 )
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
@@ -37,6 +39,80 @@ def _raw_rows(database_path):
         ).fetchall()
     finally:
         connection.close()
+
+
+
+class _SequenceCursor:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.executed = []
+
+    def execute(self, query, params=None):
+        self.executed.append((query, params))
+
+    def fetchone(self):
+        return self.rows.pop(0) if self.rows else None
+
+
+def test_postgres_rotation_requires_direct_nobypassrls_runtime_identity():
+    store = SimpleNamespace(runtime_role="synapse_app", admin_role="synapse_admin")
+    cursor = _SequenceCursor(
+        [
+            ("synapse_app", "synapse_app"),
+            (False, False, False, False, False, False, False),
+            ("synapse_admin",),
+        ]
+    )
+
+    _assert_postgres_runtime_role(cursor, store)
+
+    assert len(cursor.executed) == 3
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        ("synapse_admin", "synapse_admin"),
+        ("synapse_app", "synapse_admin"),
+        ("synapse_app", "synapse_app"),
+    ],
+)
+def test_postgres_rotation_rejects_privileged_login_or_role_attributes(identity):
+    store = SimpleNamespace(runtime_role="synapse_app", admin_role="synapse_admin")
+    role_attributes = (False, True, False, False, False, False, False)
+    rows = [identity]
+    if identity == ("synapse_app", "synapse_app"):
+        rows.append(role_attributes)
+    cursor = _SequenceCursor(rows)
+
+    with pytest.raises(EncryptionRotationError):
+        _assert_postgres_runtime_role(cursor, store)
+
+
+def test_postgres_rotation_rejects_runtime_table_ownership():
+    store = SimpleNamespace(runtime_role="synapse_app", admin_role="synapse_admin")
+    cursor = _SequenceCursor(
+        [
+            ("synapse_app", "synapse_app"),
+            (False, False, False, False, False, False, False),
+            ("synapse_app",),
+        ]
+    )
+
+    with pytest.raises(EncryptionRotationError, match="must not own public.memories"):
+        _assert_postgres_runtime_role(cursor, store)
+
+
+def test_postgres_rotation_rejects_invalid_or_aliased_runtime_role():
+    cursor = _SequenceCursor([])
+    invalid = SimpleNamespace(runtime_role="bad-role", admin_role="synapse_admin")
+    aliased = SimpleNamespace(runtime_role="synapse_admin", admin_role="synapse_admin")
+
+    with pytest.raises(EncryptionRotationError, match="distinct configured"):
+        _assert_postgres_runtime_role(cursor, invalid)
+    with pytest.raises(EncryptionRotationError, match="distinct configured"):
+        _assert_postgres_runtime_role(cursor, aliased)
+
 
 
 def test_sqlite_rotation_dry_run_apply_and_restart_are_idempotent(tmp_path):
