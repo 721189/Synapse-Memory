@@ -28,7 +28,6 @@ from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
 
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _BUNDLE_DOMAIN = b"synapse-memory:erasure-recovery-bundle:v1\x00"
 
@@ -301,7 +300,7 @@ class ErasureRecoveryService:
         if isinstance(bundle["schema_version"], bool) or bundle["schema_version"] != 1:
             raise ErasureRecoveryError("bundle_schema_version_unsupported")
         tenant_id = bundle["tenant_id"]
-        if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
+        if not isinstance(tenant_id, str) or not tenant_id:
             raise ErasureRecoveryError("bundle_tenant_invalid")
         expected_tenant_ref = self.keyring.derive_tenant_ref(tenant_id)
         if bundle["tenant_ref"] != expected_tenant_ref:
@@ -493,7 +492,7 @@ class ErasureRecoveryService:
 
     def export_tenant_bundle(self, tenant_id: str) -> Dict[str, Any]:
         """Export the full tenant ledger as an externally signed recovery bundle."""
-        if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
+        if not isinstance(tenant_id, str) or not tenant_id:
             raise ValueError("tenant_id is invalid")
         conn = cur = None
         try:
@@ -664,7 +663,7 @@ class ErasureRecoveryService:
         expected = self._validate_payload(bundle)
         if (
             not isinstance(tenant_id, str)
-            or not _TENANT_ID_RE.fullmatch(tenant_id)
+            or not tenant_id
             or expected["tenant_id"] != tenant_id
         ):
             raise ErasureRecoveryError("bundle_tenant_mismatch")
