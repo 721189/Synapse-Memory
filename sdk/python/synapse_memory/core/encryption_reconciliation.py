@@ -6,6 +6,7 @@ in an operator-reviewed manifest with a content hash and evidence reference.
 """
 
 import hashlib
+import hmac
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
@@ -102,6 +103,7 @@ def reconcile_sqlite_legacy_plaintext(
     batch_size: int = 100,
     dry_run: bool = True,
     audit_writer: Callable[[Any, Mapping[str, str]], None] | None = None,
+    expected_active_key_fingerprint: str | None = None,
 ) -> LegacyPlaintextReconciliationReport:
     """Encrypt only manifest-approved SQLite content with hash/CAS protection.
 
@@ -113,6 +115,13 @@ def reconcile_sqlite_legacy_plaintext(
     provider = _get_provider(store)
     if not dry_run and not callable(audit_writer):
         raise ValueError("Apply requires a transaction-bound durable audit_writer.")
+    if not dry_run and (
+        not isinstance(expected_active_key_fingerprint, str)
+        or not hmac.compare_digest(
+            expected_active_key_fingerprint, provider.active_key_fingerprint
+        )
+    ):
+        raise ValueError("Apply requires the active key fingerprint from the reviewed dry run.")
     if not getattr(store, "db_path", None):
         raise ValueError("A configured SQLite store is required.")
     eligible = 0
@@ -190,6 +199,7 @@ def reconcile_postgres_legacy_plaintext(
     batch_size: int = 100,
     dry_run: bool = True,
     audit_writer: Callable[[Any, Mapping[str, str]], None] | None = None,
+    expected_active_key_fingerprint: str | None = None,
 ) -> LegacyPlaintextReconciliationReport:
     """Encrypt manifest-approved PostgreSQL content under signed tenant RLS.
 
@@ -201,6 +211,13 @@ def reconcile_postgres_legacy_plaintext(
     provider = _get_provider(store)
     if not dry_run and not callable(audit_writer):
         raise ValueError("Apply requires a transaction-bound durable audit_writer.")
+    if not dry_run and (
+        not isinstance(expected_active_key_fingerprint, str)
+        or not hmac.compare_digest(
+            expected_active_key_fingerprint, provider.active_key_fingerprint
+        )
+    ):
+        raise ValueError("Apply requires the active key fingerprint from the reviewed dry run.")
     if not getattr(store, "_connected", False):
         raise ValueError("A connected PostgreSQL runtime store is required.")
     eligible = 0
