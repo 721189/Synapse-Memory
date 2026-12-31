@@ -1,7 +1,7 @@
 # Independent Security Review Packet — Synapse Memory 1.5.3 candidate
 
 **Review target:** [PR #155 — release(1.5.3) integration](https://github.com/721189/Synapse-Memory/pull/155)  
-**Candidate schema:** v26  
+**Candidate schema:** v27  
 **Review type requested:** Independent application, database, privacy-engineering and deployment security assessment  
 **Maintainer status:** Draft integration candidate; not approved for production or release
 
@@ -100,7 +100,7 @@ The following paths are a map for review, not a substitute for independently rep
 | Runtime role plan, SQL grants, ownership and privilege verification | `scripts/provision_db_roles.py`; `sdk/python/tests/test_db_role_provisioning.py` |
 | Subject erasure and receipt lifecycle | `sdk/python/synapse_memory/compliance/erasure_service.py`; `sdk/python/synapse_memory/compliance/erasure_receipt.py`; `sdk/python/tests/test_subject_erasure_service.py`; `test_subject_erasure_storage.py`; `test_subject_erasure_concurrency.py`; `test_subject_erasure_traces.py`; `test_erasure_receipt.py` |
 | PostgreSQL migration definitions and function integrity checks | `sdk/python/synapse_memory/core/migrations_v13.py` through current schema migration; `sdk/python/synapse_memory/core/postgres_security.py`; relevant migration and startup tests |
-| Backup/restore and erasure recovery drill | `docs/backup-recovery.md`; recovery drill scripts and their tests |
+| Backup/restore and erasure recovery drill | `sdk/python/synapse_memory/compliance/erasure_recovery.py`; `sdk/python/synapse_memory/core/migrations_v27.py`; `scripts/backup_restore_drill.py`; `sdk/python/tests/test_erasure_recovery.py`; `docs/backup-recovery.md` |
 | Metrics, alerting and private scrape boundary | `sdk/python/synapse_memory/api/fastapi_server.py`; `deploy/observability/prometheus/prometheus.yml`; `deploy/observability/prometheus/alerts.yml`; Grafana dashboard JSON; `docs/ops-runbook.md` |
 | Deployment secret injection and process topology | `deploy/docker-compose.yml`; `deploy/helm-chart/templates/deployment.yaml`; `deploy/helm-chart/templates/service.yaml`; Helm/Compose contract tests |
 | Privacy scope and release gates | `docs/DPDP_ERASURE_COVERAGE.md`; `docs/privacy-data-flow-review.md`; `docs/release-checklist.md`; `SECURITY.md` |
@@ -143,7 +143,7 @@ The candidate does **not** claim automatic erasure from:
 
 Receipts and tombstones are retained pseudonymous records and are not currently covered by an automated retention/expiry workflow. A controller/operator must establish a reviewed lawful basis, duration, access policy and deletion/retirement process before production use.
 
-A built-in content-encryption-key re-encryption/rotation workflow is not implemented. Do not improvise rotation by replacing `SYNAPSE_ENCRYPTION_KEY` or adding an assumed next-key variable; that can make stored ciphertext unreadable. Environments requiring periodic content-key rotation remain blocked until a separately reviewed, tested migration/recovery workflow is implemented.
+The candidate now includes ordered content-encryption-key rotation tooling: the active key is first in the keyring, retained fallback keys support reads during migration, and bounded idempotent re-encryption is available through a dry-run-first CLI with an explicit reviewed active-key fingerprint. SQLite rotates memory content and embeddings; PostgreSQL rotates memory content. Automated SQLite restore/interruption coverage and PostgreSQL runtime-role interrupted-batch coverage exist. Review the code and tests independently before using it to retire a key. A real PostgreSQL backup/PITR restore, WAL/replica key-retention exercise, and external KMS/secret-manager validation remain operator-owned gates. Do not replace `SYNAPSE_ENCRYPTION_KEY` with a new value as a substitute for re-encryption.
 
 The supplementary authentication audit path for ordinary authentication/security events can still have an in-process retry queue after a failed database commit. A process loss before a successful retry can lose a queued event. The destructive memory and trace actions use transaction-managed audit callbacks tied to the mutation connection; independently verify that this is true for every listed route and that a callback failure cannot leave a mutation committed. Review this narrower guarantee separately from general audit-buffer durability.
 
@@ -157,8 +157,10 @@ Please verify on a disposable, sanitized environment:
 - Correct TLS/CA/hostname verification on remote PostgreSQL and Redis deployments.
 - All replicas receive the same required HMAC/reference/tombstone/signing/recovery secrets and the intended key IDs.
 - Runtime startup refuses unsafe schema/role/trigger/function drift.
-- A backup is restored with the exact corresponding encryption, subject-reference, tombstone and receipt verification keys.
-- Synthetic subject erasure after restore produces a valid tenant-bound receipt and continues to block re-ingestion.
+- A pre-erasure backup is restored in isolation with the exact corresponding content-encryption, subject-reference, stable tombstone, receipt-verification, tenant-context and independent recovery-bundle keys.
+- The signed recovery bundle is replayed for every tenant before writes are re-enabled; the replay removes resurrected rows and built-in trace evidence, restores receipt-chain/tombstone/key-binding state, and preserves unrelated tenant/subject data.
+- Legacy tombstones migrated with an empty `subject_refs_json` are rejected by automated export/replay until their historical subject-reference scope is established through a separately reviewed recovery plan.
+- The recovery API does not fence writers itself; the operator/orchestrator must keep API writers, workers, scheduled jobs and external ingestion paths stopped until all tenant replays and independent post-checks succeed.
 - Recovery purge operates only under signed system context and is bounded, observable and retry-safe.
 - Engine port 8008 and unauthenticated metrics routes remain inaccessible from the public network.
 - Incident procedures preserve evidence, isolate compromised replicas and coordinate API-key/HMAC-key rotation without introducing tenant-context split-brain.
@@ -170,7 +172,8 @@ Do not use production personal data in review drills.
 - Independent human security review and disposition of findings.
 - Privacy/legal review of controller/processor responsibilities, lawful basis, pseudonymous references, receipt/tombstone retention and the exact erasure claim.
 - Approved policy and implementation for receipt/tombstone retention and expiry.
-- Exact-head validation and independent review of the new content-encryption-key rotation/inventory tooling, plus a PostgreSQL operator backup/PITR restore drill and explicit backup/WAL key-retention policy.
+- Exact-head validation and independent review of the content-encryption-key rotation/inventory tooling, plus a witnessed PostgreSQL operator backup/PITR restore drill and explicit backup/WAL key-retention policy.
+- Exact-head validation and independent review of signed pre-erasure restore replay, including least-privilege PostgreSQL replay and externally enforced writer fencing.
 - Qualified licensing review for optional dependencies and any artifact distribution scope that is not covered by the standard SDK/image inventory.
 - Exact-head required CI and deployment validation after every security-related change.
 - Explicit maintainer approval before merge/tag/publication.
@@ -254,3 +257,26 @@ any destructive transformation.
 These are maintainer-implemented controls, not independent findings closure.
 Record the exact reviewed head and repeat the tests on that head. All reviewer
 sign-offs remain pending.
+
+## 12. Current recovery and operations changes for reviewer attention (2026-12-31)
+
+The current candidate moves the schema to v27. Migration v27 adds `subject_refs_json` to `subject_erasure_tombstones`; normal erasure writes the complete set of configured subject-reference versions in the same transaction as the signed receipt and tombstone. The migration gives existing rows an empty default and does not fabricate historical references.
+
+`ErasureRecoveryService` exports a tenant-scoped recovery bundle authenticated by a dedicated HMAC-SHA256 key (minimum 32 bytes). The bundle includes the receipt chain/head, tombstones and their reference sets, and immutable subject-reference-key fingerprints/bindings. Export verifies receipt signatures and tenant binding. Replay verifies the bundle MAC, receipt signatures/chain, tenant binding, target-chain prefix, key bindings and tombstone/receipt relationships; it scrubs restored memory, lineage and built-in trace evidence before restoring receipt/tombstone state in one tenant-scoped transaction. PostgreSQL replay uses the ordinary signed tenant context and runtime role; it does not request RLS bypass.
+
+Reviewer-specific questions:
+
+- Verify HMAC bundle key separation, lifecycle, backup access, key loss, bundle authenticity, confidentiality at rest and replay rollback behavior. HMAC authenticates but does **not** encrypt the bundle.
+- Verify receipt-chain prefix handling, duplicate/branch/cycle rejection, idempotency, stale bundle refusal, conflict detection, multi-tenant isolation, lock ordering and replay under concurrent writers (the operator is expected to keep writers fenced).
+- Verify every relevant trace/lineage table and attribution path is covered by the scrub and post-check, including records with incomplete or inconsistent subject attribution.
+- Verify PostgreSQL replay with the least-privilege runtime role, transaction-bound subject-delete authorization and trace scrub function. The current disposable integration drill is engineering evidence, not a witnessed production backup/PITR exercise.
+- Verify the migration/restore compatibility sequence and the treatment of pre-v27 tombstones. Automated replay deliberately rejects empty historical reference sets; assess whether a separate migration/forensic reconstruction is justified and safe for any existing tenant.
+- Verify that the external operator fence covers API requests, background workers, scheduled tasks, batch writers, webhooks and all external ingestion paths before the database is made writable.
+
+The automated SQLite and disposable PostgreSQL drills now take a database backup before erasure, export the signed recovery bundle after source erasure, restore the earlier backup and replay the bundle. The PostgreSQL path is intended to execute replay through the configured least-privilege runtime role. Exact-head CI must be independently checked for the commit under review; no test status is inferred from the historical verification snapshot in Section 10.
+
+Operational alert rules now include engine scrape unavailability, sustained 5xx rate and database-pool saturation in addition to erasure, audit, API-key lifecycle and purge alerts. Prometheus/Grafana still do not configure a notification receiver in the bundled stack; reviewers should assess the externally managed Alertmanager/notification route and the ability to monitor Prometheus itself.
+
+The current Node lockfile metadata has 277 package entries with populated license expressions. The separate Python all-extras dependency inventory is generated by CI. Historical inventories identified proprietary/unknown NVIDIA CUDA components in the optional local-model/GPU dependency graph; do not approve redistribution of those images until component-level license/EULA, source URL and notice obligations are resolved.
+
+**Current candidate state remains draft and unapproved.** These changes do not satisfy independent security, controller/privacy, operations, licensing or maintainer sign-off.
