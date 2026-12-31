@@ -134,7 +134,7 @@ jobs:
           /tmp/synapse-license-core/bin/python -m pip install --upgrade pip pip-licenses
           /tmp/synapse-license-core/bin/python -m pip install -e sdk/python
           mkdir -p reports
-          /tmp/synapse-license-core/bin/pip-licenses --format=json --with-urls --with-license-file --from=mixed \
+          /tmp/synapse-license-core/bin/pip-licenses --format=json --with-urls --from=mixed \
             > reports/python-core-licenses.json
 
       - name: Resolve every optional runtime and development extra
@@ -143,7 +143,7 @@ jobs:
           /tmp/synapse-license-all/bin/python -m pip install --upgrade pip pip-licenses
           # [all] includes local-models; mcp and dev are separate extras.
           /tmp/synapse-license-all/bin/python -m pip install -e "sdk/python[all,mcp,dev]"
-          /tmp/synapse-license-all/bin/pip-licenses --format=json --with-urls --with-license-file --from=mixed \
+          /tmp/synapse-license-all/bin/pip-licenses --format=json --with-urls --from=mixed \
             > reports/python-all-extras-licenses.json
 
       - name: Set up Node.js
