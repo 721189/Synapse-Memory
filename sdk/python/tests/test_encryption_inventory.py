@@ -61,3 +61,22 @@ def test_sqlite_inventory_classifies_without_exposing_or_mutating_rows(tmp_path)
         assert "broken-token" not in repr(report.to_dict())
     finally:
         store.close()
+
+def test_inventory_cli_refuses_to_generate_a_development_key(monkeypatch, tmp_path, capsys):
+    from synapse_memory.cli.encryption_inventory_cli import main
+
+    for name in (
+        "SYNAPSE_ENCRYPTION_KEYS", "SYNAPSE_ENCRYPTION_KEY",
+        "SYNAPSE_ENCRYPTION_KEY_B64_FILE", "SYNAPSE_KMS_PROVIDER",
+        "SYNAPSE_KMS_KEY_REF",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SYNAPSE_KEY_FILE", str(tmp_path / "missing-key"))
+    result = main([
+        "--backend", "sqlite", "--database-path", str(tmp_path / "missing.db"),
+        "--tenant-id", "tenant_a",
+    ])
+    assert result == 2
+    assert "never creates a development key" in capsys.readouterr().err
+    assert not (tmp_path / "missing-key").exists()
+    assert not (tmp_path / "missing.db").exists()
