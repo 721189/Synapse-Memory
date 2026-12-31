@@ -197,3 +197,5 @@ For the complete target-by-target deletion coverage, exclusions, and completion 
 For the technical dependencies, restore-order constraints, and controller
 decisions that must precede any expiry or compaction implementation, see
 [Erasure Evidence and Tombstone Retention Framework](ERASURE_EVIDENCE_RETENTION_FRAMEWORK.md).
+
+See also [ERASURE_RETENTION_DECISION_MEMO.md](ERASURE_RETENTION_DECISION_MEMO.md) for the controller decision record covering receipt/tombstone retention and key/backup dependencies; no retention period is approved by engineering.
