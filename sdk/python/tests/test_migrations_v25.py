@@ -42,7 +42,7 @@ class TestUnattributedAuditRetryMigration(unittest.TestCase):
 
     def test_v25_remains_registered_as_forward_only_schema_migration(self):
         migration = next(item for item in MIGRATIONS if item.version == 25)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 26)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 27)
         self.assertEqual(migration.name, "idempotent_unattributed_audit_retry")
         self.assertIsNotNone(migration.sqlite)
         self.assertIsNotNone(migration.postgres)
