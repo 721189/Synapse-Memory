@@ -57,8 +57,12 @@ def validate_postgres_dsn(dsn: str, *, require_tls: bool | None = None) -> None:
                 "Production PostgreSQL DSN could not be parsed for TLS opt-out validation."
             ) from None
         host = str(parameters.get("host", "")).strip().lower().rstrip(".")
+        # The bundled Compose DNS name and explicit loopback endpoints are
+        # local-only targets. Loopback is also used by isolated CI PostgreSQL
+        # services that intentionally run without TLS.
+        local_hosts = {"postgres-pgvector", "localhost", "127.0.0.1", "::1"}
         if (
-            host != "postgres-pgvector"
+            host not in local_hosts
             or parameters.get("hostaddr")
             or parameters.get("service")
             or os.environ.get("PGHOSTADDR")
