@@ -29,7 +29,10 @@ def test_sqlite_inventory_classifies_without_exposing_or_mutating_rows(tmp_path)
     conn = sqlite3.connect(path)
     try:
         # A damaged token must remain ambiguous, never be called plaintext.
-        conn.execute("UPDATE memories SET content=? WHERE id='a'", ("broken-token",))
+        conn.execute(
+            "UPDATE memories SET content=?, content_plain=? WHERE id='a'",
+            ("broken-token", "synthetic legacy-key record"),
+        )
         conn.commit()
     finally:
         conn.close()
