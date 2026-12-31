@@ -75,6 +75,48 @@ No record may be classified as plaintext solely because Fernet decryption
 failed, because it lacks the `gAAAAA` prefix, because `content_plain` equals
 `content`, or because a migration version is present.
 
+
+## Manifest-gated plaintext encryption prototype
+
+The SDK now contains a separate low-level reconciliation API in
+`synapse_memory.core.encryption_reconciliation`. It is intentionally not
+wired into the general rotation command.
+
+Each reviewed manifest entry contains only:
+
+```json
+{
+  "id": "memory-record-id",
+  "expected_content_sha256": "<lowercase SHA-256 of the exact stored content>",
+  "evidence_ref": "security-review-ticket-or-evidence-record"
+}
+```
+
+The caller supplies one explicit tenant scope. The API requires a non-empty
+manifest, rejects duplicate IDs, checks the exact content hash immediately
+before encryption, refuses content that is already decryptable by the
+configured keyring, and updates only the `content` field. The search
+projection `content_plain` is preserved. SQLite uses bounded
+`BEGIN IMMEDIATE` batches and compare-and-swap predicates. PostgreSQL uses
+the direct least-privilege runtime identity, signed tenant context, row locks,
+and compare-and-swap updates.
+
+Apply mode additionally requires a transaction-bound `audit_writer`. It
+receives the transaction connection (SQLite) or cursor (PostgreSQL) and
+metadata containing tenant, record ID, content hash, evidence reference,
+operation, and active-key fingerprint. It must write durable audit evidence
+inside that same transaction and must not commit independently. If audit
+writing fails, the data batch rolls back. Dry-run mode does not mutate rows
+and does not require an audit writer.
+
+**This is not a self-authenticating plaintext detector.** The manifest's
+evidence reference is an operator attestation, not cryptographic proof that
+the original value was plaintext. Failed decryption is only a necessary
+technical condition; provenance review remains mandatory. There is not yet a
+supported end-user CLI or production approval for this API. The PostgreSQL
+path still requires live integration validation, and any deployment-specific
+audit writer must be independently reviewed before use.
+
 ## Remediation authorization
 
 - **Active/fallback ciphertext:** use the existing dry-run-first rotation
