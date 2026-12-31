@@ -920,9 +920,9 @@ class TestGranularAuthzScopes(unittest.TestCase):
             json={
                 "name": "forbidden-root-binding-escalation",
                 "organization_id": "org_root",
-                "project_id": "proj_root",
+                "project_id": "proj_support_other",
                 "tenant_id": "tenant_root_admin",
-                "role": "developer",
+                "role": "organization_admin",
                 "scopes": ["memories:read"],
             },
             headers=self.headers(caller_token, "tenant_root_support"),
