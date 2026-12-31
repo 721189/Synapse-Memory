@@ -8,7 +8,7 @@ in an operator-reviewed manifest with a content hash and evidence reference.
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .encryption_rotation import (
     EncryptionRotationError,
@@ -98,11 +98,18 @@ def reconcile_sqlite_legacy_plaintext(
     manifest: Sequence[Mapping[str, Any]],
     batch_size: int = 100,
     dry_run: bool = True,
+    audit_writer: Callable[[Any, Mapping[str, str]], None] | None = None,
 ) -> LegacyPlaintextReconciliationReport:
-    """Encrypt only manifest-approved SQLite content with hash/CAS protection."""
+    """Encrypt only manifest-approved SQLite content with hash/CAS protection.
+
+    Apply requires an audit_writer that writes the supplied metadata using the
+    same transaction connection. The callback must not commit independently.
+    """
     batch_size = _validate_batch_size(batch_size)
     entries = _validate_manifest(manifest, tenant_id)
     provider = _get_provider(store)
+    if not dry_run and not callable(audit_writer):
+        raise ValueError("Apply requires a transaction-bound durable audit_writer.")
     if not getattr(store, "db_path", None):
         raise ValueError("A configured SQLite store is required.")
     encrypted = 0
@@ -135,6 +142,14 @@ def reconcile_sqlite_legacy_plaintext(
                         raise LegacyPlaintextReconciliationError(
                             "A candidate changed during reconciliation; batch rolled back."
                         )
+                    audit_writer(conn, {
+                        "operation": "legacy_plaintext_encrypted",
+                        "tenant_id": tenant_id,
+                        "memory_id": item["id"],
+                        "content_sha256": item["expected_content_sha256"],
+                        "evidence_ref": item["evidence_ref"],
+                        "active_key_fingerprint": provider.key_fingerprints[0],
+                    })
                 encrypted += 1
             if dry_run:
                 conn.rollback()
@@ -169,11 +184,18 @@ def reconcile_postgres_legacy_plaintext(
     manifest: Sequence[Mapping[str, Any]],
     batch_size: int = 100,
     dry_run: bool = True,
+    audit_writer: Callable[[Any, Mapping[str, str]], None] | None = None,
 ) -> LegacyPlaintextReconciliationReport:
-    """Encrypt manifest-approved PostgreSQL content under signed tenant RLS."""
+    """Encrypt manifest-approved PostgreSQL content under signed tenant RLS.
+
+    Apply requires an audit_writer that writes through the transaction cursor.
+    The callback must not commit independently.
+    """
     batch_size = _validate_batch_size(batch_size)
     entries = _validate_manifest(manifest, tenant_id)
     provider = _get_provider(store)
+    if not dry_run and not callable(audit_writer):
+        raise ValueError("Apply requires a transaction-bound durable audit_writer.")
     if not getattr(store, "_connected", False):
         raise ValueError("A connected PostgreSQL runtime store is required.")
     encrypted = 0
@@ -210,6 +232,14 @@ def reconcile_postgres_legacy_plaintext(
                             raise LegacyPlaintextReconciliationError(
                                 "A candidate changed during reconciliation; batch rolled back."
                             )
+                        audit_writer(cur, {
+                            "operation": "legacy_plaintext_encrypted",
+                            "tenant_id": tenant_id,
+                            "memory_id": item["id"],
+                            "content_sha256": item["expected_content_sha256"],
+                            "evidence_ref": item["evidence_ref"],
+                            "active_key_fingerprint": provider.key_fingerprints[0],
+                        })
                     encrypted += 1
             if dry_run:
                 conn.rollback()
