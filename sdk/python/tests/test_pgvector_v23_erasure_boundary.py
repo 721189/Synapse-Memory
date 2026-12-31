@@ -347,6 +347,46 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             self.store._return_connection = original_return
             self.service._open = original_open
 
+    def test_postgres_completed_erasure_retry_survives_subject_key_retirement(self):
+        first = self.service.erase_subject(self.tenant_id, self.subject_id)
+        self.assertEqual(first["status"], "COMPLETED")
+
+        # Remove the other v1-attributed fixture record too. Retiring v1 is
+        # allowed only after no in-scope memory or trace evidence needs it.
+        other = self.service.erase_subject(self.tenant_id, self.other_subject_id)
+        self.assertEqual(other["status"], "COMPLETED")
+        self.assertEqual(self.store.count_memories(tenant_id=self.tenant_id), 0)
+
+        rotated_keyring = SubjectReferenceKeyring(
+            {"v2": b"rotated-postgres-subject-reference-key-32"},
+            "v2",
+            tombstone_key=b"postgres-stable-tombstone-key-32b",
+        )
+        rotated_service = SubjectErasureService(
+            self.store, rotated_keyring, self.signer
+        )
+        replay = rotated_service.erase_subject(self.tenant_id, self.subject_id)
+
+        self.assertEqual(replay["status"], "COMPLETED")
+        self.assertEqual(replay["receipt_hash"], first["receipt_hash"])
+        self.assertEqual(
+            replay["receipt"]["payload"]["receipt_id"],
+            first["receipt"]["payload"]["receipt_id"],
+        )
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "SELECT COUNT(*) FROM public.erasure_receipts "
+                    "WHERE tenant_id = %s AND payload_sha256 = %s",
+                    (self.tenant_id, first["receipt_hash"]),
+                )
+                self.assertEqual(cur.fetchone()[0], 1)
+            conn.rollback()
+        finally:
+            self.store._return_connection(conn)
+
     def test_postgres_completed_erasure_retry_survives_signing_key_rotation(self):
         first = self.service.erase_subject(self.tenant_id, self.subject_id)
         self.assertEqual(first["status"], "COMPLETED")
