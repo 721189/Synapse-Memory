@@ -320,4 +320,27 @@ CI evidence validates the source/test head above. The subsequent commit for this
 
 The lifecycle secret envelope now supports the ordered `SYNAPSE_API_KEY_RECOVERY_KEYS` format (`key-id:64-hex,key-id:64-hex`). The first version encrypts new envelopes; decrypt selects the exact key ID persisted with each operation. The existing `SYNAPSE_API_KEY_RECOVERY_KEY` and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` remain supported as a legacy single-version fallback. Ring parsing rejects malformed entries, duplicate IDs, duplicate key material and more than eight configured versions.
 
-SQLite and live PostgreSQL regressions exercise the operational rotation sequence: an old envelope remains recoverable when the ring adds a new active key plus the old fallback; new operations use the new active version; removing the old version before purge causes a key-version-unavailable failure without generating another key or changing operation counts. Compose and Helm now pass the ordered key ring as a secret. All engine replicas must receive the complete ring before switching the active first entry; previous versions may be removed only after no retained envelope references them and purge backlog is drained. Exact-head CI is pending for this implementation.
+SQLite and live PostgreSQL regressions exercise the operational rotation sequence: an old envelope remains recoverable when the ring adds a new active key plus the old fallback; new operations use the new active version; removing the old version before purge causes a key-version-unavailable failure without generating another key or changing operation counts. Compose and Helm now pass the ordered key ring as a secret. All engine replicas must receive the complete ring before switching the active first entry; previous versions may be removed only after no retained envelope references them and purge backlog is drained. Exact-head CI passed on source/test head `92dc441`; see the latest verification record below.
+
+
+### Latest exact-head automated evidence — 2026-12-31 (source/test head 92dc441)
+
+All three required workflows completed successfully on exact PR #155 head `92dc441f19a5ca6244def8ae81bb7461fa3e5773`:
+
+- Synapse CI/CD Matrix Pipeline — [run 52987528870](https://github.com/721189/Synapse-Memory/actions/runs/52987528870): success; every executed job passed.
+- License and SDK Distribution Check — [run 52987528873](https://github.com/721189/Synapse-Memory/actions/runs/52987528873): success; SDK distribution and dependency inventory jobs passed.
+- MCP Registry metadata validation — [run 52987528853](https://github.com/721189/Synapse-Memory/actions/runs/52987528853): success.
+
+Exact test summaries:
+- Python 3.10: `912 passed, 132 skipped, 130 subtests passed`.
+- Python 3.11: `929 passed, 131 skipped, 130 subtests passed`.
+- Python 3.12: `929 passed, 131 skipped, 130 subtests passed`.
+- PostgreSQL integration: `131 passed, 1 skipped, 31 subtests passed`.
+
+Python lint/type/security checks on 3.10, 3.11 and 3.12 passed. Node 20/22 builds, Docker validation, split engine/gateway image builds and scans, standard Compose smoke, split Compose validation, Helm validation, production startup guard, secret scan, deterministic reliability fault injection, SDK wheel/erasure/rotation CLI smoke, version consistency and Prometheus rule validation passed. The two retrieval-evaluation jobs were skipped by workflow policy and are not passes.
+
+The new recovery-key ring regressions passed: SQLite tests verified malformed/duplicate/oversized-ring rejection, exact replay of an old envelope using its retained version, new writes using the first configured version, and fail-closed retry behavior when the needed fallback is removed. The live PostgreSQL runtime-role integration test passed the same version-selection and missing-fallback checks. The Helm contract test, Compose/Helm secret wiring, and documented staged rollout are included on this head.
+
+The exact-head dependency inventory is [artifact 18337844373](https://github.com/721189/Synapse-Memory/actions/runs/52987528873/artifacts/18337844373), SHA-256 `4cc0ff29742dd4475bd459e2ead8c999967f18132b323032e3f5291278235bc3`. It contains 23 base Python records, 154 expanded Python records and 185 Node records. Base Python has no unknown/proprietary-labelled packages; the all-extras graph retains 15 NVIDIA-associated proprietary-labelled packages and `cuda-toolkit==13.2.2` marked `UNKNOWN`. Optional GPU/local-model redistribution remains on hold pending qualified licensing review.
+
+The results above apply to source/test head `92dc441`. A documentation-only follow-up commit will not change source/tests, but will require its own required CI checks before its status is described as green. Automated CI does not satisfy independent security review, controller/privacy/legal approval, production-operator restore/notification testing, or qualified licensing sign-off. PR #155 remains draft and unapproved for customer production or release.
