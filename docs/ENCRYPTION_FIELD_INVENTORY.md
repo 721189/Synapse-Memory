@@ -20,6 +20,11 @@ rotation command manages.
   projection is intentionally plaintext in the current schema and is not
   covered by Fernet rotation.
 
+The PostgreSQL inventory uses one read-only `REPEATABLE READ` transaction
+across all keyset pages, so its aggregate describes one consistent database
+snapshot. SQLite uses a read transaction when the inventory owns the
+connection transaction.
+
 The command emits aggregate counts only. It does not emit memory IDs, tenant
 IDs beyond the explicitly selected scope, field contents, ciphertext, or key
 material. It does not update rows, run migrations, infer plaintext, or repair
@@ -87,3 +92,15 @@ This inventory is diagnostic evidence, not proof of legal erasure, complete
 encryption at rest, or DPDP compliance. Run it against a verified backup or
 approved read-only operational window first. Production use still requires
 independent security review and an operator-approved data-reconciliation plan.
+
+## Historical migration caution
+
+Migration v4 used a one-time `gAAAAA` prefix heuristic to populate
+`content_plain`. That heuristic is not a safe current classifier and did not
+record per-row provenance. A v4 ledger entry proves only that the migration
+ran, not how any individual record was classified. Never use prefix matching,
+failed decryption, or projection equality as permission to rewrite a row.
+
+See [Legacy Data Reconciliation](LEGACY_DATA_RECONCILIATION.md) for the
+evidence sequence, disposition categories, and remediation authorization
+requirements.
