@@ -6,6 +6,7 @@ from typing import Any
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
+
 def m27_erasure_recovery_subject_refs_sqlite(cur: Any) -> None:
     """Add the immutable subject-reference set needed by restore-time replay."""
     cur.execute("PRAGMA table_info(subject_erasure_tombstones)")
@@ -18,6 +19,7 @@ def m27_erasure_recovery_subject_refs_sqlite(cur: Any) -> None:
             "ALTER TABLE subject_erasure_tombstones "
             "ADD COLUMN subject_refs_json TEXT NOT NULL DEFAULT '[]'"
         )
+
 
 def m27_erasure_recovery_subject_refs_postgres(
     cur: Any, expected_admin_role: str | None = None
