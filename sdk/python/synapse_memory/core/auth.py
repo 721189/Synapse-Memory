@@ -3300,12 +3300,13 @@ class SecurityManager:
         requested_project: Optional[str] = None,
         requested_tenant: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Enforce org → project → tenant ownership on a request context.
+        """Enforce the caller's concrete org → project → tenant binding.
 
-        A key is bound to one (organization_id, project_id, tenant_id) triple.
         An empty/None requested value inherits the key's own binding; a concrete
-        requested value must equal the binding (admins with tenant "*" bypass
-        the tenant leg only). Returns (allowed, reason).
+        requested value must equal it. Non-platform callers with empty or wildcard
+        stored bindings fail closed. Organization-wide delegation is enforced by
+        can_create_api_key in the API lifecycle path, not by weakening this
+        exact hierarchy primitive. Returns (allowed, reason).
         """
         role = effective_role(record)
         if role == "platform_admin":
@@ -3316,12 +3317,6 @@ class SecurityManager:
             return False, "Organization binding is not concrete."
         if requested_org and requested_org != organization_id:
             return False, f"Organization boundary violation. Key bound to: {organization_id}"
-
-        # Organization administrators are intentionally allowed to manage
-        # projects and tenants within their organization. The API routes still
-        # enforce role and scope delegation through can_create_api_key().
-        if role == "organization_admin":
-            return True, "Organization administrator hierarchy allowed"
 
         project_id = (record.project_id or "").strip()
         if not project_id or project_id == "*":
