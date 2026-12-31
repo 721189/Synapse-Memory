@@ -22,6 +22,8 @@ class EncryptionInventoryReport:
     scanned_records: int
     encrypted_fields: Dict[str, int]
     plaintext_projection_records: int = 0
+    projection_matches_content: int = 0
+    projection_differs_from_content: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -65,6 +67,9 @@ def inventory_sqlite_store(
     provider = _get_provider(store)
     counts = _empty_counts()
     scanned = 0
+    projection_records = 0
+    projection_matches = 0
+    projection_differs = 0
     last_id = None
     conn = store._get_connection()
     owns_snapshot = not getattr(conn, "in_transaction", False)
@@ -81,7 +86,7 @@ def inventory_sqlite_store(
                 clauses.append("id > ?")
                 params.append(last_id)
             query = (
-                "SELECT id, content, embedding FROM memories"
+                "SELECT id, content, embedding, content_plain FROM memories"
                 + (" WHERE " + " AND ".join(clauses) if clauses else "")
                 + " ORDER BY id ASC LIMIT ?"
             )
@@ -92,6 +97,12 @@ def inventory_sqlite_store(
             for row in rows:
                 _classify(provider, row[1], counts)
                 _classify(provider, row[2], counts)
+                if row[3] is not None and row[3] != "":
+                    projection_records += 1
+                    if row[3] == row[1]:
+                        projection_matches += 1
+                    else:
+                        projection_differs += 1
             scanned += len(rows)
             last_id = str(rows[-1][0])
             if len(rows) < batch_size:
@@ -107,6 +118,9 @@ def inventory_sqlite_store(
     return EncryptionInventoryReport(
         backend="sqlite", tenant_id=tenant_id, scanned_records=scanned,
         encrypted_fields=counts,
+        plaintext_projection_records=projection_records,
+        projection_matches_content=projection_matches,
+        projection_differs_from_content=projection_differs,
     )
 
 
@@ -123,6 +137,8 @@ def inventory_postgres_tenant(
     counts = _empty_counts()
     scanned = 0
     projection_records = 0
+    projection_matches = 0
+    projection_differs = 0
     last_id = None
     while True:
         conn = store._get_connection()
@@ -146,6 +162,10 @@ def inventory_postgres_tenant(
                     _classify(provider, row[1], counts)
                     if row[2] is not None and row[2] != "":
                         projection_records += 1
+                        if row[2] == row[1]:
+                            projection_matches += 1
+                        else:
+                            projection_differs += 1
                 if rows:
                     last_id = str(rows[-1][0])
                     scanned += len(rows)
@@ -161,4 +181,6 @@ def inventory_postgres_tenant(
         backend="postgres", tenant_id=tenant_id, scanned_records=scanned,
         encrypted_fields=counts,
         plaintext_projection_records=projection_records,
+        projection_matches_content=projection_matches,
+        projection_differs_from_content=projection_differs,
     )
