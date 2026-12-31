@@ -123,17 +123,14 @@ def test_sqlite_reconciliation_rejects_stale_hash_and_rolls_back_batch(tmp_path)
     )
     conn = store._get_connection()
     try:
+        store.insert_memory({
+            "id": "legacy-b", "tenant_id": "tenant-a", "content": "synthetic B",
+            "category": "private", "confidence": 1.0, "created_at": 100.0,
+            "token_cost": 1, "embedding": [0.1, 0.2, 0.3],
+        })
         conn.execute(
-            "INSERT INTO memories (id, tenant_id, content, content_plain, category, "
-            "confidence, created_at, last_accessed_at, access_count, token_cost, "
-            "embedding, feedback_multiplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("legacy-b", "tenant-a", "synthetic B", "synthetic B", "private",
-             1.0, 100.0, 100.0, 0, 1, "not-a-vector", 1.0),
-        )
-        conn.commit()
-        conn.execute(
-            "UPDATE memories SET content = ? WHERE id = ?",
-            ("changed after review", "legacy-b"),
+            "UPDATE memories SET content = ?, content_plain = ? WHERE id = ?",
+            ("changed after review", "synthetic B", "legacy-b"),
         )
         conn.commit()
     finally:
@@ -148,7 +145,7 @@ def test_sqlite_reconciliation_rejects_stale_hash_and_rolls_back_batch(tmp_path)
         with pytest.raises(LegacyPlaintextReconciliationError, match="changed since evidence"):
             reconcile_sqlite_legacy_plaintext(
                 store, tenant_id="tenant-a", manifest=manifest,
-                batch_size=2, dry_run=False,
+                batch_size=2, dry_run=False, audit_writer=_audit_writer,
             )
         assert _raw_content(str(path), "legacy-a") == before_a
     finally:
@@ -173,7 +170,7 @@ def test_sqlite_reconciliation_refuses_decryptable_ciphertext_and_bad_manifest(t
             reconcile_sqlite_legacy_plaintext(
                 store, tenant_id="tenant-a",
                 manifest=_manifest("encrypted-a", encrypted_before[0]),
-                dry_run=False,
+                dry_run=False, audit_writer=_audit_writer,
             )
         assert _raw_content(str(path), "encrypted-a") == encrypted_before
 
