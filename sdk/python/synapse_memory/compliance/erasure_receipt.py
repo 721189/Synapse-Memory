@@ -255,7 +255,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         or not _TENANT_REF_RE.fullmatch(payload["tenant_ref"])
     ):
         raise ValueError("tenant_ref must be a versioned pseudonymous tenant binding")
-    if version == 4 and (
+    if version in {4, 5} and (
         not isinstance(payload["subject_refs_sha256"], str)
         or not _SHA256_RE.fullmatch(payload["subject_refs_sha256"])
     ):
