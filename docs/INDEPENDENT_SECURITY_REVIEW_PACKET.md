@@ -212,3 +212,45 @@ The exact-head required CI completed with 21 successful checks, two policy-skipp
 The main matrix is [run 52833105584](https://github.com/721189/Synapse-Memory/actions/runs/52833105584); the SDK/distribution and dependency-license workflow is [run 52833105577](https://github.com/721189/Synapse-Memory/actions/runs/52833105577); MCP metadata validation is [run 52833105576](https://github.com/721189/Synapse-Memory/actions/runs/52833105576). The dependency-license inventory is [artifact 18273884031](https://github.com/721189/Synapse-Memory/actions/runs/52833105577/artifacts/18273884031), SHA-256 `3717fac1c3b93164f159f113cf7281bd8060d4d98234087a0a03b3e35bc25bc8`.
 
 The two retrieval-evaluation jobs were skipped by workflow policy. These automated checks are not independent assurance. All reviewer sign-off rows remain pending; keep PR #155 in draft and do not merge, tag or publish until review findings and the stated privacy, operations, licensing and maintainer approval gates are resolved.
+
+
+## 11. Content-encryption rotation and read-only inventory review
+
+The candidate now includes ordered-key re-encryption for SQLite content and
+embeddings and PostgreSQL content, with bounded batches, dry-run default,
+explicit active-key fingerprint confirmation for apply, and resumable
+idempotent batches. A SQLite backup/restore drill covers pre-rotation restore,
+interrupted batch resume, post-rotation restore with the new key alone, and
+failure when the retired key is absent. PostgreSQL integration covers an
+interrupted batch and resume under the runtime role. A real PostgreSQL
+backup/PITR restore and key-retention exercise still requires an operator-owned
+disposable environment.
+
+The read-only `synapse-memory-inventory-encryption` CLI is intended to precede
+legacy-data remediation. It reports active/fallback-key decryptability,
+unreadable-or-ambiguous values, missing/non-text values, and plaintext search
+projection counts. It does not label unreadable values as plaintext and does
+not update rows. PostgreSQL scope is one tenant under signed RLS and the
+least-privilege runtime role. SQLite uses a consistent read snapshot.
+
+Please review:
+- Whether inventory queries preserve the same tenant and privilege boundary
+  as ordinary runtime reads.
+- Whether any historical row formats or migration versions are omitted.
+- Whether content/embedding values have representations outside the inventory
+  (including vector columns, content_plain, tsvector/search derivatives,
+  caches, WAL/PITR and replicas).
+- Whether rotation's backup, key-retention, crash-recovery and rollback
+  assumptions hold for the named deployment topology.
+- Whether unreadable/ambiguous data can be safely triaged without converting
+  corrupted ciphertext or missing-key ciphertext into plaintext.
+
+The historical v4 `gAAAAA` prefix heuristic is not a trustworthy classifier.
+Do not approve automated cleanup based on that prefix, projection equality, or
+a failed decrypt alone. Require a backed-up, tenant-scoped, evidence-preserving
+reconciliation procedure and explicit customer/data-owner authorization before
+any destructive transformation.
+
+These are maintainer-implemented controls, not independent findings closure.
+Record the exact reviewed head and repeat the tests on that head. All reviewer
+sign-offs remain pending.
