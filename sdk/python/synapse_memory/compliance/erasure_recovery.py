@@ -437,7 +437,8 @@ class ErasureRecoveryService:
             tombstone_ref = raw["tombstone_ref"]
             receipt_hash = raw["receipt_hash"]
             if (
-                not SubjectReferenceKeyring.is_tombstone_reference(tombstone_ref)
+                not isinstance(tombstone_ref, str)
+                or not SubjectReferenceKeyring.is_tombstone_reference(tombstone_ref)
                 or tombstone_ref in seen_tombstones
                 or not isinstance(receipt_hash, str)
                 or receipt_hash not in receipts_by_hash
@@ -454,7 +455,8 @@ class ErasureRecoveryService:
                 not isinstance(subject_refs, list)
                 or not subject_refs
                 or any(
-                    not SubjectReferenceKeyring.is_reference(ref)
+                    not isinstance(ref, str)
+                    or not SubjectReferenceKeyring.is_reference(ref)
                     or ref.partition(":")[0] not in self.keyring.key_versions
                     for ref in subject_refs
                 )
