@@ -128,10 +128,12 @@ author:
   approved restore/rollback procedures. Confirm every engine replica is
   scraped and alerting is configured for partial/failed erasure outcomes,
   audit-persistence failures, stale recovery-purge success timestamps, and
-  saturated purge cycles. The current content-encryption key has no built-in
-  re-encryption/rotation workflow: environments requiring periodic rotation
-  are blocked until a separately reviewed workflow is delivered. Receipt and
-  tombstone retention also requires an approved policy before client onboarding.
+  saturated purge cycles. The 1.5.3 candidate now contains ordered multi-key
+  decryption and a bounded re-encryption CLI, but deployments requiring
+  periodic content-key rotation remain blocked until exact-head tests, a
+  disposable restore/rotation drill and independent operational review pass.
+  Receipt and tombstone retention also requires an approved policy before
+  client onboarding.
 - **License review:** obtain qualified approval for the exact SDK/image artifacts
   and required notices. The all-extras inventory includes optional CUDA/NVIDIA
   components with metadata labels requiring manual review; the standard SDK
