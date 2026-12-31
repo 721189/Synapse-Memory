@@ -355,6 +355,41 @@ def test_rotation_cli_defaults_to_dry_run_and_requires_key_fingerprint_for_apply
     finally:
         new_only_store.close()
 
+
+def test_rotation_cli_refuses_apply_when_selected_scope_is_empty(
+    monkeypatch, tmp_path, capsys
+):
+    from synapse_memory.cli.encryption_rotation_cli import main
+
+    database_path = tmp_path / "empty-rotation-scope.db"
+    key = Fernet.generate_key()
+    monkeypatch.setenv("SYNAPSE_ENCRYPTION_KEYS", key.decode("ascii"))
+    monkeypatch.setenv(
+        "SYNAPSE_KEY_FILE",
+        str(tmp_path / "unused-development-key"),
+    )
+
+    store = SQLiteMemoryStore(
+        db_path=str(database_path),
+        encryption_provider=FernetEncryptionProvider(key=key),
+    )
+    store.close()
+
+    provider = FernetEncryptionProvider(key=key)
+    result = main(
+        [
+            "--backend", "sqlite",
+            "--database-path", str(database_path),
+            "--tenant-id", "tenant_missing_or_mistyped",
+            "--apply",
+            "--expected-active-key-fingerprint",
+            provider.active_key_fingerprint,
+        ]
+    )
+    assert result == 2
+    error = json.loads(capsys.readouterr().err)
+    assert "No memory records matched" in error["message"]
+
 def test_sqlite_rotation_rejects_unsafe_scope_and_batch_size(tmp_path):
     store = SQLiteMemoryStore(
         db_path=str(tmp_path / "rotation-validation.db"),
