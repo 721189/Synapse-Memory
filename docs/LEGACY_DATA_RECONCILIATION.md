@@ -101,7 +101,9 @@ projection `content_plain` is preserved. SQLite uses bounded
 the direct least-privilege runtime identity, signed tenant context, row locks,
 and compare-and-swap updates.
 
-Apply mode additionally requires a transaction-bound `audit_writer`. It
+Apply mode additionally requires the exact active-key fingerprint captured by
+the reviewed dry run, preventing a keyring change between preview and apply.
+It also requires a transaction-bound `audit_writer`. It
 receives the transaction connection (SQLite) or cursor (PostgreSQL) and
 metadata containing tenant, record ID, evidence reference, operation, and
 active-key fingerprint. The content hash is used for the compare-and-swap
