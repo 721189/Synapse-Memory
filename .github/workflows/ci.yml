@@ -1002,7 +1002,7 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build --wheel --outdir dist sdk/python
 
-      - name: Install wheel into a clean environment and verify erasure and rotation CLIs
+      - name: Install wheel into a clean environment and verify erasure, rotation, and reconciliation CLIs
         run: |
           set -euo pipefail
           python -m venv /tmp/synapse-wheel-smoke
@@ -1020,6 +1020,12 @@ jobs:
             exit 1
           }
           "$ROTATOR" --help
+          RECONCILER="/tmp/synapse-wheel-smoke/bin/synapse-memory-reconcile-legacy-plaintext"
+          test -x "$RECONCILER" || {
+            echo "::error::Legacy plaintext reconciliation CLI is missing from the built wheel."
+            exit 1
+          }
+          "$RECONCILER" --help
           /tmp/synapse-wheel-smoke/bin/python - <<'PY'
           import importlib.metadata as metadata
           import synapse_memory
@@ -1030,4 +1036,4 @@ jobs:
           )
           print(f"Verified clean wheel install: synapse-memory-engine=={installed}")
           PY
-          echo "OK: erasure verifier and encryption rotation CLI are installed and start from the built wheel."
+          echo "OK: erasure verifier, encryption rotation, and legacy reconciliation CLIs are installed and start from the built wheel."
