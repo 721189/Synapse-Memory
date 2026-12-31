@@ -34,6 +34,21 @@ def validate_redis_url(url: str, *, require_tls: bool | None = None) -> None:
         raise ValueError("REDIS_URL must use redis:// or rediss:// with a hostname.")
 
     required = redis_tls_required() if require_tls is None else require_tls
+    production = os.environ.get("NODE_ENV", "").strip().lower() == "production"
+
+    if not required and production:
+        # The bundled single-host Compose topology uses redis-state on its
+        # private bridge without TLS. Do not let that opt-out follow an
+        # operator who repoints REDIS_URL at a remote/shared service.
+        normalized_host = hostname.strip().lower().rstrip(".")
+        local_hosts = {"redis-state", "localhost", "127.0.0.1", "::1"}
+        if normalized_host not in local_hosts:
+            raise RuntimeError(
+                "Production Redis TLS opt-out is restricted to the bundled "
+                "redis-state service or loopback; enable "
+                "SYNAPSE_REQUIRE_REDIS_TLS=true and use rediss:// for external endpoints."
+            )
+
     if required and parsed.scheme != "rediss":
         raise RuntimeError(
             "Production Redis connections require rediss:// with certificate verification."
