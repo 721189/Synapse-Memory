@@ -7,7 +7,7 @@ Supported configuration: PostgreSQL + pgvector (production), SQLite (development
 A usable restore requires the database and the exact key material used by that database. Back up these items through protected, access-controlled secret-management procedures:
 
 1. **Database data** — PostgreSQL custom-format dump (pg_dump -Fc) or a supported volume snapshot. SQLite deployments need a consistent database backup, not an ad-hoc copy while writes are active.
-2. **Content encryption key** — the exact SYNAPSE_ENCRYPTION_KEY. Without it, encrypted content cannot be decrypted.
+2. **Content encryption keyring** — the exact ordered `SYNAPSE_ENCRYPTION_KEYS` (or legacy `SYNAPSE_ENCRYPTION_KEY`) needed to decrypt every stored field. Preserve active and fallback keys alongside backups until no retained database or WAL/PITR copy depends on them.
 3. **Subject-reference keyring** — SYNAPSE_SUBJECT_REF_KEYS and SYNAPSE_SUBJECT_REF_CURRENT_VERSION, including every retained historical key version required to find existing rows.
 4. **Stable tombstone key** — SYNAPSE_SUBJECT_TOMBSTONE_KEY. This key must remain stable for the lifetime of erasure blocks. Losing or replacing it without a controlled migration can make tombstones undiscoverable and allow previously erased subjects to be reintroduced.
 5. **Receipt-signing key** — SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY, protected separately from application data. Restore the active private key only to trusted signing services.
