@@ -929,6 +929,34 @@ class TestGranularAuthzScopes(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403, response.text)
 
+    def test_platform_admin_cannot_mint_upcast_roles_in_reserved_root_org(self):
+        caller_token, _ = self.mint(
+            org="org_root",
+            project="proj_root",
+            tenant="tenant_root_admin",
+            role="platform_admin",
+            scopes=["auth:keys:create"],
+        )
+        for project_id, requested_role in (
+            ("proj_root", "developer"),
+            ("proj_support", "developer"),
+            ("proj_support", "platform_admin"),
+        ):
+            with self.subTest(project_id=project_id, requested_role=requested_role):
+                response = self.client.post(
+                    "/api/auth/keys/create",
+                    json={
+                        "name": "root-binding-role-mismatch",
+                        "organization_id": "org_root",
+                        "project_id": project_id,
+                        "tenant_id": "tenant_root_admin",
+                        "role": requested_role,
+                        "scopes": ["memories:read"],
+                    },
+                    headers=self.headers(caller_token, "tenant_root_admin"),
+                )
+                self.assertEqual(response.status_code, 403, response.text)
+
     def test_organization_admin_cannot_create_key_in_another_organization(self):
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
