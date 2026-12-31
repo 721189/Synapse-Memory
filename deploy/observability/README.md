@@ -39,7 +39,8 @@ managed alerting service) separately before relying on out-of-band notification.
 
 ## Alert rules and notification delivery
 
-The bundled Prometheus rule group covers partial/failed subject erasure,
+The bundled Prometheus rule group covers engine scrape unavailability, elevated
+5xx rates, database-pool saturation, partial/failed subject erasure,
 supplementary erasure-audit persistence failures, fail-closed audit-persistence
 failures, recovery-purge batch failures, stale purge success, saturated purge
 cycles, and missing security metrics. Prometheus evaluates and displays these
@@ -59,7 +60,7 @@ docker run --rm --entrypoint=promtool \
   prom/prometheus:v2.53.0 check rules /etc/prometheus/alerts.yml
 ```
 
-The CI deployment-smoke job runs the same `promtool` checks.
+The CI deployment-smoke job runs the same `promtool` checks. The alerts use the current bounded request-status and database-pool metrics; they do not create customer-identifier labels. The engine scrape alert cannot detect a Prometheus process outage, so monitor the monitoring stack through an external service.
 
 ## Quick start (Docker Compose)
 
