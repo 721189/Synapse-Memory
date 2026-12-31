@@ -211,9 +211,12 @@ never retry an uncertain mutation with a fresh idempotency value.
 
 `POST /api/auth/keys/rotate` (scope `auth:keys:rotate`) prepares a replacement
 credential and returns an `operation_id`. The old key remains active at this
-stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEY` (32 random bytes, 64 hex
-characters) and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` before using key creation or
-rotation; it protects the one-time response envelope with AES-256-GCM.
+stage. Configure `SYNAPSE_API_KEY_RECOVERY_KEYS` as an ordered comma-separated
+ring of `key-id:64-hex` entries before enabling create/rotate operations. The
+first entry encrypts new envelopes; retained entries decrypt older envelopes.
+The legacy `SYNAPSE_API_KEY_RECOVERY_KEY` and `SYNAPSE_API_KEY_RECOVERY_KEY_ID`
+remain supported when the versioned ring is unset. AES-256-GCM protects each
+one-time response envelope.
 
 After securely receiving the replacement secret, distribute it to every
 consumer and verify their traffic with the replacement while the old key is
