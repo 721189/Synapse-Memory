@@ -246,20 +246,28 @@ decrypt envelopes after the active key ID changes.
 
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
-### 4b. Content encryption key custody (rotation workflow not shipped)
+### 4b. Content encryption key custody (1.5.3 candidate tool)
 
-The current release does **not** ship a content-key rotation/re-encryption
-command or a recognized `SYNAPSE_ENCRYPTION_KEY_NEXT` setting.
-`SYNAPSE_ENCRYPTION_KEYS` is not MultiFernet in the memory-store decrypt
-path: the provider selects the first key, and additional values are not tried
-for older ciphertext. Do not change the active key or remove historical key
-material as an assumed rotation procedure. A future rotation requires a
-reviewed, tested migration that re-encrypts stored content in batches, verifies
-the restored data, and defines rollback/recovery before key promotion.
+The 1.5.3 candidate adds ordered multi-key Fernet decryption and a bounded
+`synapse-memory-rotate-encryption` operator command. The first key in
+`SYNAPSE_ENCRYPTION_KEYS` encrypts new writes; later keys are read-only
+fallbacks while legacy ciphertext is migrated. This is **candidate tooling**:
+do not use it for production key retirement until exact-head CI, an isolated
+backup/restore drill, and independent review of the operational procedure pass.
 
-**Back up the exact active `SYNAPSE_ENCRYPTION_KEY` separately from database
-data; key loss or replacement without re-encryption makes existing ciphertext
-unreadable** (reads fail safe). See `docs/backup-recovery.md §5`.
+The command is dry-run by default. Applying changes requires `--apply` and
+`--expected-active-key-fingerprint` from the reviewed dry-run. SQLite requires
+an explicit tenant or `--all-tenants`; PostgreSQL requires one tenant per run
+and uses the least-privilege runtime DSN plus signed tenant context. The
+PostgreSQL rotation covers `memories.content` only; `content_plain` and
+native vector embeddings remain plaintext derivatives in the current storage
+design.
+
+Follow [the content encryption rotation procedure](CONTENT_ENCRYPTION_KEY_ROTATION.md).
+Keep old keys for backups, WAL/PITR, replicas and disaster-recovery copies that
+may still contain ciphertext encrypted under them. Never replace or remove an
+active key as a shortcut; key loss without a verified re-encryption/restore
+process makes existing ciphertext unreadable.
 
 ### 4c. Backup / restore
 
