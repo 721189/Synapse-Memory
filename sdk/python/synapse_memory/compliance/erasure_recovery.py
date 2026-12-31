@@ -94,6 +94,8 @@ class ErasureRecoveryBundleSigner:
             or not hmac.compare_digest(digest, envelope["bundle_sha256"])
         ):
             raise ErasureRecoveryError("bundle_digest_invalid")
+        if not isinstance(envelope["signature"], str):
+            raise ErasureRecoveryError("bundle_signature_invalid")
         try:
             supplied = base64.b64decode(envelope["signature"], validate=True)
         except (ValueError, TypeError):
@@ -295,7 +297,7 @@ class ErasureRecoveryService:
         }
         if not isinstance(bundle, Mapping) or set(bundle) != required:
             raise ErasureRecoveryError("bundle_payload_schema_invalid")
-        if bundle["schema_version"] != 1:
+        if isinstance(bundle["schema_version"], bool) or bundle["schema_version"] != 1:
             raise ErasureRecoveryError("bundle_schema_version_unsupported")
         tenant_id = bundle["tenant_id"]
         if not isinstance(tenant_id, str) or not _TENANT_ID_RE.fullmatch(tenant_id):
@@ -323,8 +325,14 @@ class ErasureRecoveryService:
                 raise ErasureRecoveryError("bundle_receipt_head_timestamp_invalid")
 
         raw_receipts = bundle["receipts"]
+        raw_tombstones = bundle["tombstones"]
+        raw_bindings = bundle["subject_ref_key_bindings"]
         if not isinstance(raw_receipts, list):
             raise ErasureRecoveryError("bundle_receipts_invalid")
+        if not isinstance(raw_tombstones, list):
+            raise ErasureRecoveryError("bundle_tombstones_invalid")
+        if not isinstance(raw_bindings, list):
+            raise ErasureRecoveryError("bundle_key_bindings_invalid")
         by_hash: Dict[str, Dict[str, Any]] = {}
         children: Dict[Optional[str], str] = {}
         for raw in raw_receipts:
@@ -389,14 +397,10 @@ class ErasureRecoveryService:
 
         terminal_hash = previous_hash if ordered_receipts else None
         if head is None:
-            if ordered_receipts or bundle["tombstones"] or bundle["subject_ref_key_bindings"]:
+            if ordered_receipts or raw_tombstones or raw_bindings:
                 raise ErasureRecoveryError("bundle_receipt_head_missing")
         elif head["last_receipt_hash"] != terminal_hash:
             raise ErasureRecoveryError("bundle_receipt_head_mismatch")
-
-        raw_bindings = bundle["subject_ref_key_bindings"]
-        if not isinstance(raw_bindings, list):
-            raise ErasureRecoveryError("bundle_key_bindings_invalid")
         bindings_by_version: Dict[str, Dict[str, Any]] = {}
         for raw in raw_bindings:
             if not isinstance(raw, Mapping) or set(raw) != {
@@ -423,9 +427,6 @@ class ErasureRecoveryService:
         receipts_by_hash = {
             item["payload_sha256"]: item for item in ordered_receipts
         }
-        raw_tombstones = bundle["tombstones"]
-        if not isinstance(raw_tombstones, list):
-            raise ErasureRecoveryError("bundle_tombstones_invalid")
         seen_tombstones = set()
         tombstones: List[Dict[str, Any]] = []
         for raw in raw_tombstones:
@@ -470,8 +471,6 @@ class ErasureRecoveryService:
                 raise ErasureRecoveryError("bundle_tombstone_key_binding_missing")
             tombstones.append(dict(raw))
 
-        if not set(raw_tombstones) == set(raw_tombstones):
-            raise ErasureRecoveryError("bundle_tombstones_invalid")
         return {
             "tenant_id": tenant_id,
             "tenant_ref": expected_tenant_ref,
@@ -604,10 +603,13 @@ class ErasureRecoveryService:
         deleted_lineage = self._erasure._scrub_lineage_references_to_ids(
             cur, tenant_id, memory_ids
         )
+        if self.is_postgres:
+            # The v23 trace-scrub SECURITY DEFINER function and the attributed
+            # memory DELETE trigger both require this transaction-bound grant.
+            self.store._set_subject_erasure_delete_context(cur, tenant_id, tuple(refs))
         trace = self._erasure._scrub_trace_evidence(cur, tenant_id, memory_ids, tuple(refs))
         if memory_ids:
             if self.is_postgres:
-                self.store._set_subject_erasure_delete_context(cur, tenant_id, tuple(refs))
                 cur.execute(
                     "DELETE FROM memories WHERE tenant_id = %s "
                     "AND (subject_ref = ANY(%s) OR tombstone_ref = %s)",
@@ -648,7 +650,11 @@ class ErasureRecoveryService:
         """Verify and idempotently replay the bundle before application writes."""
         bundle = self.bundle_signer.verify(envelope)
         expected = self._validate_payload(bundle)
-        if expected["tenant_id"] != tenant_id:
+        if (
+            not isinstance(tenant_id, str)
+            or not _TENANT_ID_RE.fullmatch(tenant_id)
+            or expected["tenant_id"] != tenant_id
+        ):
             raise ErasureRecoveryError("bundle_tenant_mismatch")
 
         conn = cur = None
