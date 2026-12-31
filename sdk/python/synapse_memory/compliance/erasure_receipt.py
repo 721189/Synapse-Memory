@@ -361,6 +361,28 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         raise ValueError("exclusions must be unique controlled coverage labels")
 
 
+def subject_reference_set_sha256(subject_refs: Tuple[str, ...]) -> str:
+    """Hash the canonical complete set of unique versioned subject references."""
+    if (
+        not isinstance(subject_refs, (tuple, list))
+        or not subject_refs
+        or any(
+            not isinstance(reference, str)
+            or not SubjectReferenceKeyring.is_reference(reference)
+            for reference in subject_refs
+        )
+        or len(set(subject_refs)) != len(subject_refs)
+    ):
+        raise ValueError("subject reference set must contain unique versioned references")
+    canonical = json.dumps(
+        sorted(subject_refs),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8", errors="strict")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 def canonicalize_receipt_payload(payload: Mapping[str, Any]) -> bytes:
     """Return canonical UTF-8 JSON bytes for the constrained receipt schema."""
     validate_receipt_payload(payload)
