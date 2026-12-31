@@ -10,7 +10,6 @@ from synapse_memory.core.temporal import is_retrieval_eligible, validate_as_of
 from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
-    KeyManagementProvider,
 )
 
 
@@ -73,8 +72,9 @@ class SQLiteMemoryStore:
         if encryption_provider is not None:
             self.encryption_provider = encryption_provider
         else:
-            key = KeyManagementProvider.get_encryption_key()
-            self.encryption_provider = FernetEncryptionProvider(key)
+            # Load the complete ordered keyring: first key encrypts, all keys
+            # remain available for reads during a staged re-encryption rollout.
+            self.encryption_provider = FernetEncryptionProvider()
         self._conn: Optional[sqlite3.Connection] = None  # cached shared connection for ':memory:'
         self._initialize_database()
 
