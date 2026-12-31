@@ -208,13 +208,25 @@ Please attach a report containing:
 
 ## 10. Current candidate verification snapshot
 
-Candidate source/test head: `03f399711adc5087d39fc7d5f303627bca5e4595`.
+Candidate source/test head at the time of this snapshot: `13e195128002d0755b9a679823950f04bb9e40bf`.
 
-The exact-head required CI completed with 21 successful checks, two policy-skipped retrieval-evaluation jobs, and zero failures. Test counts were Python 3.10 `841 passed, 125 skipped, 90 subtests`; Python 3.11 and 3.12 `858 passed, 124 skipped, 90 subtests` each; PostgreSQL integration `124 passed, 1 skipped, 31 subtests`. The test set now explicitly includes the destructive action audit resource/route minimization test, SQLite delete/retract/clear rollback tests, trace-delete rollback, and the live PostgreSQL runtime-role signed-context test.
+The exact-head required workflows completed successfully:
 
-The main matrix is [run 52833105584](https://github.com/721189/Synapse-Memory/actions/runs/52833105584); the SDK/distribution and dependency-license workflow is [run 52833105577](https://github.com/721189/Synapse-Memory/actions/runs/52833105577); MCP metadata validation is [run 52833105576](https://github.com/721189/Synapse-Memory/actions/runs/52833105576). The dependency-license inventory is [artifact 18273884031](https://github.com/721189/Synapse-Memory/actions/runs/52833105577/artifacts/18273884031), SHA-256 `3717fac1c3b93164f159f113cf7281bd8060d4d98234087a0a03b3e35bc25bc8`.
+- Synapse CI/CD Matrix Pipeline — [run 52974724965](https://github.com/721189/Synapse-Memory/actions/runs/52974724965): success; all executed jobs passed.
+- License and SDK Distribution Check — [run 52974725020](https://github.com/721189/Synapse-Memory/actions/runs/52974725020): success; both dependency-inventory and SDK distribution jobs passed.
+- MCP Registry metadata validation — [run 52974724995](https://github.com/721189/Synapse-Memory/actions/runs/52974724995): success.
 
-The two retrieval-evaluation jobs were skipped by workflow policy. These automated checks are not independent assurance. All reviewer sign-off rows remain pending; keep PR #155 in draft and do not merge, tag or publish until review findings and the stated privacy, operations, licensing and maintainer approval gates are resolved.
+Exact test summaries:
+- Python 3.10: `900 passed, 131 skipped, 93 subtests passed`.
+- Python 3.11: `917 passed, 130 skipped, 93 subtests passed`.
+- Python 3.12: `917 passed, 130 skipped, 93 subtests passed`.
+- PostgreSQL integration: `130 passed, 1 skipped, 31 subtests passed`.
+
+Python lint/type/security checks on 3.10, 3.11 and 3.12 passed. Node 20/22 builds, Docker image validation/scans, standard and split-image Compose smoke, Helm validation, production startup guard, secret scan, deterministic reliability fault injection, SDK wheel/erasure/rotation CLI smoke, documentation validation and Prometheus alert syntax validation passed. Two retrieval-evaluation jobs were skipped by PR workflow policy and must not be represented as passes.
+
+The exact-head dependency inventory is [artifact 18334705172](https://github.com/721189/Synapse-Memory/actions/runs/52974725020/artifacts/18334705172), SHA-256 `e5f10b3bb6216e40a136a26e0f3d8d22b5327bf1c66e97d9251000872c3819be`. It contains 23 base Python records, 154 all-extras Python records and 185 Node records (184 third-party plus the private first-party gateway workspace). The base Python inventory has no unknown/proprietary-labelled distributions. The all-extras inventory reports 15 NVIDIA-associated proprietary-labelled distributions and `cuda-toolkit==13.2.2` as `UNKNOWN`; optional GPU/local-model redistribution remains on hold pending component-level licensing review. See `docs/licensing.md` for details.
+
+These results apply only to the stated commit. The documentation changes that record this snapshot create a new head and therefore require fresh exact-head checks. Automated checks are not independent assurance. Reviewer sign-offs remain pending; keep PR #155 in draft and do not merge, tag or publish until the independent security, privacy/legal, operations/recovery, licensing and maintainer approval gates are explicitly resolved.
 
 
 ## 11. Content-encryption rotation and read-only inventory review
