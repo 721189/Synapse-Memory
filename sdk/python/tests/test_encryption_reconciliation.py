@@ -90,7 +90,8 @@ def test_sqlite_reconciliation_is_dry_run_first_and_preserves_search_projection(
         )
         assert preview.dry_run is True
         assert preview.candidates == 1
-        assert preview.encrypted == 1
+        assert preview.eligible == 1
+        assert preview.encrypted == 0
         assert _raw_content(str(path), "legacy-a") == before
 
         applied = reconcile_sqlite_legacy_plaintext(
@@ -98,6 +99,8 @@ def test_sqlite_reconciliation_is_dry_run_first_and_preserves_search_projection(
             dry_run=False, audit_writer=_audit_writer,
         )
         assert applied.dry_run is False
+        assert applied.eligible == 1
+        assert applied.encrypted == 1
         encrypted_content, projection = _raw_content(str(path), "legacy-a")
         assert encrypted_content != plaintext
         assert provider.decrypt(encrypted_content) == plaintext
@@ -304,6 +307,7 @@ def test_postgres_reconciliation_requires_tenant_scope_and_audits_in_transaction
     )
 
     assert report.backend == "postgres"
+    assert report.eligible == 1
     assert report.encrypted == 1
     assert store.connection.commits == 1
     assert store.connection.rollbacks == 0
