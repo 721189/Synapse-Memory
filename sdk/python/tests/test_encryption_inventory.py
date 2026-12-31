@@ -1,0 +1,63 @@
+"""Read-only encryption inventory regression tests."""
+import sqlite3
+
+from cryptography.fernet import Fernet
+
+from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.encryption_inventory import inventory_sqlite_store
+from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+
+
+def _insert(store, memory_id, tenant_id, content):
+    store.insert_memory({
+        "id": memory_id, "tenant_id": tenant_id, "content": content,
+        "category": "private", "confidence": 1.0, "created_at": 100.0,
+        "token_cost": 1, "embedding": [0.1, 0.2, 0.3],
+    })
+
+
+def test_sqlite_inventory_classifies_without_exposing_or_mutating_rows(tmp_path):
+    path = tmp_path / "inventory.db"
+    old_key, active_key = Fernet.generate_key(), Fernet.generate_key()
+    old_store = SQLiteMemoryStore(
+        db_path=str(path), encryption_provider=FernetEncryptionProvider(key=old_key)
+    )
+    _insert(old_store, "a", "tenant_a", "synthetic legacy-key record")
+    _insert(old_store, "b", "tenant_b", "other tenant record")
+    old_store.close()
+
+    conn = sqlite3.connect(path)
+    try:
+        # A damaged token must remain ambiguous, never be called plaintext.
+        conn.execute("UPDATE memories SET content=? WHERE id='a'", ("broken-token",))
+        conn.commit()
+    finally:
+        conn.close()
+
+    provider = FernetEncryptionProvider(keys=[active_key, old_key])
+    store = SQLiteMemoryStore(db_path=str(path), encryption_provider=provider)
+    try:
+        before = sqlite3.connect(path).execute(
+            "SELECT id, tenant_id, content, embedding FROM memories ORDER BY id"
+        ).fetchall()
+        report = inventory_sqlite_store(store, tenant_id="tenant_a", batch_size=1)
+        after_conn = sqlite3.connect(path)
+        try:
+            after = after_conn.execute(
+                "SELECT id, tenant_id, content, embedding FROM memories ORDER BY id"
+            ).fetchall()
+        finally:
+            after_conn.close()
+
+        assert report.scanned_records == 1
+        assert report.encrypted_fields == {
+            "active_key": 1,
+            "fallback_key": 1,
+            "unreadable_or_ambiguous": 1,
+            "missing": 0,
+            "non_text": 0,
+        }
+        assert before == after
+        assert "broken-token" not in repr(report.to_dict())
+    finally:
+        store.close()
