@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.api.fastapi_server import _authorize_api_key_target, app, security_manager
 from synapse_memory.core.auth import (
     APIKeyRecord,
     can_create_api_key,
@@ -871,6 +871,62 @@ class TestGranularAuthzScopes(unittest.TestCase):
             self.assertFalse(valid)
             self.assertIsNone(record)
             self.assertIn("Insufficient scopes", reason)
+
+    def test_key_lifecycle_rejects_legacy_targets_with_non_concrete_bindings(self):
+        principals = (
+            APIKeyRecord(
+                key_id="workspace-admin",
+                key_hash="0" * 64,
+                name="Workspace admin",
+                organization_id="org_issue118",
+                project_id="proj_issue118",
+                tenant_id="tenant_issue118_a",
+                scopes=["auth:keys:revoke", "auth:keys:rotate"],
+                role="workspace_admin",
+                is_active=True,
+                expires_at=None,
+                created_at=1.0,
+                last_used_at=None,
+            ),
+            APIKeyRecord(
+                key_id="organization-admin",
+                key_hash="1" * 64,
+                name="Organization admin",
+                organization_id="org_issue118",
+                project_id="proj_issue118",
+                tenant_id="tenant_issue118_a",
+                scopes=["auth:keys:revoke", "auth:keys:rotate"],
+                role="organization_admin",
+                is_active=True,
+                expires_at=None,
+                created_at=1.0,
+                last_used_at=None,
+            ),
+        )
+        base_target = {
+            "key_id": "legacy-target",
+            "name": "Legacy target",
+            "organization_id": "org_issue118",
+            "project_id": "proj_issue118",
+            "tenant_id": "tenant_issue118_a",
+            "role": "developer",
+            "scopes": ["memories:read"],
+            "is_active": True,
+            "created_at": 1.0,
+        }
+        for principal in principals:
+            for field in ("organization_id", "project_id", "tenant_id"):
+                for invalid_binding in ("", "*"):
+                    with self.subTest(
+                        principal_role=principal.role,
+                        field=field,
+                        invalid_binding=invalid_binding,
+                    ):
+                        target = dict(base_target)
+                        target[field] = invalid_binding
+                        allowed, reason = _authorize_api_key_target(principal, target)
+                        self.assertFalse(allowed, reason)
+                        self.assertIn("non-concrete", reason)
 
     def test_organization_admin_can_create_key_in_another_own_workspace(self):
         caller_token, _ = self.mint(
