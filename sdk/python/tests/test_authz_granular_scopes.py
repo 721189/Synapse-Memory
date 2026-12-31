@@ -900,6 +900,35 @@ class TestGranularAuthzScopes(unittest.TestCase):
             organization_id="org_issue118",
         )
 
+    def test_root_organization_admin_cannot_mint_platform_root_binding(self):
+        # org_root + a non-root project is intentionally normalized to
+        # organization_admin. Allowing that principal to target proj_root would
+        # silently turn the new key into platform_admin regardless of its
+        # requested/stored role.
+        caller_token, caller = self.mint(
+            org="org_root",
+            project="proj_support",
+            tenant="tenant_root_support",
+            role="organization_admin",
+            scopes=["auth:keys:create"],
+        )
+        self.assertEqual(caller.organization_id, "org_root")
+        self.assertEqual(caller.project_id, "proj_support")
+
+        response = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "forbidden-root-binding-escalation",
+                "organization_id": "org_root",
+                "project_id": "proj_root",
+                "tenant_id": "tenant_root_admin",
+                "role": "developer",
+                "scopes": ["memories:read"],
+            },
+            headers=self.headers(caller_token, "tenant_root_support"),
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
     def test_organization_admin_cannot_create_key_in_another_organization(self):
         caller_token, _ = self.mint(
             tenant="tenant_issue118_a",
