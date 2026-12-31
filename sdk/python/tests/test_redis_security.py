@@ -52,6 +52,41 @@ class TestRedisTlsPolicy(unittest.TestCase):
     def test_local_private_network_can_use_plaintext_only_with_explicit_override(self):
         validate_redis_url("redis://redis-state:6379/0", require_tls=False)
 
+    def test_production_tls_opt_out_rejects_remote_redis(self):
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_REDIS_TLS": "false"},
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "restricted to the bundled"):
+                validate_redis_url("redis://cache.example.invalid:6379/0")
+
+    def test_production_tls_opt_out_allows_bundled_and_loopback_redis(self):
+        allowed_hosts = ("redis-state", "localhost", "127.0.0.1", "::1")
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_REDIS_TLS": "false"},
+            clear=True,
+        ):
+            for host in allowed_hosts:
+                with self.subTest(host=host):
+                    validate_redis_url("redis://" + host + ":6379/0")
+
+    def test_production_tls_opt_out_rejects_empty_or_invalid_hosts(self):
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_REDIS_TLS": "false"},
+            clear=True,
+        ):
+            for url in ("redis:///0", "redis://cache.example.invalid/0"):
+                with self.subTest(url=url):
+                    if url == "redis:///0":
+                        with self.assertRaises(ValueError):
+                            validate_redis_url(url)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "restricted to the bundled"):
+                            validate_redis_url(url)
+
     def test_production_policy_fails_before_availability_fallback(self):
         with patch.dict(
             os.environ,
