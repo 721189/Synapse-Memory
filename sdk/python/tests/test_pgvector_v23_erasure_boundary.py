@@ -387,6 +387,99 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
         finally:
             self.store._return_connection(conn)
 
+    def test_postgres_runtime_rotation_is_tenant_scoped_and_idempotent(self):
+        from synapse_memory.core.encryption_rotation import rotate_postgres_tenant
+
+        legacy_provider = self.store.encryption_provider
+        new_key = Fernet.generate_key()
+        external_tenant = "v23_rotation_other_" + uuid.uuid4().hex
+        external_subject = "synthetic_rotation_subject_" + uuid.uuid4().hex
+        external_subject_ref = self.keyring.derive(
+            external_tenant, external_subject
+        )
+        external_tombstone_ref = self.keyring.derive_tombstone_ref(
+            external_tenant, external_subject
+        )
+        external_memory_id = "v23_rotation_other_" + uuid.uuid4().hex
+        self.store.insert_memory(
+            self._memory(
+                external_memory_id,
+                external_tenant,
+                external_subject_ref,
+                external_tombstone_ref,
+            )
+        )
+
+        def raw_content(tenant_id, memory_id):
+            conn = self.store._get_connection()
+            try:
+                with conn.cursor() as cur:
+                    self.store._set_tenant_context(cur, tenant_id)
+                    cur.execute(
+                        "SELECT content FROM public.memories "
+                        "WHERE tenant_id = %s AND id = %s",
+                        (tenant_id, memory_id),
+                    )
+                    row = cur.fetchone()
+                conn.rollback()
+                self.assertIsNotNone(row)
+                return row[0]
+            finally:
+                self.store._return_connection(conn)
+
+        target_before = raw_content(self.tenant_id, self.memory_id)
+        external_before = raw_content(external_tenant, external_memory_id)
+        self.store.encryption_provider = FernetEncryptionProvider(
+            keys=[new_key, legacy_provider.key]
+        )
+
+        preview = rotate_postgres_tenant(
+            self.store,
+            tenant_id=self.tenant_id,
+            batch_size=1,
+            dry_run=True,
+        )
+        self.assertTrue(preview.dry_run)
+        self.assertEqual(preview.scanned_records, 2)
+        self.assertEqual(preview.reencrypted_fields, 2)
+        self.assertEqual(raw_content(self.tenant_id, self.memory_id), target_before)
+
+        applied = rotate_postgres_tenant(
+            self.store,
+            tenant_id=self.tenant_id,
+            batch_size=1,
+            dry_run=False,
+        )
+        self.assertFalse(applied.dry_run)
+        self.assertEqual(applied.scanned_records, 2)
+        self.assertEqual(applied.reencrypted_fields, 2)
+
+        target_after = raw_content(self.tenant_id, self.memory_id)
+        external_after = raw_content(external_tenant, external_memory_id)
+        self.assertNotEqual(target_after, target_before)
+        self.assertEqual(external_after, external_before)
+        self.assertEqual(
+            Fernet(new_key).decrypt(target_after.encode("ascii")).decode("utf-8"),
+            "synthetic PostgreSQL v23 erasure fixture",
+        )
+        with self.assertRaises(Exception):
+            Fernet(legacy_provider.key).decrypt(target_after.encode("ascii"))
+
+        replay = rotate_postgres_tenant(
+            self.store,
+            tenant_id=self.tenant_id,
+            batch_size=10,
+            dry_run=False,
+        )
+        self.assertEqual(replay.reencrypted_fields, 0)
+        self.assertEqual(replay.already_active_fields, 2)
+        self.assertEqual(
+            self.store.get_memory_by_id(
+                self.memory_id, tenant_id=self.tenant_id
+            )["content"],
+            "synthetic PostgreSQL v23 erasure fixture",
+        )
+
     def test_postgres_completed_erasure_retry_survives_signing_key_rotation(self):
         first = self.service.erase_subject(self.tenant_id, self.subject_id)
         self.assertEqual(first["status"], "COMPLETED")
