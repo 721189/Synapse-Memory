@@ -1065,3 +1065,84 @@ def test_completed_tombstone_replay_does_not_create_partial_receipt_on_commit_ac
     finally:
         store.close()
 
+
+
+def test_completed_erasure_retry_rejects_tampered_tombstone_scope():
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    tenant_id = "tenant-tampered-retry-scope"
+    subject_id = "subject-tampered-retry-scope"
+    tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+    try:
+        store.insert_memory(_memory(
+            "mem_tampered_retry_scope",
+            tenant_id,
+            keyring.derive(tenant_id, subject_id),
+            tombstone_ref,
+        ))
+        completed = service.erase_subject(tenant_id, subject_id)
+        assert completed["status"] == "COMPLETED"
+
+        # A validly shaped but incomplete persisted scope must not be treated
+        # as an idempotent completed erasure on retry.
+        with store._get_connection() as conn:
+            conn.execute(
+                "UPDATE subject_erasure_tombstones SET subject_refs_json = ? "
+                "WHERE tenant_id = ? AND tombstone_ref = ?",
+                ("[]", tenant_id, tombstone_ref),
+            )
+            conn.commit()
+
+        with pytest.raises(ErasureOperationError) as raised:
+            service._verify_existing_completed_tombstone(
+                completed["receipt"], tombstone_ref, "[]"
+            )
+        assert raised.value.code == "receipt_persistence_failed"
+        assert store.count_memories(tenant_id) == 0
+    finally:
+        store.close()
+
+
+def test_completed_erasure_retry_rejects_receipt_without_signed_tombstone_binding():
+    from synapse_memory.compliance.erasure_service import ErasureOperationError
+
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    keyring, signer, service = _service(store)
+    tenant_id = "tenant-missing-tombstone-binding"
+    subject_id = "subject-missing-tombstone-binding"
+    tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+    try:
+        store.insert_memory(_memory(
+            "mem_missing_tombstone_binding",
+            tenant_id,
+            keyring.derive(tenant_id, subject_id),
+            tombstone_ref,
+        ))
+        completed = service.erase_subject(tenant_id, subject_id)
+        assert completed["status"] == "COMPLETED"
+
+        # A legacy schema-v4 receipt lacks the tombstone ID binding and must
+        # never authorize an idempotent COMPLETED response.
+        legacy_receipt = json.loads(json.dumps(completed["receipt"]))
+        legacy_receipt["payload"]["schema_version"] = 4
+        legacy_receipt["payload"].pop("tombstone_ref", None)
+        with pytest.raises(ErasureOperationError) as raised:
+            service._verify_existing_completed_tombstone(
+                legacy_receipt, tombstone_ref,
+                json.dumps(
+                    [keyring.derive(tenant_id, subject_id)],
+                    separators=(",", ":"),
+                ),
+            )
+        assert raised.value.code == "receipt_persistence_failed"
+        assert store.count_memories(tenant_id) == 0
+    finally:
+        store.close()
