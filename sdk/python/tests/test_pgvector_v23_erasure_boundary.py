@@ -10,7 +10,7 @@ try:
 except ImportError:  # pragma: no cover - exercised by minimal SQLite-only installs
     psycopg2 = None
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
@@ -462,7 +462,7 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             Fernet(new_key).decrypt(target_after.encode("ascii")).decode("utf-8"),
             "synthetic PostgreSQL v23 erasure fixture",
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidToken):
             Fernet(legacy_provider.key).decrypt(target_after.encode("ascii"))
 
         replay = rotate_postgres_tenant(
