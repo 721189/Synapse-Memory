@@ -56,8 +56,9 @@ class TestRecoveryEnvelopePurgeMigration(unittest.TestCase):
 
     def test_v26_is_registered_as_forward_only_schema_migration(self):
         migration = next(item for item in MIGRATIONS if item.version == 26)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 26)
-        self.assertEqual(MIGRATIONS[-1], migration)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 27)
+        self.assertEqual(migration.version, 26)
+        self.assertNotEqual(MIGRATIONS[-1].version, migration.version)
         self.assertEqual(migration.name, "scheduled_api_key_recovery_envelope_purge")
         self.assertIsNotNone(migration.sqlite)
         self.assertIsNotNone(migration.postgres)
