@@ -67,11 +67,15 @@ separately.
 
 ## Commands
 
-Install the candidate SDK with the optional PostgreSQL dependency when using
-PostgreSQL:
+From a checkout of the exact reviewed 1.5.3 candidate, install the CLI
+from the SDK source. Include the PostgreSQL extra when using PostgreSQL:
 
 ```bash
-pip install "synapse-memory-engine[pgvector]==1.5.3"
+# SQLite
+pip install -e sdk/python
+
+# PostgreSQL
+pip install -e "sdk/python[pgvector]"
 ```
 
 The command is `synapse-memory-rotate-encryption`. It never prints memory IDs,
