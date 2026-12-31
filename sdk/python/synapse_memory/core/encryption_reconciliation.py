@@ -149,7 +149,6 @@ def reconcile_sqlite_legacy_plaintext(
                         "operation": "legacy_plaintext_encrypted",
                         "tenant_id": tenant_id,
                         "memory_id": item["id"],
-                        "content_sha256": item["expected_content_sha256"],
                         "evidence_ref": item["evidence_ref"],
                         "active_key_fingerprint": provider.key_fingerprints[0],
                     })
