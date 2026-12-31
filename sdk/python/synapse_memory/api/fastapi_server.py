@@ -2232,6 +2232,23 @@ def create_api_key(
     target_project = payload.project_id or principal.project_id or "proj_default"
     requested_role = payload.role or "developer"
 
+    # org_root/proj_root bindings deliberately normalize to platform_admin,
+    # while other org_root projects normalize to organization_admin. Do not
+    # silently upcast a lower requested role when creating a key in this
+    # reserved namespace; the persisted role must match its effective binding.
+    if target_org == "org_root":
+        expected_root_role = (
+            "platform_admin" if target_project == "proj_root" else "organization_admin"
+        )
+        if requested_role != expected_root_role:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_CREATE", "DENIED", "request"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Requested role does not match the reserved root binding.",
+            )
+
     allowed, reason = can_create_api_key(
         principal,
         target_org=target_org,
