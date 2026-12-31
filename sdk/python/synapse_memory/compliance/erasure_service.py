@@ -717,7 +717,7 @@ class SubjectErasureService:
                 # so retries after a client/process restart return the original
                 # verified receipt instead of appending a second completion.
                 cur.execute(
-                    "SELECT receipt_hash FROM subject_erasure_tombstones "
+                    "SELECT receipt_hash, subject_refs_json FROM subject_erasure_tombstones "
                     "WHERE tenant_id = %s AND tombstone_ref = %s",
                     (tenant_id, tombstone_ref),
                 )
@@ -729,16 +729,11 @@ class SubjectErasureService:
                     existing_receipt = self._load_receipt_by_hash(
                         cur, tenant_id, existing_hash
                     )
-                    # The tombstone reference is derived with the independent,
-                    # stable tombstone key and this row links the exact signed receipt
-                    # by hash. Do not require retired subject-reference key versions
-                    # merely to replay a completed erasure after all corresponding
-                    # records have been removed.
-                    if (
-                        existing_receipt is None
-                        or existing_receipt["payload"].get("status") != "COMPLETED"
-                    ):
-                        raise ErasureOperationError("receipt_persistence_failed")
+                    existing_receipt = self._verify_existing_completed_tombstone(
+                        existing_receipt,
+                        tombstone_ref,
+                        self._row_value(existing_tombstone, 1, "subject_refs_json"),
+                    )
                     # This is a read-only idempotent replay. Roll back to release
                     # the transaction/advisory locks; committing adds an
                     # unnecessary failure point that could turn a lost COMMIT
@@ -763,7 +758,7 @@ class SubjectErasureService:
                 # SQLite BEGIN IMMEDIATE serializes subject writers and makes
                 # the tombstone a durable idempotency marker across restarts.
                 cur.execute(
-                    "SELECT receipt_hash FROM subject_erasure_tombstones "
+                    "SELECT receipt_hash, subject_refs_json FROM subject_erasure_tombstones "
                     "WHERE tenant_id = ? AND tombstone_ref = ?",
                     (tenant_id, tombstone_ref),
                 )
@@ -775,16 +770,11 @@ class SubjectErasureService:
                     existing_receipt = self._load_receipt_by_hash(
                         cur, tenant_id, existing_hash
                     )
-                    # The tombstone reference is derived with the independent,
-                    # stable tombstone key and this row links the exact signed receipt
-                    # by hash. Do not require retired subject-reference key versions
-                    # merely to replay a completed erasure after all corresponding
-                    # records have been removed.
-                    if (
-                        existing_receipt is None
-                        or existing_receipt["payload"].get("status") != "COMPLETED"
-                    ):
-                        raise ErasureOperationError("receipt_persistence_failed")
+                    existing_receipt = self._verify_existing_completed_tombstone(
+                        existing_receipt,
+                        tombstone_ref,
+                        self._row_value(existing_tombstone, 1, "subject_refs_json"),
+                    )
                     # This is a read-only idempotent replay. Roll back to release
                     # the transaction/advisory locks; committing adds an
                     # unnecessary failure point that could turn a lost COMMIT
@@ -915,6 +905,47 @@ class SubjectErasureService:
         finally:
             if conn is not None:
                 self._release(conn, cur)
+
+    def _verify_existing_completed_tombstone(
+        self,
+        receipt: Optional[Dict[str, Any]],
+        tombstone_ref: str,
+        subject_refs_json: Any,
+    ) -> Dict[str, Any]:
+        """Verify the receipt and scope linked by an existing tombstone row."""
+        if receipt is None or receipt["payload"].get("status") != "COMPLETED":
+            raise ErasureOperationError("receipt_persistence_failed")
+        payload = receipt["payload"]
+        schema_version = payload.get("schema_version")
+        if schema_version == 5:
+            if payload.get("tombstone_ref") != tombstone_ref:
+                raise ErasureOperationError("receipt_persistence_failed")
+            try:
+                subject_refs = json.loads(subject_refs_json)
+            except (TypeError, ValueError):
+                raise ErasureOperationError("receipt_persistence_failed") from None
+            if (
+                not isinstance(subject_refs, list)
+                or not subject_refs
+                or any(
+                    not SubjectReferenceKeyring.is_reference(ref)
+                    for ref in subject_refs
+                )
+                or len(set(subject_refs)) != len(subject_refs)
+                or payload.get("subject_ref") not in subject_refs
+            ):
+                raise ErasureOperationError("receipt_persistence_failed")
+            try:
+                expected_digest = subject_reference_set_sha256(tuple(subject_refs))
+            except (TypeError, ValueError):
+                raise ErasureOperationError("receipt_persistence_failed") from None
+            if payload.get("subject_refs_sha256") != expected_digest:
+                raise ErasureOperationError("receipt_persistence_failed")
+        elif schema_version == 4:
+            # Schema v4 bound the subject-reference set but not the tombstone ID.
+            # It is transitional only and must never authorize a completed marker.
+            raise ErasureOperationError("receipt_persistence_failed")
+        return receipt
 
     def _load_receipt_by_hash(
         self, cur: Any, tenant_id: str, receipt_hash: str
