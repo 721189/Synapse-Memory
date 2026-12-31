@@ -240,7 +240,7 @@ The resolved dependency artifact from run 52969613712 is [artifact 18331472084](
 
 The optional local-model/GPU dependency graph remains blocked from redistribution until component-level NVIDIA terms, source URLs and notice obligations are reviewed. This is not evidence that the default SDK wheel or default engine image contains CUDA binaries. Other manual review items include the LGPL-with-exception PostgreSQL driver, MPL/dual-license packages, and bundled SciPy/GCC runtime notices.
 
-A workflow gap was identified: the Python inventory did not explicitly install the separate MCP and development extras. The candidate workflow has now been updated to resolve `[all,mcp,dev]` and include license files. The 5f8dd artifact remains a valid historical `[all]` snapshot only. The complete-extra inventory on the subsequent workflow head must be reviewed before licensing is marked complete.
+A workflow gap was identified: the Python inventory did not explicitly install the separate MCP and development extras and did not separate base SDK dependencies from optional extras. The candidate workflow now creates isolated core-only and `[all,mcp,dev]` reports, including license files. The 5f8dd artifact remains a valid historical `[all]` snapshot only. Both reports from the subsequent workflow head must be reviewed before licensing is marked complete.
 
 ### Remaining non-engineering approvals and production limits
 
