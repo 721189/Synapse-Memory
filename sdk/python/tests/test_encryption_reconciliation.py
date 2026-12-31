@@ -34,6 +34,10 @@ def _store_with_plaintext(path, key, memory_id, tenant_id, plaintext):
             "UPDATE memories SET content = ?, content_plain = ? WHERE id = ? AND tenant_id = ?",
             (plaintext, plaintext, memory_id, tenant_id),
         )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS reconciliation_audit "
+            "(operation TEXT, tenant_id TEXT, memory_id TEXT, evidence_ref TEXT)"
+        )
         conn.commit()
     finally:
         if str(path) != ":memory:":
@@ -50,6 +54,13 @@ def _raw_content(path, memory_id):
         ).fetchone()
     finally:
         conn.close()
+
+
+def _audit_writer(connection, event):
+    connection.execute(
+        "INSERT INTO reconciliation_audit VALUES (?, ?, ?, ?)",
+        (event["operation"], event["tenant_id"], event["memory_id"], event["evidence_ref"]),
+    )
 
 
 def _manifest(memory_id, plaintext, evidence_ref="review-2026-001"):
@@ -84,13 +95,22 @@ def test_sqlite_reconciliation_is_dry_run_first_and_preserves_search_projection(
 
         applied = reconcile_sqlite_legacy_plaintext(
             store, tenant_id="tenant-a", manifest=manifest, batch_size=1,
-            dry_run=False,
+            dry_run=False, audit_writer=_audit_writer,
         )
         assert applied.dry_run is False
         encrypted_content, projection = _raw_content(str(path), "legacy-a")
         assert encrypted_content != plaintext
         assert provider.decrypt(encrypted_content) == plaintext
         assert projection == plaintext
+        audit = sqlite3.connect(path)
+        try:
+            assert audit.execute(
+                "SELECT operation, tenant_id, memory_id, evidence_ref FROM reconciliation_audit"
+            ).fetchall() == [(
+                "legacy_plaintext_encrypted", "tenant-a", "legacy-a", "review-2026-001"
+            )]
+        finally:
+            audit.close()
     finally:
         store.close()
 
