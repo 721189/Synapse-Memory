@@ -36,6 +36,7 @@ def _seed_legacy_plaintext(database_path, key, tenant_id, memory_id, plaintext):
         )
         connection.commit()
     finally:
+        connection.close()
         store.close()
 
 
