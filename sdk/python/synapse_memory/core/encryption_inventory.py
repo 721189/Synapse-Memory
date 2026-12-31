@@ -99,6 +99,11 @@ def inventory_sqlite_store(
     finally:
         if owns_snapshot:
             conn.rollback()
+        # File-backed SQLite stores create a fresh connection per operation.
+        # Close this inventory-owned handle explicitly; :memory: uses the
+        # store's shared connection and must remain open.
+        if getattr(store, "db_path", None) != ":memory:":
+            conn.close()
     return EncryptionInventoryReport(
         backend="sqlite", tenant_id=tenant_id, scanned_records=scanned,
         encrypted_fields=counts,
