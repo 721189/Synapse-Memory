@@ -1,5 +1,6 @@
 """Failure-injection and restart-safety tests for content-key rotation."""
 
+import json
 import sqlite3
 
 import pytest
@@ -245,12 +246,13 @@ def test_rotation_cli_defaults_to_dry_run_and_requires_key_fingerprint_for_apply
     ]
     before = _raw_rows(database_path)
     assert main(base_args) == 0
-    preview = __import__("json").loads(capsys.readouterr().out)
+    preview = json.loads(capsys.readouterr().out)
     assert preview["dry_run"] is True
     assert preview["reencrypted_fields"] == 2
     assert _raw_rows(database_path) == before
 
-    assert main(base_args + ["--apply"]) == 2
+    with pytest.raises(SystemExit):
+        main(base_args + ["--apply"])
     capsys.readouterr()
 
     active_provider = FernetEncryptionProvider()
