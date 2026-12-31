@@ -21,7 +21,17 @@ services:
       # Bundled Redis is isolated on the private Compose bridge network.
       - SYNAPSE_REQUIRE_REDIS_TLS=${SYNAPSE_REQUIRE_REDIS_TLS:-false}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
-      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
+      # Ordered keyring: first key encrypts; later keys decrypt during rotation.
+      # Keep the legacy single-key variable as a backward-compatible fallback.
+      - SYNAPSE_ENCRYPTION_KEYS=${SYNAPSE_ENCRYPTION_KEYS:-}
+      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:-}
+      - SYNAPSE_ENCRYPTION_KEY_B64_FILE=${SYNAPSE_ENCRYPTION_KEY_B64_FILE:-}
+      - SYNAPSE_KMS_PROVIDER=${SYNAPSE_KMS_PROVIDER:-}
+      - SYNAPSE_KMS_KEY_REF=${SYNAPSE_KMS_KEY_REF:-}
+      - SYNAPSE_KMS_REGION=${SYNAPSE_KMS_REGION:-}
+      - SYNAPSE_KMS_FIELD=${SYNAPSE_KMS_FIELD:-key}
+      - VAULT_ADDR=${VAULT_ADDR:-}
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
       # Optional until durable one-time API-key recovery is enabled.
       - SYNAPSE_API_KEY_RECOVERY_KEY=${SYNAPSE_API_KEY_RECOVERY_KEY:-}
       - SYNAPSE_API_KEY_RECOVERY_KEY_ID=${SYNAPSE_API_KEY_RECOVERY_KEY_ID:-v1}
