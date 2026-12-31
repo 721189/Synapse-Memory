@@ -37,33 +37,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         provider = FernetEncryptionProvider()
         if args.backend == "sqlite":
             from synapse_memory.core.sqlite_db import SQLiteMemoryStore
-            store = SQLiteMemoryStore(
+            sqlite_store = SQLiteMemoryStore(
                 db_path=args.database_path, encryption_provider=provider, fail_closed=True
             )
             try:
                 report = inventory_sqlite_store(
-                    store, tenant_id=args.tenant_id, batch_size=args.batch_size
+                    sqlite_store, tenant_id=args.tenant_id, batch_size=args.batch_size
                 )
             finally:
-                store.close()
+                sqlite_store.close()
         else:
             dsn = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
             if not dsn:
                 parser.error("PostgreSQL inventory requires DATABASE_URL or POSTGRES_URL for the runtime role.")
             from synapse_memory.core.pgvector_db import PGVectorMemoryStore
-            store = PGVectorMemoryStore(
+            pg_store = PGVectorMemoryStore(
                 connection_string=dsn, encryption_provider=provider,
                 auto_init=True, fail_closed=True, apply_schema=False,
             )
             try:
                 report = inventory_postgres_tenant(
-                    store, tenant_id=args.tenant_id, batch_size=args.batch_size
+                    pg_store, tenant_id=args.tenant_id, batch_size=args.batch_size
                 )
             finally:
-                pool = getattr(store, "_pool", None)
+                pool = getattr(pg_store, "_pool", None)
                 if pool is not None:
                     pool.closeall()
-                    store._pool = None
+                    pg_store._pool = None
         print(json.dumps(report.to_dict(), sort_keys=True))
         return 0
     except SystemExit:
