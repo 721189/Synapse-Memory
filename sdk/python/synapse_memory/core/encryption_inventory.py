@@ -130,9 +130,9 @@ def inventory_postgres_tenant(
                 )
                 params = [tenant_id]
                 if last_id is not None:
-                    query += " AND id > %s"
+                    query += ' AND id COLLATE "C" > %s'
                     params.append(last_id)
-                query += " ORDER BY id ASC LIMIT %s"
+                query += ' ORDER BY id COLLATE "C" ASC LIMIT %s'
                 params.append(batch_size)
                 cur.execute(query, tuple(params))
                 rows = cur.fetchall()
@@ -148,6 +148,7 @@ def inventory_postgres_tenant(
                 conn.rollback()
             except Exception:
                 pass
+            store._return_connection(conn)
         if len(rows) < batch_size:
             break
     return EncryptionInventoryReport(
