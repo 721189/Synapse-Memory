@@ -155,6 +155,7 @@ Please verify on a disposable, sanitized environment:
 
 - Fresh migrate-then-run PostgreSQL deployment with distinct bootstrap, migration and DML-only runtime credentials.
 - Correct TLS/CA/hostname verification on remote PostgreSQL and Redis deployments.
+- Explicitly assess the Compose database TLS exception: `deploy/docker-compose.yml` sets `NODE_ENV=production` and defaults `SYNAPSE_REQUIRE_DB_TLS` to `false` for the bundled `postgres-pgvector` service. `validate_postgres_dsn()` accepts that explicit false override without checking the DSN host/topology. Verify that the database endpoint remains on the isolated Compose bridge and that any external/shared PostgreSQL DSN is paired with `SYNAPSE_REQUIRE_DB_TLS=true` and `sslmode=verify-full`. Treat accidental reuse of the false setting with a remote DSN as a transport-confidentiality/integrity risk. This is a maintainer review observation, not an independent finding or proof of current exposure.
 - All replicas receive the same required HMAC/reference/tombstone/signing/recovery secrets and the intended key IDs.
 - Runtime startup refuses unsafe schema/role/trigger/function drift.
 - A pre-erasure backup is restored in isolation with the exact corresponding content-encryption, subject-reference, stable tombstone, receipt-verification, tenant-context and independent recovery-bundle keys.
