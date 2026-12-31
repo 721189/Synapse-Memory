@@ -125,6 +125,32 @@ class TestProductionPostgresTlsPolicy(unittest.TestCase):
                     "postgresql://postgres-pgvector/app"
                 )
 
+    def test_production_tls_opt_out_rejects_libpq_environment_routing(self):
+        for key, value in (
+            ("PGHOSTADDR", "203.0.113.10"),
+            ("PGSERVICE", "remote-db"),
+        ):
+            with self.subTest(variable=key):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "NODE_ENV": "production",
+                        "SYNAPSE_REQUIRE_DB_TLS": "false",
+                        key: value,
+                    },
+                    clear=True,
+                ):
+                    with patch.object(
+                        postgres_security,
+                        "_parse_dsn",
+                        return_value={"host": "postgres-pgvector"},
+                    ):
+                        with self.assertRaisesRegex(
+                            RuntimeError, "restricted to the bundled"
+                        ):
+                            postgres_security.validate_postgres_dsn(
+                                "postgresql://postgres-pgvector/app"
+                            )
     def test_production_tls_opt_out_rejects_hostaddr_or_service_routing(self):
         with patch.dict(
             os.environ,
