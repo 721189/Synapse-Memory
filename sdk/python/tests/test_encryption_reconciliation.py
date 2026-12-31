@@ -312,7 +312,6 @@ def test_postgres_reconciliation_requires_tenant_scope_and_audits_in_transaction
         "operation": "legacy_plaintext_encrypted",
         "tenant_id": "tenant-a",
         "memory_id": "legacy-pg-a",
-        "content_sha256": hashlib.sha256(plaintext.encode("utf-8")).hexdigest(),
         "evidence_ref": "review-pg-001",
         "active_key_fingerprint": provider.active_key_fingerprint,
     }]
