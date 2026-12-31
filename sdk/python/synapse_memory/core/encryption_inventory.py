@@ -66,9 +66,12 @@ def inventory_sqlite_store(
     counts = _empty_counts()
     scanned = 0
     last_id = None
-    while True:
-        conn = store._get_connection()
-        try:
+    conn = store._get_connection()
+    owns_snapshot = not getattr(conn, "in_transaction", False)
+    try:
+        if owns_snapshot:
+            conn.execute("BEGIN")
+        while True:
             clauses, params = [], []
             if tenant_id is not None:
                 clauses.append("tenant_id = ?")
@@ -90,11 +93,11 @@ def inventory_sqlite_store(
                 _classify(provider, row[2], counts)
             scanned += len(rows)
             last_id = str(rows[-1][0])
-        finally:
-            # The inventory never opens a write transaction or issues DML.
-            pass
-        if len(rows) < batch_size:
-            break
+            if len(rows) < batch_size:
+                break
+    finally:
+        if owns_snapshot:
+            conn.rollback()
     return EncryptionInventoryReport(
         backend="sqlite", tenant_id=tenant_id, scanned_records=scanned,
         encrypted_fields=counts,
