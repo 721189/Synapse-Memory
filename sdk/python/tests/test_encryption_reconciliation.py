@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.encryption_reconciliation import (
     LegacyPlaintextReconciliationError,
+    build_legacy_plaintext_audit_writer,
     reconcile_sqlite_legacy_plaintext,
 )
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
@@ -367,3 +368,62 @@ def test_postgres_reconciliation_rolls_back_when_audit_writer_fails(monkeypatch)
     assert store.connection.rollbacks == 1
     assert store.returned == 1
 
+
+
+
+def test_reconciliation_audit_adapter_uses_transaction_managed_security_audit():
+    class FakeSecurityManager:
+        fail_closed = True
+
+        def __init__(self):
+            self.calls = []
+
+        def _log_audit(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+
+    class FakeCursor:
+        def __init__(self, connection):
+            self.connection = connection
+
+    manager = FakeSecurityManager()
+    writer = build_legacy_plaintext_audit_writer(manager)
+    connection = object()
+    event = {
+        "operation": "legacy_plaintext_encrypted",
+        "tenant_id": "tenant-a",
+        "memory_id": "memory-pseudonymous-1",
+        "evidence_ref": "review-2026-001",
+        "active_key_fingerprint": "a" * 64,
+    }
+
+    writer(FakeCursor(connection), event)
+
+    assert len(manager.calls) == 1
+    args, kwargs = manager.calls[0]
+    assert args == (
+        None,
+        "tenant-a",
+        "/internal/encryption/legacy-plaintext-reconciliation",
+        "LEGACY_PLAINTEXT_RECONCILIATION",
+        "SUCCESS",
+        None,
+    )
+    assert kwargs["connection"] is connection
+    assert kwargs["transaction_managed"] is True
+    metadata = __import__("json").loads(kwargs["metadata_json"])
+    assert metadata == {
+        "memory_id": "memory-pseudonymous-1",
+        "evidence_ref": "review-2026-001",
+        "active_key_fingerprint": "a" * 64,
+    }
+
+
+def test_reconciliation_audit_adapter_requires_fail_closed_manager():
+    class NonStrictManager:
+        fail_closed = False
+
+        def _log_audit(self, *_args, **_kwargs):
+            raise AssertionError("must not be called")
+
+    with pytest.raises(ValueError, match="fail-closed SecurityManager"):
+        build_legacy_plaintext_audit_writer(NonStrictManager())
