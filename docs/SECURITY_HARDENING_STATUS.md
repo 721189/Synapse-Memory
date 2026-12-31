@@ -191,3 +191,63 @@ Latest inventory implementation commits are recorded in PR #155. The
 source/test candidate has changed since the previous exact-head snapshot above.
 Do not reuse that older CI result as evidence for the current candidate. Fresh
 exact-head CI is required before calling this work validated.
+
+## Current recovery, monitoring and licensing gate update — 2026-12-31
+
+**Latest fully validated source/test head:** `5f8dd2963f216655340119c7040cb5037a0f9d99`. PR #155 remains open and draft.
+
+### Restore-time erasure replay
+
+- Schema v27 stores the complete historical subject-reference set on each new tombstone. Existing rows receive an empty value; the system does not fabricate historical references.
+- New completed erasure receipts use signed receipt schema v4, which binds a canonical SHA-256 digest of the complete subject-reference set. Recovery recomputes this digest from the tombstone and refuses export/replay when the stored set differs. The separate recovery-bundle HMAC is not treated as proof of the original erasure scope.
+- Signed tenant recovery bundles include the receipt chain/head, tombstones, subject-reference scope and immutable key bindings. Replay validates bundle MAC, receipt signatures/chain, tenant binding, chain-prefix consistency, key fingerprints and receipt-to-tombstone scope before transactional cleanup.
+- Replay scrubs resurrected memory rows, lineage references and built-in agent-run evidence before restoring the receipt/tombstone ledger. SQLite and disposable PostgreSQL pre-erasure restore drills both passed on the exact source/test head. The PostgreSQL drill restored a pre-erasure dump and replayed through the configured least-privilege runtime role; it reported `pre_erasure_replay=valid receipt_signature=valid reingestion=blocked`.
+- Replay preserves unrelated subject/tenant data and is tested for idempotent retries. The API does not stop external writers: operators must keep API writers, workers, scheduled jobs and all external ingestion fenced until every tenant's bundle has replayed and post-checks pass.
+- Pre-v27 tombstones with empty `subject_refs_json` remain unexportable/unreplayable automatically. They need a separately reviewed recovery plan. The automated path must not guess missing reference versions.
+
+### Exact-head automated evidence
+
+On source/test head `5f8dd2963f216655340119c7040cb5037a0f9d99`, all three required workflows succeeded:
+
+- Synapse CI/CD Matrix Pipeline — [run 52969613715](https://github.com/721189/Synapse-Memory/actions/runs/52969613715): **success**.
+- License and SDK Distribution Check — [run 52969613712](https://github.com/721189/Synapse-Memory/actions/runs/52969613712): **success**.
+- MCP Registry metadata validation — [run 52969613716](https://github.com/721189/Synapse-Memory/actions/runs/52969613716): **success**.
+
+Test results:
+- Python 3.10: `896 passed, 131 skipped, 93 subtests passed`.
+- Python 3.11: `913 passed, 130 skipped, 93 subtests passed`.
+- Python 3.12: `913 passed, 130 skipped, 93 subtests passed`.
+- PostgreSQL integration: `130 passed, 1 skipped, 31 subtests passed`.
+- Python lint/type checks on 3.10, 3.11 and 3.12 passed.
+- Node 20/22 builds, standard Compose smoke, split engine/gateway Compose smoke, Docker validation, Helm, production startup guard, secret scan, deterministic reliability fault injection, version consistency and wheel/erasure/rotation CLI smoke passed.
+- Prometheus alert syntax validation passed. The two retrieval evaluation jobs were skipped by PR workflow policy; they are not passes.
+
+The PostgreSQL workflow additionally ran `scripts/backup_restore_drill.py --postgres --allow-source-clone`. Both SQLite and the disposable PostgreSQL recovery drills passed, with the PostgreSQL drill confirming the receipt signature and re-ingestion block after restoring the pre-erasure state.
+
+### Monitoring and operations
+
+The Prometheus rules now include:
+- Engine scrape target down for two minutes.
+- Database pool at 90% or more for five minutes.
+- 5xx request ratio above 5% for five minutes, gated by a minimum request rate.
+- Existing subject-erasure, audit-persistence, API-key lifecycle, recovery purge and missing-security-metric alerts.
+
+The rules use bounded engine metrics and passed `promtool` validation in deployment smoke. The bundled stack still does **not** configure an Alertmanager notification receiver or paging/email/chat route. Prometheus cannot report its own outage; the monitoring stack must be monitored externally. No alert delivery is claimed until a receiver is configured and a witnessed notification test is recorded.
+
+### Dependency licensing review
+
+The resolved dependency artifact from run 52969613712 is [artifact 18331472084](https://github.com/721189/Synapse-Memory/actions/runs/52969613712/artifacts/18331472084), SHA-256 `9abd59496bc995e19f2fabf4cd73d039004b0744b8b27848acc96266e15596f3`. Its Python all-extras inventory contains 131 distribution records and flags 15 NVIDIA proprietary-labelled distributions plus `cuda-toolkit==13.2.2` with `UNKNOWN`. The Node inventory contains 184 third-party records plus the first-party private gateway workspace record. The Apache-2.0 SDK wheel/sdist metadata job passed.
+
+The optional local-model/GPU dependency graph remains blocked from redistribution until component-level NVIDIA terms, source URLs and notice obligations are reviewed. This is not evidence that the default SDK wheel or default engine image contains CUDA binaries. Other manual review items include the LGPL-with-exception PostgreSQL driver, MPL/dual-license packages, and bundled SciPy/GCC runtime notices.
+
+A workflow gap was identified: the Python inventory did not explicitly install the separate MCP and development extras. The candidate workflow has now been updated to resolve `[all,mcp,dev]` and include license files. The 5f8dd artifact remains a valid historical `[all]` snapshot only. The complete-extra inventory on the subsequent workflow head must be reviewed before licensing is marked complete.
+
+### Remaining non-engineering approvals and production limits
+
+1. A qualified reviewer independent of the implementation must assess tenant isolation, signed RLS context, PostgreSQL privileges, authorization/API-key lifecycle, erasure scope, v4 signature binding, recovery-bundle integrity and restore concurrency.
+2. The controller and qualified privacy/legal reviewer must approve the purpose, lawful basis, access, retention and retirement treatment for receipts, tombstones, reference keys, recovery bundles, backups/WAL/PITR and authentication/security logs. No numeric retention period has been selected.
+3. An operator must witness a provider-level backup/PITR/replica restore, exercise external secret recovery and writer fencing, test notification delivery, and document rollback/incident ownership. The disposable CI drill does not certify the production cloud backup provider or external ingestion orchestration.
+4. Legacy pre-v27 tombstones require an approved migration/recovery approach; they cannot pass the new automated replay flow.
+5. Optional GPU/local-model redistribution is not licensed-cleared. Any image that includes the flagged NVIDIA/CUDA components remains on hold pending qualified review and notice handling.
+
+**Disposition:** implementation evidence materially improved and exact-head automated validation passed on 5f8dd. PR #155 remains draft, unmerged and not approved for customer production or release. The later workflow/docs update that expands the Python license inventory to `[all,mcp,dev]` requires its own fresh exact-head checks.
