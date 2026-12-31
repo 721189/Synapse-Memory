@@ -171,6 +171,14 @@ retention must be considered separately.
 - Batch size is bounded to 1–1000 records.
 - A corrupt token or token unreadable by every configured key aborts the
   current batch. The command does not treat unknown data as plaintext.
+- Legacy plaintext rows are not migrated by this command. Migration v4 can
+  backfill the PostgreSQL `content_plain` search projection from pre-P0-2
+  plaintext, but that projection backfill does not itself encrypt the original
+  `content` value. If any legacy plaintext value remains in an encrypted
+  field, rotation fails closed. Inventory and reconcile those rows through a
+  separately reviewed data-migration procedure; do not infer plaintext merely
+  because decryption failed, since a corrupted ciphertext must not be silently
+  wrapped as valid content.
 - PostgreSQL uses the signed tenant context, row locks and compare-and-swap
   updates under the runtime role. SQLite uses a write transaction and
   compare-and-swap updates.
