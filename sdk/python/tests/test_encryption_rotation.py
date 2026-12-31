@@ -356,6 +356,33 @@ def test_rotation_cli_defaults_to_dry_run_and_requires_key_fingerprint_for_apply
         new_only_store.close()
 
 
+
+def test_rotation_cli_never_generates_a_key_for_maintenance(monkeypatch, tmp_path, capsys):
+    from synapse_memory.cli.encryption_rotation_cli import main
+
+    for name in (
+        "SYNAPSE_ENCRYPTION_KEYS",
+        "SYNAPSE_ENCRYPTION_KEY",
+        "SYNAPSE_ENCRYPTION_KEY_B64_FILE",
+        "SYNAPSE_KMS_PROVIDER",
+        "SYNAPSE_KMS_KEY_REF",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SYNAPSE_KEY_FILE", str(tmp_path / "missing-key-file"))
+
+    result = main(
+        [
+            "--backend", "sqlite",
+            "--database-path", str(tmp_path / "not-opened.db"),
+            "--tenant-id", "tenant_a",
+        ]
+    )
+    assert result == 2
+    error = json.loads(capsys.readouterr().err)
+    assert "never creates a development key" in error["message"]
+    assert not (tmp_path / "missing-key-file").exists()
+    assert not (tmp_path / "not-opened.db").exists()
+
 def test_rotation_cli_refuses_apply_when_selected_scope_is_empty(
     monkeypatch, tmp_path, capsys
 ):
