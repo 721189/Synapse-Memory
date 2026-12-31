@@ -403,6 +403,23 @@ class TestDurableAPIKeyLifecyclePostgres(unittest.TestCase):
             1,
         )
 
+    def test_recovery_keyring_replays_old_envelopes_and_uses_new_active_key(self):
+        original = self._create("pg-create-recovery-keyring-old-0001")
+        ring = "pg-test-v2:" + "33" * 32 + ",pg-test-v1:" + "22" * 32
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEYS": ring}):
+            replay = self._create("pg-create-recovery-keyring-old-0001")
+            created = self._create("pg-create-recovery-keyring-new-0001")
+        self.assertEqual(original["api_key"], replay["api_key"])
+        self.assertTrue(replay["replayed"])
+        old_id = self._admin_rows("SELECT secret_key_id FROM public.auth_key_operations WHERE operation_id = %s", (original["operation_id"],))[0][0]
+        new_id = self._admin_rows("SELECT secret_key_id FROM public.auth_key_operations WHERE operation_id = %s", (created["operation_id"],))[0][0]
+        self.assertEqual(old_id, "pg-test-v1")
+        self.assertEqual(new_id, "pg-test-v2")
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEYS": "pg-test-v2:" + "33" * 32}):
+            with self.assertRaisesRegex(RuntimeError, "key version is unavailable"):
+                self._create("pg-create-recovery-keyring-old-0001")
+        self.assertEqual(self._admin_rows("SELECT count(*) FROM public.auth_key_operations WHERE organization_id = %s", (self.organization_id,))[0][0], 2)
+        self.assertEqual(self._admin_rows("SELECT count(*) FROM public.api_keys WHERE organization_id = %s", (self.organization_id,))[0][0], 2)
     def test_create_retry_after_new_manager_instance_recovers_same_secret(self):
         idem = "postgres-restart-operation-000001"
         first = self._create(idem)

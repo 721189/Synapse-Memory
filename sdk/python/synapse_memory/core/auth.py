@@ -1359,16 +1359,51 @@ class SecurityManager:
         return hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _operation_recovery_key() -> Tuple[str, bytes]:
+    def _operation_recovery_keys() -> List[Tuple[str, bytes]]:
+        """Return the ordered API-key recovery ring (active key first).
+
+        SYNAPSE_API_KEY_RECOVERY_KEYS uses comma-separated ``key-id:64-hex``
+        entries. Entry zero encrypts new recovery envelopes; every configured
+        version can decrypt envelopes carrying its exact stored key ID.
+        The legacy single-key variables remain supported when the ring is empty.
+        """
+        configured = os.environ.get("SYNAPSE_API_KEY_RECOVERY_KEYS", "").strip()
+        if configured:
+            entries = configured.split(",")
+            if len(entries) > 8:
+                raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEYS may contain at most 8 versions.")
+            keys: List[Tuple[str, bytes]] = []
+            seen_ids = set()
+            seen_material = set()
+            for entry in entries:
+                key_id, separator, key_hex = entry.strip().partition(":")
+                key_hex = key_hex.strip()
+                if (not separator or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key_id)
+                        or not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex)):
+                    raise RuntimeError("Each SYNAPSE_API_KEY_RECOVERY_KEYS entry must be key-id:64-hex.")
+                key = bytes.fromhex(key_hex)
+                if key_id in seen_ids:
+                    raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEYS contains a duplicate key ID.")
+                if key in seen_material:
+                    raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEYS contains duplicate key material.")
+                seen_ids.add(key_id)
+                seen_material.add(key)
+                keys.append((key_id, key))
+            return keys
+
+        # Backward-compatible single-key mode.
         key_hex = os.environ.get("SYNAPSE_API_KEY_RECOVERY_KEY", "").strip()
         key_id = os.environ.get("SYNAPSE_API_KEY_RECOVERY_KEY_ID", "v1").strip()
         if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
-            raise RuntimeError(
-                "SYNAPSE_API_KEY_RECOVERY_KEY must be a 32-byte hexadecimal secret."
-            )
+            raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEY must be a 32-byte hexadecimal secret.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key_id):
             raise RuntimeError("SYNAPSE_API_KEY_RECOVERY_KEY_ID is invalid.")
-        return key_id, bytes.fromhex(key_hex)
+        return [(key_id, bytes.fromhex(key_hex))]
+
+    @staticmethod
+    def _operation_recovery_key() -> Tuple[str, bytes]:
+        """Return the active (first) recovery key for new envelopes."""
+        return SecurityManager._operation_recovery_keys()[0]
 
     @staticmethod
     def _operation_aad(
@@ -1412,8 +1447,10 @@ class SecurityManager:
             raise APIKeyOperationRecoveryExpired(
                 "The operation committed, but its one-time credential recovery window has expired."
             )
-        key_id, key = self._operation_recovery_key()
-        if operation.get("secret_key_id") != key_id:
+        stored_key_id = str(operation.get("secret_key_id") or "")
+        keyring = dict(self._operation_recovery_keys())
+        key = keyring.get(stored_key_id)
+        if key is None:
             raise RuntimeError(
                 "The required API-key recovery key version is unavailable; no replacement credential was generated."
             )

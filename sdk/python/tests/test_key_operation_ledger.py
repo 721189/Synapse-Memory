@@ -991,6 +991,37 @@ class TestDurableAPIKeyLifecycle(unittest.TestCase):
         self.assertEqual(self._count("auth_key_operations"), 1)
         self.assertEqual(self._count("auth_audit_logs"), 1)
 
+    def test_recovery_keyring_replays_old_envelopes_and_uses_new_active_key(self):
+        original = self._create(idem="create-recovery-keyring-old-0001")
+        ring = "test-v2:" + "22" * 32 + ",test-v1:" + "11" * 32
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEYS": ring}):
+            replay = self._create(idem="create-recovery-keyring-old-0001")
+            created = self._create(idem="create-recovery-keyring-new-0001")
+        self.assertEqual(original["api_key"], replay["api_key"])
+        self.assertTrue(replay["replayed"])
+        old_id = self._rows("SELECT secret_key_id FROM auth_key_operations WHERE operation_id = ?", (original["operation_id"],))[0][0]
+        new_id = self._rows("SELECT secret_key_id FROM auth_key_operations WHERE operation_id = ?", (created["operation_id"],))[0][0]
+        self.assertEqual(old_id, "test-v1")
+        self.assertEqual(new_id, "test-v2")
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEYS": "test-v2:" + "22" * 32}):
+            with self.assertRaisesRegex(RuntimeError, "key version is unavailable"):
+                self._create(idem="create-recovery-keyring-old-0001")
+        self.assertEqual(self._count("api_keys"), 2)
+        self.assertEqual(self._count("auth_key_operations"), 2)
+
+    def test_recovery_keyring_rejects_malformed_duplicate_or_oversized_rings(self):
+        invalid_rings = (
+            "missing-separator",
+            "test-v1:" + "11" * 32 + ",test-v1:" + "22" * 32,
+            "test-v1:" + "11" * 32 + ",test-v2:" + "11" * 32,
+            "test-v1:" + "11" * 31,
+            ",".join(f"v{i}:" + f"{i:02x}" * 32 for i in range(1, 10)),
+        )
+        for ring in invalid_rings:
+            with self.subTest(ring=ring[:32]):
+                with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEYS": ring}):
+                    with self.assertRaises(RuntimeError):
+                        SecurityManager._operation_recovery_keys()
     def test_missing_recovery_key_fails_before_any_lifecycle_write(self):
         with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
             with self.assertRaisesRegex(RuntimeError, "32-byte hexadecimal secret"):
