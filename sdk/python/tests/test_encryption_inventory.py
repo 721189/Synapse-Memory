@@ -83,3 +83,17 @@ def test_inventory_cli_refuses_to_generate_a_development_key(monkeypatch, tmp_pa
     assert "never creates a development key" in capsys.readouterr().err
     assert not (tmp_path / "missing-key").exists()
     assert not (tmp_path / "missing.db").exists()
+
+def test_sqlite_inventory_preserves_shared_in_memory_connection():
+    key = Fernet.generate_key()
+    store = SQLiteMemoryStore(
+        db_path=":memory:",
+        encryption_provider=FernetEncryptionProvider(key=key),
+    )
+    try:
+        _insert(store, "memory_a", "tenant_a", "synthetic in-memory fixture")
+        report = inventory_sqlite_store(store, tenant_id="tenant_a", batch_size=1)
+        assert report.scanned_records == 1
+        assert store.get_memory("memory_a", "tenant_id") is not None
+    finally:
+        store.close()
