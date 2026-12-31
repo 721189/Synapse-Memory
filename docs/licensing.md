@@ -287,7 +287,7 @@ obligations and final artifact scope before release approval.
 
 ### Current Node lockfile metadata audit — 2026-12-31
 
-The current PR #155 candidate's `package-lock.json` (lockfile v3; SHA-256 of the retrieved Git blob is tracked by GitHub as blob `8015a698ab6b1098e19e227149fbe43d1244f5a0`) contains 277 third-party package entries. All 277 have a populated `license` field in lockfile metadata; this does not establish that all licenses are compatible or that every package is shipped in the production image.
+The current PR #155 candidate's `package-lock.json` (lockfile v3; Git blob ID `8015a698ab6b1098e19e227149fbe43d1244f5a0`) contains 277 third-party package entries. All 277 have a populated `license` field in lockfile metadata; this does not establish that all licenses are compatible or that every package is shipped in the production image.
 
 | Lockfile license expression | Entries |
 |---|---:|
