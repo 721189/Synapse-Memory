@@ -128,7 +128,7 @@ def inventory_postgres_tenant(
                     "SELECT id, content, content_plain FROM public.memories "
                     "WHERE tenant_id = %s"
                 )
-                params = [tenant_id]
+                params: list[Any] = [tenant_id]
                 if last_id is not None:
                     query += ' AND id COLLATE "C" > %s'
                     params.append(last_id)
