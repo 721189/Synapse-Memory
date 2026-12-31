@@ -85,6 +85,7 @@ synapse-mcp = "synapse_memory.integrations.mcp:main"
 synapse-memory-engine = "synapse_memory.integrations.mcp:main"
 synapse-memory-verify-erasure-receipt = "synapse_memory.compliance.cli:main"
 synapse-memory-rotate-encryption = "synapse_memory.cli.encryption_rotation_cli:main"
+synapse-memory-reconcile-legacy-plaintext = "synapse_memory.cli.encryption_reconciliation_cli:main"
 synapse-memory-inventory-encryption = "synapse_memory.cli.encryption_inventory_cli:main"
 
 [tool.setuptools.packages.find]
