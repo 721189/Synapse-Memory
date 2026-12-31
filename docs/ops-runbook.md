@@ -35,6 +35,18 @@ Related: `docs/production-hardening-baseline.md`, `SECURITY.md`,
 
 Every PostgreSQL API process verifies the applied schema ledger, signed tenant RLS policies, role memberships/privileges, protected erasure functions, and the schema-v24 trace metadata trigger before it accepts traffic. The role verification command (`python scripts/provision_db_roles.py --verify-only`) validates the migration-owned v24 trigger/function ownership, fixed `search_path`, enabled state, and runtime/PUBLIC ACLs; it also checks that authentication-audit SECURITY DEFINER entry points, including the v25 retry-safe unattributed-audit function and the v26 recovery-envelope purge function, are migration-owned, fixed-search-path, executable by the runtime role, and not executable by PUBLIC. The v26 function separately verifies signed system context and enforces its bounded cleanup contract using the PostgreSQL clock. A disabled guard or drifted function ACL is a deployment failure: restore the migration-owned contract through a reviewed migration/forward-fix; do not grant the runtime role direct trace-event UPDATE or trigger privileges.
 
+Operational alert thresholds:
+- **Engine scrape down:** `up{job="synapse-memory-engine"} == 0` for 2 minutes. This is a target-level signal; it cannot alert when Prometheus itself is unavailable.
+- **Database pool saturation:** 90% or more of `synapse_db_pool_size` checked out for 5 minutes. Inspect pool usage, query latency and connection lifecycle before changing pool limits.
+- **Server errors:** more than 5% 5xx responses for 5 minutes, with a minimum request rate above 1 request/second to avoid low-volume noise.
+
+The engine exports request counters with numeric `status` labels and pool usage
+as gauges. These rules use only those existing bounded metrics. Prometheus
+retention is configured for 15 days in the bundled Compose stack; set retention
+and persistent storage to match your incident-investigation and compliance
+requirements. A Prometheus instance cannot notify anyone about its own outage:
+monitor Prometheus/Alertmanager externally.
+
 ## 2. Health model — which probe means what
 
 | Probe | Target | Meaning |
@@ -51,10 +63,11 @@ Triage order: gateway `/api/ready` 503 → engine `/readiness` → `/health`
 (`synapse_db_pool_in_use/size`, `synapse_rate_limit_rejections_total`).
 
 The bundled Prometheus rule group at
-`deploy/observability/prometheus/alerts.yml` evaluates alerts for partial or
-failed subject erasure, erasure-audit and general audit-persistence failures,
-uncertain API-key lifecycle outcomes, recovery-purge failures, stale purge
-success, saturated purge cycles, and missing security metrics. Configure an authenticated Alertmanager or managed
+`deploy/observability/prometheus/alerts.yml` evaluates engine scrape availability,
+server-error rate, database-pool saturation, partial or failed subject erasure,
+erasure-audit and general audit-persistence failures, uncertain API-key lifecycle
+outcomes, recovery-purge failures, stale purge success, saturated purge cycles,
+and missing security metrics. Configure an authenticated Alertmanager or managed
 alerting receiver for notification delivery; the bundled Compose stack only
 evaluates and displays alert state.
 
