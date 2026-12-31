@@ -96,19 +96,20 @@ Use synthetic tenant and subject IDs in a drill, never production subject identi
 
 ### Content encryption key
 
-**A built-in content-key rotation/re-encryption workflow is not currently
-implemented.** Do not set an assumed `SYNAPSE_ENCRYPTION_KEY_NEXT` variable or
-remove/replace the active `SYNAPSE_ENCRYPTION_KEY` as a rotation procedure.
-The `SYNAPSE_ENCRYPTION_KEYS` setting is not MultiFernet in the current
-memory-store decrypt path: the provider selects only the first configured key,
-and additional values are not tried to decrypt existing ciphertext.
+The 1.5.3 candidate implements an ordered Fernet keyring and a bounded
+re-encryption CLI. It is not a blanket statement that every stored derivative
+is encrypted: SQLite rotates encrypted content and embedding fields; PostgreSQL
+rotates encrypted content only. PostgreSQL `content_plain`, vector embeddings,
+and generated search indexes remain readable derivatives by design.
 
-For now, preserve the exact active key in protected secret custody and restore
-it unchanged with the corresponding database. A key change without a reviewed,
-tested, forward-only re-encryption migration can make existing ciphertext
-unreadable. Treat content-key rotation as a release blocker for any environment
-that requires periodic rotation until a supported migration tool and recovery
-procedure are implemented and validated on a disposable restore.
+Do not perform a production rotation until the exact candidate commit passes
+the Python and live PostgreSQL integration suites, and an isolated backup/restore
+drill demonstrates recovery with the post-rotation key. Follow
+[the content encryption key rotation procedure](CONTENT_ENCRYPTION_KEY_ROTATION.md).
+Preserve old keys for any backup, WAL/PITR, replica or disaster-recovery copy
+that may still contain ciphertext encrypted under them. Do not assume that
+removing an old key from runtime configuration makes historical copies safe
+to discard.
 
 ### Receipt-signing key
 
