@@ -210,6 +210,73 @@ def test_sqlite_rotation_rolls_back_entire_failed_batch(tmp_path):
         store.close()
 
 
+
+def test_rotation_cli_defaults_to_dry_run_and_requires_key_fingerprint_for_apply(
+    monkeypatch, tmp_path, capsys
+):
+    from synapse_memory.cli.encryption_rotation_cli import main
+
+    database_path = tmp_path / "rotation-cli.db"
+    old_key = Fernet.generate_key()
+    new_key = Fernet.generate_key()
+    old_store = SQLiteMemoryStore(
+        db_path=str(database_path),
+        encryption_provider=FernetEncryptionProvider(key=old_key),
+    )
+    _insert_memory(
+        old_store,
+        "cli-memory",
+        "tenant_cli",
+        "synthetic CLI rotation content",
+    )
+    old_store.close()
+
+    monkeypatch.setenv(
+        "SYNAPSE_ENCRYPTION_KEYS",
+        f"{new_key.decode('ascii')},{old_key.decode('ascii')}",
+    )
+    monkeypatch.setenv("SYNAPSE_KEY_FILE", str(tmp_path / "unused-development-key"))
+
+    base_args = [
+        "--backend", "sqlite",
+        "--database-path", str(database_path),
+        "--tenant-id", "tenant_cli",
+        "--batch-size", "1",
+    ]
+    before = _raw_rows(database_path)
+    assert main(base_args) == 0
+    preview = __import__("json").loads(capsys.readouterr().out)
+    assert preview["dry_run"] is True
+    assert preview["reencrypted_fields"] == 2
+    assert _raw_rows(database_path) == before
+
+    assert main(base_args + ["--apply"]) == 2
+    capsys.readouterr()
+
+    active_provider = FernetEncryptionProvider()
+    assert main(
+        base_args
+        + [
+            "--apply",
+            "--expected-active-key-fingerprint",
+            active_provider.active_key_fingerprint,
+        ]
+    ) == 0
+    applied = __import__("json").loads(capsys.readouterr().out)
+    assert applied["dry_run"] is False
+    assert applied["reencrypted_fields"] == 2
+
+    # Once every row is verified under the new key, a one-key-only process can
+    # still read the migrated SQLite store without retaining the old key.
+    monkeypatch.setenv("SYNAPSE_ENCRYPTION_KEYS", new_key.decode("ascii"))
+    new_only_store = SQLiteMemoryStore(db_path=str(database_path))
+    try:
+        assert new_only_store.get_memory_by_id(
+            "cli-memory", tenant_id="tenant_cli"
+        )["content"] == "synthetic CLI rotation content"
+    finally:
+        new_only_store.close()
+
 def test_sqlite_rotation_rejects_unsafe_scope_and_batch_size(tmp_path):
     store = SQLiteMemoryStore(
         db_path=str(tmp_path / "rotation-validation.db"),
