@@ -39,8 +39,36 @@ def _parse_dsn(dsn: str) -> Dict[str, Any]:
 
 
 def validate_postgres_dsn(dsn: str, *, require_tls: bool | None = None) -> None:
-    """Reject production PostgreSQL DSNs without full CA + hostname verification."""
+    """Reject unsafe production DSNs, including remote use of the Compose TLS opt-out."""
     required = database_tls_required() if require_tls is None else require_tls
+    production = os.environ.get("NODE_ENV", "").strip().lower() == "production"
+
+    if not required and production:
+        # The bundled Compose topology deliberately opts out because its
+        # postgres-pgvector service is on a private single-host bridge without
+        # TLS. Do not let that exception silently follow an operator who
+        # repoints DATABASE_URL at a remote/shared endpoint. Requiring the
+        # exact service host and rejecting libpq routing indirection keeps the
+        # exception narrow; external production databases must use verify-full.
+        try:
+            parameters = _parse_dsn(dsn)
+        except Exception:
+            raise RuntimeError(
+                "Production PostgreSQL DSN could not be parsed for TLS opt-out validation."
+            ) from None
+        host = str(parameters.get("host", "")).strip().lower().rstrip(".")
+        if (
+            host != "postgres-pgvector"
+            or parameters.get("hostaddr")
+            or parameters.get("service")
+        ):
+            raise RuntimeError(
+                "Production PostgreSQL TLS opt-out is restricted to the bundled "
+                "postgres-pgvector Compose service; enable SYNAPSE_REQUIRE_DB_TLS=true "
+                "and sslmode=verify-full for external database endpoints."
+            )
+        return
+
     if not required:
         return
     try:
