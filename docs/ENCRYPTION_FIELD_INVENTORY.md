@@ -13,9 +13,12 @@ rotation command manages.
   plaintext, corrupted ciphertext, wrong encoding, or ciphertext whose key is
   missing.
 - `missing` and `non_text`: empty/null and non-text stored values.
-- PostgreSQL additionally reports the number of records with a non-empty
-  `content_plain` search projection. That projection is intentionally
-  plaintext in the current schema and is not covered by Fernet rotation.
+- Both backends report the number of records with a non-empty `content_plain`
+  search projection, plus how many projections exactly match or differ from
+  the stored `content`. This is a reconciliation signal only: equality is not
+  proof of legacy plaintext, and inequality is not proof of corruption. The
+  projection is intentionally plaintext in the current schema and is not
+  covered by Fernet rotation.
 
 The command emits aggregate counts only. It does not emit memory IDs, tenant
 IDs beyond the explicitly selected scope, field contents, ciphertext, or key
@@ -73,9 +76,10 @@ their provenance using a separately approved, backed-up, tenant-scoped
 reconciliation process. A failed decrypt is not evidence that a value is
 plaintext.
 
-A non-zero PostgreSQL `plaintext_projection_records` count is expected when
-searchable plaintext projection is enabled. It is a separate data-at-rest and
-retention decision; the current rotation command does not encrypt that
+A non-zero `plaintext_projection_records` count is expected when searchable
+plaintext projection is enabled. `projection_matches_content` may help locate
+rows affected by historical backfill, but it is not a classification or
+permission to rewrite data. It is a separate data-at-rest and retention decision; the current rotation command does not encrypt that
 projection, native vector embeddings, generated search vectors, backups, WAL,
 PITR archives, replicas, or external caches.
 
