@@ -110,20 +110,21 @@ class TestProductionPostgresTlsPolicy(unittest.TestCase):
                         "postgresql://db.example.invalid/app"
                     )
 
-    def test_production_tls_opt_out_allows_only_bundled_compose_service(self):
+    def test_production_tls_opt_out_allows_bundled_and_loopback_hosts(self):
+        allowed_hosts = ("postgres-pgvector", "localhost", "127.0.0.1", "::1")
         with patch.dict(
             os.environ,
             {"NODE_ENV": "production", "SYNAPSE_REQUIRE_DB_TLS": "false"},
             clear=True,
         ):
-            with patch.object(
-                postgres_security,
-                "_parse_dsn",
-                return_value={"host": "postgres-pgvector"},
-            ):
-                postgres_security.validate_postgres_dsn(
-                    "postgresql://postgres-pgvector/app"
-                )
+            for host in allowed_hosts:
+                with self.subTest(host=host):
+                    with patch.object(
+                        postgres_security, "_parse_dsn", return_value={"host": host}
+                    ):
+                        postgres_security.validate_postgres_dsn(
+                            "postgresql://" + host + "/app"
+                        )
 
     def test_production_tls_opt_out_rejects_libpq_environment_routing(self):
         for key, value in (
