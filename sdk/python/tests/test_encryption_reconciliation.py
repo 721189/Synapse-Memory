@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 from cryptography.fernet import Fernet
 
+from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.encryption_reconciliation import (
     LegacyPlaintextReconciliationError,
@@ -427,3 +428,53 @@ def test_reconciliation_audit_adapter_requires_fail_closed_manager():
 
     with pytest.raises(ValueError, match="fail-closed SecurityManager"):
         build_legacy_plaintext_audit_writer(NonStrictManager())
+
+
+
+def test_sqlite_reconciliation_writes_through_security_manager_audit(tmp_path):
+    path = tmp_path / "legacy-with-auth-audit.db"
+    key = Fernet.generate_key()
+    plaintext = "synthetic SQLite legacy plaintext for audit integration"
+    store, provider = _store_with_plaintext(
+        path, key, "legacy-audit-adapter", "tenant-a", plaintext
+    )
+    manager = SecurityManager(db_path=str(path), fail_closed=True)
+    try:
+        writer = build_legacy_plaintext_audit_writer(manager)
+        manifest = _manifest("legacy-audit-adapter", plaintext)
+        preview = reconcile_sqlite_legacy_plaintext(
+            store, tenant_id="tenant-a", manifest=manifest, dry_run=True
+        )
+        applied = reconcile_sqlite_legacy_plaintext(
+            store,
+            tenant_id="tenant-a",
+            manifest=manifest,
+            dry_run=False,
+            audit_writer=writer,
+            expected_active_key_fingerprint=preview.active_key_fingerprint,
+        )
+        assert applied.encrypted == 1
+        assert provider.decrypt(_raw_content(str(path), "legacy-audit-adapter")[0]) == plaintext
+
+        database = sqlite3.connect(path)
+        try:
+            rows = database.execute(
+                "SELECT action, outcome, metadata_json FROM auth_audit_logs "
+                "WHERE tenant_id = ? AND route = ?",
+                (
+                    "tenant-a",
+                    "/internal/encryption/legacy-plaintext-reconciliation",
+                ),
+            ).fetchall()
+        finally:
+            database.close()
+        assert len(rows) == 1
+        assert rows[0][0] == "LEGACY_PLAINTEXT_RECONCILIATION"
+        assert rows[0][1] == "SUCCESS"
+        metadata = __import__("json").loads(rows[0][2])
+        assert metadata["memory_id"] == "legacy-audit-adapter"
+        assert metadata["evidence_ref"] == "review-2026-001"
+        assert metadata["active_key_fingerprint"] == provider.active_key_fingerprint
+        assert plaintext not in rows[0][2]
+    finally:
+        store.close()
