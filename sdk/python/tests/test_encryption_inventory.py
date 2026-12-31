@@ -94,6 +94,7 @@ def test_sqlite_inventory_preserves_shared_in_memory_connection():
         _insert(store, "memory_a", "tenant_a", "synthetic in-memory fixture")
         report = inventory_sqlite_store(store, tenant_id="tenant_a", batch_size=1)
         assert report.scanned_records == 1
-        assert store.get_memory("memory_a", "tenant_id") is not None
+        conn = store._get_connection()
+        assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1
     finally:
         store.close()
