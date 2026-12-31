@@ -25,6 +25,7 @@ registry as io.github.721189/synapse-memory, version 1.5.2.
 - [Backup and recovery](backup-recovery.md)
 - [DPDP Erasure v0 operator guide](DPDP_ERASURE_RECEIPT.md)
 - [DPDP Erasure v0 deletion coverage matrix](DPDP_ERASURE_COVERAGE.md)
+- [Erasure evidence and tombstone retention framework](ERASURE_EVIDENCE_RETENTION_FRAMEWORK.md)
 - [Production hardening baseline](production-hardening-baseline.md)
 - [Licensing policy](licensing.md)
 
