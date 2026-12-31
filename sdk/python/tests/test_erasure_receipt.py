@@ -12,6 +12,7 @@ from synapse_memory.compliance.erasure_receipt import (
     build_receipt_payload,
     canonicalize_receipt_payload,
     verify_signed_receipt,
+    subject_reference_set_sha256,
 )
 
 
@@ -296,4 +297,30 @@ def test_verification_key_ring_rejects_missing_historical_key():
     with pytest.raises(ReceiptVerificationError, match="not configured"):
         new_signer.public_key_for(old_signer.key_id)
 
+def test_schema_v4_receipt_signs_the_complete_subject_reference_set():
+    signer = ErasureReceiptSigner("signing-key-v4", Ed25519PrivateKey.generate())
+    references = ("v2:" + "b" * 64, "v1:" + "a" * 64)
+    digest = subject_reference_set_sha256(references)
+    assert digest == subject_reference_set_sha256(tuple(reversed(references)))
+
+    payload = _payload()
+    payload["schema_version"] = 4
+    payload["subject_refs_sha256"] = digest
+    receipt = signer.sign(payload)
+    verify_signed_receipt(
+        receipt,
+        signer._private_key.public_key(),
+        expected_tenant_ref="tr1:" + "b" * 64,
+    )
+    receipt["payload"]["subject_refs_sha256"] = "0" * 64
+    with pytest.raises(ReceiptVerificationError):
+        verify_signed_receipt(receipt, signer._private_key.public_key())
+
+
+def test_subject_reference_set_digest_rejects_empty_or_duplicate_references():
+    with pytest.raises(ValueError, match="unique versioned references"):
+        subject_reference_set_sha256(())
+    reference = "v1:" + "a" * 64
+    with pytest.raises(ValueError, match="unique versioned references"):
+        subject_reference_set_sha256((reference, reference))
 
