@@ -941,9 +941,10 @@ class SubjectErasureService:
                 raise ErasureOperationError("receipt_persistence_failed") from None
             if payload.get("subject_refs_sha256") != expected_digest:
                 raise ErasureOperationError("receipt_persistence_failed")
-        elif schema_version == 4:
-            # Schema v4 bound the subject-reference set but not the tombstone ID.
-            # It is transitional only and must never authorize a completed marker.
+        else:
+            # Only schema v5 binds both the complete subject-reference set and
+            # the exact tombstone ID. Older and unknown schemas cannot authorize
+            # an idempotent completed-erasure response.
             raise ErasureOperationError("receipt_persistence_failed")
         return receipt
 
