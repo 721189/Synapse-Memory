@@ -24,7 +24,6 @@ from synapse_memory.core.migrations_v23 import expected_m23_duplicate_key_valida
 from synapse_memory.core.migrations_v24 import expected_m24_trace_metadata_guard_source
 from synapse_memory.core.encryption import (
     FernetEncryptionProvider,
-    KeyManagementProvider,
 )
 
 logger = logging.getLogger("PGVectorMemoryStore")
@@ -171,8 +170,9 @@ class PGVectorMemoryStore:
         if encryption_provider is not None:
             self.encryption_provider = encryption_provider
         else:
-            key = KeyManagementProvider.get_encryption_key()
-            self.encryption_provider = FernetEncryptionProvider(key)
+            # Load the complete ordered keyring: first key encrypts, all keys
+            # remain available for reads during a staged re-encryption rollout.
+            self.encryption_provider = FernetEncryptionProvider()
 
         # In-memory shadow cache for local development/testing fallback
         self._fallback_cache: Dict[str, Dict[str, Any]] = {}
