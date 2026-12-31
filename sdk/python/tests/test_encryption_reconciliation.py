@@ -94,6 +94,19 @@ def test_sqlite_reconciliation_is_dry_run_first_and_preserves_search_projection(
         assert preview.encrypted == 0
         assert _raw_content(str(path), "legacy-a") == before
 
+        with pytest.raises(ValueError, match="active key fingerprint"):
+            reconcile_sqlite_legacy_plaintext(
+                store, tenant_id="tenant-a", manifest=manifest, dry_run=False,
+                audit_writer=_audit_writer,
+            )
+        with pytest.raises(ValueError, match="active key fingerprint"):
+            reconcile_sqlite_legacy_plaintext(
+                store, tenant_id="tenant-a", manifest=manifest, dry_run=False,
+                audit_writer=_audit_writer,
+                expected_active_key_fingerprint="0" * 64,
+            )
+        assert _raw_content(str(path), "legacy-a") == before
+
         applied = reconcile_sqlite_legacy_plaintext(
             store, tenant_id="tenant-a", manifest=manifest, batch_size=1,
             dry_run=False, audit_writer=_audit_writer,
