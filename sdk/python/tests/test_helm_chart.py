@@ -192,6 +192,11 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
         self.assertIn("SYNAPSE_DB_ADMIN_ROLE:", read(CONFIGMAP))
         self.assertIn('dbAdminRole: "synapse_admin"', read(VALUES))
 
+    def test_api_key_recovery_keyring_env_and_secret_are_wired(self):
+        self.assertIn("- name: SYNAPSE_API_KEY_RECOVERY_KEYS", self.engine)
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEYS:", read(os.path.join(CHART, "templates", "secret.yaml")))
+        self.assertIn('apiKeyRecoveryKeys: ""', read(VALUES))
+
     def test_migrate_then_run_env_present(self):
         self.assertIn("- name: SYNAPSE_APPLY_DB_SCHEMA", self.engine)
 

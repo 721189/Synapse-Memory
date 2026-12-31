@@ -142,7 +142,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_API_KEY
-            # Optional secret: when absent, lifecycle recovery fails closed.
+            # Ordered versioned keyring. Empty/missing preserves legacy fallback.
+            - name: SYNAPSE_API_KEY_RECOVERY_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_API_KEY_RECOVERY_KEYS
+                  optional: true
+            # Optional legacy single-key secret: recovery fails closed if no key is configured.
             - name: SYNAPSE_API_KEY_RECOVERY_KEY
               valueFrom:
                 secretKeyRef:

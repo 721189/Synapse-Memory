@@ -49,7 +49,8 @@ secrets:
   # Name of an existing Secret containing sensitive credentials
   # Expected keys: SYNAPSE_API_KEY, and either SYNAPSE_ENCRYPTION_KEYS
   # (preferred ordered keyring) or SYNAPSE_ENCRYPTION_KEY (legacy single key),
-  # SYNAPSE_API_KEY_RECOVERY_KEY (required to enable lifecycle recovery),
+  # SYNAPSE_API_KEY_RECOVERY_KEYS (preferred versioned ring: id:64hex,id:64hex)
+  # or SYNAPSE_API_KEY_RECOVERY_KEY (legacy single key; required for recovery),
   # SYNAPSE_TENANT_CONTEXT_HMAC_KEY, SYNAPSE_APP_DB_PASSWORD,
   # REDIS_PASSWORD, GEMINI_API_KEY and/or OPENAI_API_KEY. Optional DPDP keys:
   # SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_TOMBSTONE_KEY,
@@ -65,6 +66,7 @@ secrets:
   encryptionKey: ""
   tenantContextHmacKey: ""
   apiKey: ""
+  apiKeyRecoveryKeys: ""
   apiKeyRecoveryKey: ""
   # Optional subject-erasure secrets. Keep old signing public keys in
   # erasureVerifyKeys while their receipts may still be retried or verified.

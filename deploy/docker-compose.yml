@@ -32,7 +32,10 @@ services:
       - SYNAPSE_KMS_FIELD=${SYNAPSE_KMS_FIELD:-key}
       - VAULT_ADDR=${VAULT_ADDR:-}
       - VAULT_TOKEN=${VAULT_TOKEN:-}
-      # Optional until durable one-time API-key recovery is enabled.
+      # Ordered versioned key ring: first encrypts; retained later versions
+      # decrypt unexpired operation envelopes during recovery-key rotation.
+      - SYNAPSE_API_KEY_RECOVERY_KEYS=${SYNAPSE_API_KEY_RECOVERY_KEYS:-}
+      # Legacy single-key fallback for deployments not yet using the key ring.
       - SYNAPSE_API_KEY_RECOVERY_KEY=${SYNAPSE_API_KEY_RECOVERY_KEY:-}
       - SYNAPSE_API_KEY_RECOVERY_KEY_ID=${SYNAPSE_API_KEY_RECOVERY_KEY_ID:-v1}
       - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
