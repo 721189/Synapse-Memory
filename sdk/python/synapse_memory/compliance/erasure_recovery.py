@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from synapse_memory.compliance.erasure_receipt import (
     ErasureReceiptSigner,
+    subject_reference_set_sha256,
     verify_signed_receipt,
 )
 from synapse_memory.compliance.erasure_service import (
@@ -469,6 +470,14 @@ class ErasureRecoveryService:
                 or receipt_payload.get("subject_ref") not in subject_refs
             ):
                 raise ErasureRecoveryError("bundle_tombstone_receipt_mismatch")
+            if (
+                receipt_payload.get("schema_version") != 4
+                or receipt_payload.get("subject_refs_sha256")
+                != subject_reference_set_sha256(tuple(subject_refs))
+            ):
+                raise ErasureRecoveryError(
+                    "bundle_tombstone_subject_refs_digest_mismatch"
+                )
             if any(ref.partition(":")[0] not in bindings_by_version for ref in subject_refs):
                 raise ErasureRecoveryError("bundle_tombstone_key_binding_missing")
             tombstones.append(dict(raw))
