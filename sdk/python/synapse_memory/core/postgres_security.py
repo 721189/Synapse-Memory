@@ -61,6 +61,8 @@ def validate_postgres_dsn(dsn: str, *, require_tls: bool | None = None) -> None:
             host != "postgres-pgvector"
             or parameters.get("hostaddr")
             or parameters.get("service")
+            or os.environ.get("PGHOSTADDR")
+            or os.environ.get("PGSERVICE")
         ):
             raise RuntimeError(
                 "Production PostgreSQL TLS opt-out is restricted to the bundled "
