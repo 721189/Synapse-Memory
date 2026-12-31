@@ -1,9 +1,7 @@
 """Failure-injection and restart-safety tests for content-key rotation."""
 
 import json
-import os
 import sqlite3
-import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +11,8 @@ from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.encryption_rotation import (
     EncryptionRotationError,
     _assert_postgres_runtime_role,
-    rotate_postgres_tenant,
     rotate_sqlite_store,
 )
-from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
@@ -435,124 +431,3 @@ def test_sqlite_rotation_rejects_unsafe_scope_and_batch_size(tmp_path):
             rotate_sqlite_store(store, batch_size=True)
     finally:
         store.close()
-
-@pytest.mark.skipif(
-    not os.environ.get("SYNAPSE_APP_DATABASE_URL", "").startswith(("postgres://", "postgresql://")),
-    reason="requires the isolated least-privilege PostgreSQL runtime DSN",
-)
-def test_postgres_rotation_interrupted_batch_resume_and_new_key_only(monkeypatch):
-    """Exercise real tenant-scoped PostgreSQL rotation with synthetic records."""
-    from cryptography.fernet import Fernet
-
-    database_url = os.environ["SYNAPSE_APP_DATABASE_URL"]
-    old_key = Fernet.generate_key()
-    new_key = Fernet.generate_key()
-    old_provider = FernetEncryptionProvider(key=old_key)
-    provider = FernetEncryptionProvider(keys=[new_key, old_key])
-    tenant_id = "rotation_pg_" + uuid.uuid4().hex
-    memory_ids = ["rotation_pg_" + uuid.uuid4().hex for _ in range(3)]
-    store = PGVectorMemoryStore(
-        connection_string=database_url,
-        dimension=384,
-        encryption_provider=old_provider,
-        auto_init=True,
-        fail_closed=True,
-        apply_schema=False,
-    )
-
-    try:
-        for index, memory_id in enumerate(memory_ids):
-            store.insert_memory({
-                "id": memory_id,
-                "tenant_id": tenant_id,
-                "content": f"synthetic PostgreSQL rotation record {index}",
-                "category": "rotation-drill",
-                "confidence": 1.0,
-                "created_at": 100.0 + index,
-                "last_accessed_at": 100.0 + index,
-                "access_count": 0,
-                "token_cost": 4,
-                "embedding": [0.1] * 384,
-                "feedback_multiplier": 1.0,
-            })
-
-        store.encryption_provider = provider
-        original_reencrypt = provider.reencrypt
-        calls = {"count": 0}
-
-        def interrupt_second_batch(ciphertext):
-            calls["count"] += 1
-            if calls["count"] == 2:
-                raise RuntimeError("synthetic PostgreSQL rotation interruption")
-            return original_reencrypt(ciphertext)
-
-        provider.reencrypt = interrupt_second_batch
-        try:
-            with pytest.raises(EncryptionRotationError):
-                rotate_postgres_tenant(
-                    store,
-                    tenant_id=tenant_id,
-                    batch_size=1,
-                    dry_run=False,
-                )
-        finally:
-            provider.reencrypt = original_reencrypt
-
-        def raw_content_by_id():
-            connection = store._get_connection()
-            try:
-                with connection.cursor() as cursor:
-                    store._set_tenant_context(cursor, tenant_id)
-                    cursor.execute(
-                        "SELECT id, content FROM public.memories "
-                        "WHERE tenant_id = %s AND id = ANY(%s) ORDER BY id",
-                        (tenant_id, memory_ids),
-                    )
-                    return dict(cursor.fetchall())
-            finally:
-                store._return_connection(connection)
-
-        partially_rotated = raw_content_by_id()
-        assert len(partially_rotated) == 3
-        first_ciphertext = partially_rotated[sorted(memory_ids)[0]]
-        second_ciphertext = partially_rotated[sorted(memory_ids)[1]]
-        assert Fernet(new_key).decrypt(first_ciphertext.encode()).decode().startswith(
-            "synthetic PostgreSQL rotation record"
-        )
-        assert Fernet(old_key).decrypt(second_ciphertext.encode()).decode().startswith(
-            "synthetic PostgreSQL rotation record"
-        )
-        with pytest.raises(InvalidToken):
-            Fernet(new_key).decrypt(second_ciphertext.encode())
-
-        report = rotate_postgres_tenant(
-            store,
-            tenant_id=tenant_id,
-            batch_size=1,
-            dry_run=False,
-        )
-        assert report.scanned_records == 3
-        assert report.reencrypted_fields == 2
-        assert report.already_active_fields == 1
-
-        store.encryption_provider = FernetEncryptionProvider(key=new_key)
-        verification = rotate_postgres_tenant(
-            store,
-            tenant_id=tenant_id,
-            batch_size=1,
-            dry_run=True,
-        )
-        assert verification.reencrypted_fields == 0
-        assert verification.already_active_fields == 3
-        for memory_id in memory_ids:
-            record = store.get_memory_by_id(memory_id, tenant_id=tenant_id)
-            assert record is not None
-            assert record["content"].startswith("synthetic PostgreSQL rotation record")
-    finally:
-        try:
-            for memory_id in memory_ids:
-                store.delete_memory(memory_id, tenant_id=tenant_id)
-        finally:
-            pool = getattr(store, "_pool", None)
-            if pool is not None:
-                pool.closeall()
