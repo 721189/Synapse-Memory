@@ -32,7 +32,7 @@ Do not send bootstrap or migration credentials to the application pods.
      export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres@<host>:5432/<db>?sslmode=verify-full"
      export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin@<host>:5432/<db>?sslmode=verify-full"
      export SYNAPSE_API_KEY="<generated-root-api-key>"
-     export SYNAPSE_ENCRYPTION_KEY="<generated-fernet-key>"
+     export SYNAPSE_ENCRYPTION_KEYS="<new-active-key>,<legacy-key>"  # or use legacy SYNAPSE_ENCRYPTION_KEY
      export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
      export SYNAPSE_APP_DB_PASSWORD="<runtime-password>"
      python scripts/provision_db_roles.py \
