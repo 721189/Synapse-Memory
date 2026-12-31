@@ -67,9 +67,10 @@ The bundled Prometheus rule group at
 server-error rate, database-pool saturation, partial or failed subject erasure,
 erasure-audit and general audit-persistence failures, uncertain API-key lifecycle
 outcomes, recovery-purge failures, stale purge success, saturated purge cycles,
-and missing security metrics. Configure an authenticated Alertmanager or managed
-alerting receiver for notification delivery; the bundled Compose stack only
-evaluates and displays alert state.
+and missing security metrics. The default bundled Compose stack evaluates
+and displays alert state but does not deliver notifications. Use
+[the Alertmanager integration runbook](ALERTMANAGER_OPERATIONS.md) to configure
+and validate a receiver without putting notification credentials in source control.
 
 The following representative PromQL conditions show the thresholds used by
 the bundled rules (apply the deployment's service/replica selectors):
