@@ -1796,9 +1796,17 @@ def _apply_migrations(dsn, runtime_role, admin_role):
         print("FAIL cannot import Synapse schema initializer: " + safe_database_error(exc))
         return 2
 
-    encryption_key = os.environ.get("SYNAPSE_ENCRYPTION_KEY", "")
-    if not encryption_key:
-        print("FAIL SYNAPSE_ENCRYPTION_KEY is required for schema provisioning.")
+    encryption_sources = (
+        "SYNAPSE_ENCRYPTION_KEYS",
+        "SYNAPSE_ENCRYPTION_KEY",
+        "SYNAPSE_ENCRYPTION_KEY_B64_FILE",
+        "SYNAPSE_KMS_PROVIDER",
+    )
+    if not any(os.environ.get(name, "").strip() for name in encryption_sources):
+        print(
+            "FAIL an explicitly managed content-encryption key source is required "
+            "for schema provisioning."
+        )
         return 2
 
     configured_admin_role = os.environ.get("SYNAPSE_DB_ADMIN_ROLE", "").strip()
@@ -1831,7 +1839,7 @@ def _apply_migrations(dsn, runtime_role, admin_role):
             apply_schema=True,
             admin_role=admin_role,
             runtime_role=runtime_role,
-            encryption_provider=FernetEncryptionProvider(encryption_key.encode("utf-8")),
+            encryption_provider=FernetEncryptionProvider(),
         )
         if not store.is_connected:
             print("FAIL PostgreSQL store did not connect after schema initialization.")
