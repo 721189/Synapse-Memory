@@ -3307,17 +3307,34 @@ class SecurityManager:
         requested value must equal the binding (admins with tenant "*" bypass
         the tenant leg only). Returns (allowed, reason).
         """
-        if is_platform_admin(record):
+        role = effective_role(record)
+        if role == "platform_admin":
             return True, "Platform administrator hierarchy bypass"
-        if requested_org and record.organization_id not in ("*", "", "org_system"):
-            if requested_org != record.organization_id:
-                return False, f"Organization boundary violation. Key bound to: {record.organization_id}"
-        if requested_project and record.project_id not in ("*", ""):
-            if requested_project != record.project_id:
-                return False, f"Project boundary violation. Key bound to: {record.project_id}"
-        if requested_tenant and record.tenant_id not in ("*", ""):
-            if requested_tenant != record.tenant_id:
-                return False, f"Tenant boundary violation. Key bound to: {record.tenant_id}"
+
+        organization_id = (record.organization_id or "").strip()
+        if not organization_id or organization_id == "*":
+            return False, "Organization binding is not concrete."
+        if requested_org and requested_org != organization_id:
+            return False, f"Organization boundary violation. Key bound to: {organization_id}"
+
+        # Organization administrators are intentionally allowed to manage
+        # projects and tenants within their organization. The API routes still
+        # enforce role and scope delegation through can_create_api_key().
+        if role == "organization_admin":
+            return True, "Organization administrator hierarchy allowed"
+
+        project_id = (record.project_id or "").strip()
+        if not project_id or project_id == "*":
+            return False, "Project binding is not concrete."
+        if requested_project and requested_project != project_id:
+            return False, f"Project boundary violation. Key bound to: {project_id}"
+
+        tenant_id = (record.tenant_id or "").strip()
+        if not tenant_id or tenant_id == "*":
+            return False, "Tenant binding is not concrete."
+        if requested_tenant and requested_tenant != tenant_id:
+            return False, f"Tenant boundary violation. Key bound to: {tenant_id}"
+
         return True, "Hierarchy check passed"
 
     def is_system_principal(self, record: APIKeyRecord) -> bool:
