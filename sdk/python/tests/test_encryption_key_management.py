@@ -104,6 +104,10 @@ def test_ordered_keyring_decrypts_fallback_and_reencrypts_idempotently(monkeypat
     with pytest.raises(ValueError, match="not readable"):
         provider.reencrypt(unknown_ciphertext)
 
+    single_key_provider = FernetEncryptionProvider(key=active_key)
+    with pytest.raises(ValueError, match="not readable"):
+        single_key_provider.reencrypt(unknown_ciphertext)
+
 
 def test_encryption_keyring_rejects_empty_duplicate_and_invalid_keys(monkeypatch):
     monkeypatch.setenv("SYNAPSE_ENCRYPTION_KEYS", "valid-looking,")
