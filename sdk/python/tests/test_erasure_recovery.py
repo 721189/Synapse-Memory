@@ -254,38 +254,25 @@ def test_recovery_bundle_rejects_tampering_and_incomplete_legacy_tombstones():
     assert result["status"] == "COMPLETED"
     recovery = ErasureRecoveryService(store, keyring, receipt_signer, bundle_signer)
 
-    # The reference inventory is part of the signed v4 receipt. Tampering with
-    # a stored tombstone before export must not let the exporter authenticate a
-    # modified cleanup scope with the separate bundle HMAC key.
-    with store._get_connection() as conn:
-        row = conn.execute(
-            "SELECT subject_refs_json FROM subject_erasure_tombstones "
-            "WHERE tenant_id = ? AND tombstone_ref = ?",
-            (tenant_id, tombstone_ref),
-        ).fetchone()
-        original_refs = json.loads(row["subject_refs_json"])
-        altered_refs = sorted(original_refs + [
-            keyring.derive(tenant_id, "synthetic_tampered_scope")
-        ])
-        conn.execute(
-            "UPDATE subject_erasure_tombstones SET subject_refs_json = ? "
-            "WHERE tenant_id = ? AND tombstone_ref = ?",
-            (json.dumps(altered_refs, separators=(",", ":")), tenant_id, tombstone_ref),
-        )
-        conn.commit()
+    envelope = recovery.export_tenant_bundle(tenant_id)
+
+    # Even a bundle with a valid independent HMAC cannot broaden the erasure
+    # scope: the original Ed25519 v4 receipt binds the complete reference set.
+    altered_scope_bundle = json.loads(json.dumps(envelope["bundle"]))
+    original_refs = json.loads(
+        altered_scope_bundle["tombstones"][0]["subject_refs_json"]
+    )
+    altered_refs = sorted(original_refs + [
+        keyring.derive(tenant_id, "synthetic_tampered_scope")
+    ])
+    altered_scope_bundle["tombstones"][0]["subject_refs_json"] = json.dumps(
+        altered_refs, separators=(",", ":")
+    )
+    valid_hmac_wrong_scope = bundle_signer.sign(altered_scope_bundle)
     with pytest.raises(
         ErasureRecoveryError, match="bundle_tombstone_subject_refs_digest_mismatch"
     ):
-        recovery.export_tenant_bundle(tenant_id)
-
-    with store._get_connection() as conn:
-        conn.execute(
-            "UPDATE subject_erasure_tombstones SET subject_refs_json = ? "
-            "WHERE tenant_id = ? AND tombstone_ref = ?",
-            (json.dumps(original_refs, separators=(",", ":")), tenant_id, tombstone_ref),
-        )
-        conn.commit()
-    envelope = recovery.export_tenant_bundle(tenant_id)
+        recovery.replay_bundle(valid_hmac_wrong_scope, tenant_id)
 
     tampered = json.loads(json.dumps(envelope))
     tampered["bundle"]["tombstones"][0]["receipt_hash"] = "0" * 64
