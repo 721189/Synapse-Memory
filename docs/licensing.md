@@ -284,3 +284,23 @@ not an independent legal review. The CUDA unknown/proprietary entries remain
 a hold for any GPU/local-model image or distribution that redistributes those
 components. Qualified legal review is still required for special-license
 obligations and final artifact scope before release approval.
+
+### Current Node lockfile metadata audit — 2026-12-31
+
+The current PR #155 candidate's `package-lock.json` (lockfile v3; SHA-256 of the retrieved Git blob is tracked by GitHub as blob `8015a698ab6b1098e19e227149fbe43d1244f5a0`) contains 277 third-party package entries. All 277 have a populated `license` field in lockfile metadata; this does not establish that all licenses are compatible or that every package is shipped in the production image.
+
+| Lockfile license expression | Entries |
+|---|---:|
+| MIT | 201 |
+| Apache-2.0 | 30 |
+| MPL-2.0 | 24 |
+| BSD-3-Clause | 13 |
+| ISC | 6 |
+| CC-BY-4.0 | 1 |
+| BSD-2-Clause | 1 |
+| 0BSD | 1 |
+
+The 24 MPL-2.0 entries are 12 platform packages for `lightningcss@1.32.0` and 12 for `lightningcss@1.33.0`; all are marked development dependencies in the lockfile. The single CC-BY-4.0 entry is `caniuse-lite@1.0.30001819`, also marked development-only. No lockfile package has a missing license field or an `UNKNOWN`, `UNLICENSED`, or `LicenseRef-*` expression. These are package-manager metadata findings only: preserve the actual MPL texts and CC-BY attribution when applicable, and inspect generated build output before making a distribution-scope decision.
+
+The Node lockfile is more recent than the historical resolved inventories above. The exact-head CI job `Generate resolved dependency license inventories` must also complete and its generated Python and Node reports must be reviewed before this candidate is treated as inventoried. The Python `[all]` extra still includes the optional local-model stack; the December 27 report identified NVIDIA proprietary/unknown CUDA components in that optional dependency graph. This remains a hold for redistribution of local-model/GPU images until a component-level redistribution and notice review is completed. It is not evidence that the default SDK wheel or default engine image contains those CUDA components.
+
