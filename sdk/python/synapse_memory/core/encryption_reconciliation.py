@@ -7,6 +7,7 @@ in an operator-reviewed manifest with a content hash and evidence reference.
 
 import hashlib
 import hmac
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
@@ -292,3 +293,41 @@ def reconcile_postgres_legacy_plaintext(
         dry_run=dry_run, candidates=len(entries), eligible=eligible,
         encrypted=encrypted, batches_processed=batches,
     )
+
+
+def build_legacy_plaintext_audit_writer(security_manager: Any) -> Callable[[Any, Mapping[str, str]], None]:
+    """Bind reconciliation writes to Synapse's transaction-managed auth audit log.
+
+    The reconciliation API passes a SQLite connection or a PostgreSQL cursor.
+    PostgreSQL cursors expose their owning connection; the SecurityManager then
+    sets the signed auth-RLS context and inserts the audit row on that same
+    connection without committing it independently.
+    """
+    if not bool(getattr(security_manager, "fail_closed", False)):
+        raise ValueError("A fail-closed SecurityManager is required for durable reconciliation audit.")
+    log_audit = getattr(security_manager, "_log_audit", None)
+    if not callable(log_audit):
+        raise TypeError("security_manager must provide the transaction-managed audit interface.")
+
+    def write(connection_or_cursor: Any, event: Mapping[str, str]) -> None:
+        connection = getattr(connection_or_cursor, "connection", connection_or_cursor)
+        metadata = {
+            "memory_id": event["memory_id"],
+            "evidence_ref": event["evidence_ref"],
+            "active_key_fingerprint": event["active_key_fingerprint"],
+        }
+        log_audit(
+            None,
+            event["tenant_id"],
+            "/internal/encryption/legacy-plaintext-reconciliation",
+            "LEGACY_PLAINTEXT_RECONCILIATION",
+            "SUCCESS",
+            None,
+            metadata_json=json.dumps(
+                metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ),
+            connection=connection,
+            transaction_managed=True,
+        )
+
+    return write
