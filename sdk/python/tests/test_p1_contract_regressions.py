@@ -387,9 +387,9 @@ class TestApiKeyMinting(unittest.TestCase):
             "/api/auth/keys/create",
             json={
                 "name": "minted-child-key",
-                "organization_id": "org_root",
-                "project_id": "proj_root",
-                "tenant_id": "tenant_root",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
                 "role": "developer",
             },
             headers={**self.headers, "Idempotency-Key": "test-p1-mint-key-operation-0001"},
@@ -400,9 +400,9 @@ class TestApiKeyMinting(unittest.TestCase):
     def test_create_route_requires_a_valid_idempotency_key(self):
         payload = {
             "name": "minted-child-key-idempotency-required",
-            "organization_id": "org_root",
-            "project_id": "proj_root",
-            "tenant_id": "tenant_root",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
             "role": "developer",
         }
         missing = self.client.post(
@@ -420,20 +420,20 @@ class TestApiKeyMinting(unittest.TestCase):
     def test_create_route_fails_closed_when_recovery_key_is_missing(self):
         payload = {
             "name": "route-missing-recovery-key-must-not-create",
-            "organization_id": "org_root",
-            "project_id": "proj_root",
-            "tenant_id": "tenant_root",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
             "role": "developer",
         }
         idem = "route-missing-recovery-key-operation-0001"
-        before = security_manager.list_api_keys(organization_id="org_root")
+        before = security_manager.list_api_keys(organization_id="org_contract")
         with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
             response = self.client.post(
                 "/api/auth/keys/create",
                 json=payload,
                 headers={**self.headers, "Idempotency-Key": idem},
             )
-        after = security_manager.list_api_keys(organization_id="org_root")
+        after = security_manager.list_api_keys(organization_id="org_contract")
         self.assertEqual(response.status_code, 503, response.text)
         before_ids = {key["key_id"] for key in before}
         after_ids = {key["key_id"] for key in after}
@@ -446,9 +446,9 @@ class TestApiKeyMinting(unittest.TestCase):
             before = dict(srv._api_key_lifecycle_uncertain_outcomes)
         payload = {
             "name": "metrics-uncertain-create",
-            "organization_id": "org_root",
-            "project_id": "proj_root",
-            "tenant_id": "tenant_root",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
             "role": "developer",
         }
         headers = {
@@ -488,9 +488,9 @@ class TestApiKeyMinting(unittest.TestCase):
         }
         payload = {
             "name": "minted-child-key-route-replay",
-            "organization_id": "org_root",
-            "project_id": "proj_root",
-            "tenant_id": "tenant_root",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
             "role": "developer",
         }
         first = self.client.post("/api/auth/keys/create", json=payload, headers=headers)
@@ -524,9 +524,9 @@ class TestApiKeyMinting(unittest.TestCase):
             "/api/auth/keys/create",
             json={
                 "name": "route-revoke-target",
-                "organization_id": "org_root",
-                "project_id": "proj_root",
-                "tenant_id": "tenant_root",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
                 "role": "developer",
             },
             headers={**self.headers, "Idempotency-Key": "route-revoke-create-target-0001"},
@@ -565,9 +565,9 @@ class TestApiKeyMinting(unittest.TestCase):
             "/api/auth/keys/create",
             json={
                 "name": "route-rotate-target",
-                "organization_id": "org_root",
-                "project_id": "proj_root",
-                "tenant_id": "tenant_root",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
                 "role": "developer",
             },
             headers={**self.headers, "Idempotency-Key": "route-rotate-create-target-0001"},
@@ -597,7 +597,7 @@ class TestApiKeyMinting(unittest.TestCase):
 
         replacement_headers = {
             "X-Synapse-API-Key": first_data["api_key"],
-            "X-Tenant-ID": "tenant_root",
+            "X-Tenant-ID": "tenant_contract",
         }
         confirmation_url = (
             "/api/auth/keys/operations/" + first_data["operation_id"] + "/confirm"
