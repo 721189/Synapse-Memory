@@ -131,6 +131,11 @@ spec:
                   optional: true
             # Backward-compatible single-key configuration. Production startup
             # fails closed if neither the keyring nor legacy key is configured.
+            - name: SYNAPSE_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ENCRYPTION_KEY
                   optional: true
             - name: SYNAPSE_API_KEY
               valueFrom:
@@ -208,11 +213,6 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: GEMINI_API_KEY
                   optional: true
-            - name: SYNAPSE_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
-                  key: SYNAPSE_ENCRYPTION_KEY
             - name: SYNAPSE_API_KEY
               valueFrom:
                 secretKeyRef:
