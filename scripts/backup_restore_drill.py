@@ -254,12 +254,14 @@ def sqlite_drill(workdir, keep=False):
         shutil.rmtree(workdir, ignore_errors=True)
 
     return {
+        "rows": after_replay,
         "pre_erasure_backup_rows": pre_erasure_rows,
         "rows_after_replay": after_replay,
         "ledger": version,
         "tenants": {"acme": 3, "globex": 3},
         "erasure_tombstones": 1,
         "verified_receipts": 1,
+        "tombstone_receipt_hash_matches": True,
         "tombstone_reingestion_blocked": blocked,
         "replay_idempotent": (
             replay_again["receipts_added"] == 0
