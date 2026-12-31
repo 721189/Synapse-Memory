@@ -103,8 +103,10 @@ and compare-and-swap updates.
 
 Apply mode additionally requires a transaction-bound `audit_writer`. It
 receives the transaction connection (SQLite) or cursor (PostgreSQL) and
-metadata containing tenant, record ID, content hash, evidence reference,
-operation, and active-key fingerprint. It must write durable audit evidence
+metadata containing tenant, record ID, evidence reference, operation, and
+active-key fingerprint. The content hash is used for the compare-and-swap
+check but is deliberately not copied into the application audit event, where
+a hash of low-entropy personal content could enable dictionary guessing. It must write durable audit evidence
 inside that same transaction and must not commit independently. If audit
 writing fails, the data batch rolls back. Dry-run mode does not mutate rows
 and does not require an audit writer.
