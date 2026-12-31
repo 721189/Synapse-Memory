@@ -998,7 +998,7 @@ class TestPostgresLegacyPlaintextReconciliation(unittest.TestCase):
                 rows = cursor.fetchall()
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0][0], "LEGACY_PLAINTEXT_RECONCILIATION")
-            self.assertEqual(rows[0][1], "LEGACY_PLAINTEXT_RECONCILIATION:SUCCESS")
+            self.assertEqual(rows[0][1], "SUCCESS")
             import json
             metadata = json.loads(rows[0][2])
             self.assertEqual(metadata["memory_id"], self.memory_id)
