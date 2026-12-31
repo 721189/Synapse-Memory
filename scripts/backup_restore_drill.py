@@ -855,6 +855,23 @@ def postgres_drill(database_url):
             "created_at": time.time(),
             "embedding": [0.1] * vector_dimension,
         })
+        unrelated_subject_id = "synthetic-unrelated-" + uuid.uuid4().hex
+        unrelated_subject_ref = keyring.derive(tenant_id, unrelated_subject_id)
+        unrelated_tombstone_ref = keyring.derive_tombstone_ref(
+            tenant_id, unrelated_subject_id
+        )
+        unrelated_memory_id = "drill-unrelated-" + uuid.uuid4().hex
+        pg_store.insert_memory({
+            "id": unrelated_memory_id,
+            "tenant_id": tenant_id,
+            "subject_ref": unrelated_subject_ref,
+            "tombstone_ref": unrelated_tombstone_ref,
+            "content": "synthetic unrelated PostgreSQL memory",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": time.time(),
+            "embedding": [0.1] * vector_dimension,
+        })
 
         # Capture the database while the attributed memory still exists.
         # The independent recovery bundle is exported only after source erasure.
@@ -871,8 +888,8 @@ def postgres_drill(database_url):
         assert erased["status"] == "COMPLETED", (
             "PostgreSQL synthetic subject erasure did not complete"
         )
-        assert pg_store.count_memories(tenant_id=tenant_id) == 0, (
-            "PostgreSQL erasure left memory rows"
+        assert pg_store.count_memories(tenant_id=tenant_id) == 1, (
+            "PostgreSQL erasure changed unrelated subject rows"
         )
         recovery = ErasureRecoveryService(
             pg_store, keyring, signer, bundle_signer
@@ -896,6 +913,11 @@ def postgres_drill(database_url):
         except _ScratchDatabaseCreationAmbiguous:
             creation_ambiguous = True
             raise
+        subprocess.run(
+            ["psql", "-X", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", clone_acl_sql],
+            check=True,
+            env=pg_env,
+        )  # nosec B603, B607
         _restore_postgres_dump(recovery_dump, target_dsn, pg_env)
 
         restored_store = PGVectorMemoryStore(
@@ -913,7 +935,13 @@ def postgres_drill(database_url):
         assert replay_result["receipts_added"] == 1, "PostgreSQL recovery receipt was not replayed"
         assert replay_result["tombstones_added"] == 1, "PostgreSQL recovery tombstone was not replayed"
         assert replay_result["memories_deleted"] == 1, "PostgreSQL replay did not delete the restored memory"
-        assert restored_store.count_memories(tenant_id=tenant_id) == 0, "restored erased subject has memory rows"
+        assert restored_store.count_memories(tenant_id=tenant_id) == 1, "PostgreSQL replay changed unrelated subject rows"
+        assert restored_store.get_memory_by_id(
+            unrelated_memory_id, tenant_id=tenant_id
+        ) is not None, "PostgreSQL replay removed an unrelated subject"
+        replay_again = replay_service.replay_bundle(recovery_bundle, tenant_id)
+        assert replay_again["receipts_added"] == 0
+        assert replay_again["tombstones_added"] == 0
         verify_conn = psycopg2.connect(runtime_target_dsn)
         try:
             with verify_conn.cursor() as cur:
