@@ -116,7 +116,6 @@ def reconcile_sqlite_legacy_plaintext(
     if not getattr(store, "db_path", None):
         raise ValueError("A configured SQLite store is required.")
     eligible = 0
-    eligible = 0
     encrypted = 0
     batches = 0
     for offset in range(0, len(entries), batch_size):
@@ -204,6 +203,7 @@ def reconcile_postgres_legacy_plaintext(
         raise ValueError("Apply requires a transaction-bound durable audit_writer.")
     if not getattr(store, "_connected", False):
         raise ValueError("A connected PostgreSQL runtime store is required.")
+    eligible = 0
     encrypted = 0
     batches = 0
     for offset in range(0, len(entries), batch_size):
