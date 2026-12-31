@@ -187,3 +187,34 @@ def test_sqlite_reconciliation_refuses_decryptable_ciphertext_and_bad_manifest(t
             )
     finally:
         store.close()
+
+
+def test_sqlite_reconciliation_rolls_back_when_durable_audit_write_fails(tmp_path):
+    path = tmp_path / "legacy-audit-failure.db"
+    key = Fernet.generate_key()
+    plaintext = "synthetic audit failure fixture"
+    store, _ = _store_with_plaintext(
+        path, key, "legacy-a", "tenant-a", plaintext
+    )
+    before = _raw_content(str(path), "legacy-a")
+
+    def fail_audit(_connection, _event):
+        raise RuntimeError("synthetic audit sink failure")
+
+    try:
+        with pytest.raises(LegacyPlaintextReconciliationError, match="batch rolled back"):
+            reconcile_sqlite_legacy_plaintext(
+                store, tenant_id="tenant-a", manifest=_manifest("legacy-a", plaintext),
+                dry_run=False, audit_writer=fail_audit,
+            )
+        assert _raw_content(str(path), "legacy-a") == before
+        audit = sqlite3.connect(path)
+        try:
+            assert audit.execute(
+                "SELECT COUNT(*) FROM reconciliation_audit"
+            ).fetchone()[0] == 0
+        finally:
+            audit.close()
+    finally:
+        store.close()
+
