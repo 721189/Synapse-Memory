@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from dataclasses import asdict
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from synapse_memory.core.encryption import FernetEncryptionProvider
 from synapse_memory.core.encryption_rotation import (
@@ -102,7 +102,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     _validate_args(parser, args)
 
-    store = None
+    store: Any = None
     postgres_store = False
     try:
         provider = FernetEncryptionProvider()
