@@ -386,3 +386,35 @@ Then record the resulting run ID, exact head SHA, both evaluation artifacts and 
 The exact-head dependency inventory was uploaded by run 52989946553 as artifact [18339344085](https://github.com/721189/Synapse-Memory/actions/runs/52989946553/artifacts/18339344085), with GitHub artifact digest `sha256:9237f4541f78e1018e1d2cc72fd0ae24a076723e33e1e0b76fd1599a409b4d30`. This is an artifact digest, not a qualified licensing approval. Optional GPU/local-model redistribution and qualified component-level licensing review remain gated.
 
 This section records the verified baseline before the Alertmanager integration follow-up below. The follow-up changes observability configuration, CI validation and documentation; its own exact-head checks must pass before the updated branch is treated as validated.
+
+
+### Alertmanager notification path and exact-head verification — 2026-12-31
+
+The candidate now provides an optional notification-delivery path without pretending that a provider endpoint or credentials exist in source control:
+
+- `deploy/observability/docker-compose.alertmanager.yml` adds a private-network Alertmanager service and switches Prometheus to the Alertmanager-aware config when explicitly enabled.
+- `deploy/observability/prometheus/prometheus.alertmanager.yml` targets the Alertmanager service by internal Docker DNS name.
+- `deploy/observability/alertmanager/alertmanager.yml.example` is a syntax-checked webhook template using the reserved `.invalid` domain. It is not a production receiver until the operator supplies a real HTTPS destination and any provider credentials through a private config file.
+- `docs/ALERTMANAGER_OPERATIONS.md` documents private file custody, validation, startup, active-target checks, synthetic firing/resolved notification tests, receiver failure testing and independent monitoring of Prometheus/Alertmanager.
+- CI validates both Prometheus configurations and alert rules with `promtool`, the example receiver with `amtool`, and the optional Compose overlay with the base stack.
+- The default observability stack remains unchanged and still does not deliver notifications until the operator deliberately enables the overlay with a real receiver.
+
+Exact PR #155 head `c937d2cac0b55ec4c1e48eaf3cea26cf3395b49c` passed all three required workflows:
+
+- Synapse CI/CD Matrix Pipeline — [run 52995042038](https://github.com/721189/Synapse-Memory/actions/runs/52995042038): **success**, 19 jobs successful and 2 retrieval-evaluation jobs skipped by policy.
+- License and SDK Distribution Check — [run 52995042023](https://github.com/721189/Synapse-Memory/actions/runs/52995042023): **success**.
+- MCP Registry metadata validation — [run 52995042007](https://github.com/721189/Synapse-Memory/actions/runs/52995042007): **success**.
+
+Exact test summaries from workflow logs:
+- Python 3.10: `912 passed, 132 skipped`.
+- Python 3.11: `929 passed, 131 skipped`.
+- Python 3.12: `929 passed, 131 skipped`.
+- PostgreSQL integration: `131 passed, 1 skipped, 31 subtests passed`.
+
+The deployment smoke passed both the base observability Compose validation and the optional Alertmanager overlay/configuration checks. Prometheus config, Alertmanager-aware Prometheus config, Prometheus rules and the Alertmanager receiver template were all accepted by their respective validators. Split engine/gateway builds, Compose validation and both image scans passed.
+
+The extended measured retrieval benchmark and semantic retrieval/packing evaluation remain **skipped**, not passed. The CI workflow exposes a manual `workflow_dispatch` input `full_validation=true`; the connected GitHub actions in this session do not expose a workflow-dispatch operation. The command to run them against this branch is documented in `sdk/python/benchmark/README.md`.
+
+The exact-head dependency inventory for this run is artifact [18341343320](https://github.com/721189/Synapse-Memory/actions/runs/52995042023/artifacts/18341343320), GitHub archive digest `sha256:66671c20c838fbb2ace35d9577d2181e8f40f15c0dd787836ae5352f812dcf04`. This is an inventory artifact/digest, not qualified legal licensing approval.
+
+The workflow result applies to source/test/docs head `c937d2c`. This status-ledger update is documentation-only; its new head must be rechecked before being described as exact-head green. Human review, live receiver delivery, production restore/PITR rehearsal, privacy/legal retention approval, qualified license sign-off and maintainer release approval remain separate gates.
