@@ -119,7 +119,7 @@ Restore procedure:
 
 `ErasureRecoveryService` currently rejects legacy tombstones whose `subject_refs_json` is empty. These entries were created before v27 and their complete historical lookup scope is not represented in the old tombstone row. The current implementation cannot safely invent the missing HMAC references; such tenants require a separately reviewed recovery plan and must not pass the automated replay gate. Bundle creation and replay use the normal signed tenant RLS context and runtime database permissions for PostgreSQL; use the direct migration role only for schema/role provisioning, not for ordinary replay.
 
-The automated SQLite drill below now takes a backup before erasure, completes the erasure on the source, exports the tenant recovery bundle, restores the old backup, and replays the bundle before checking that the erased subject is absent and re-ingestion is blocked. The PostgreSQL drill still exercises its existing disposable clone/restore path; until the new replay service has a live least-privilege PostgreSQL pre-erasure recovery integration test, do not count the PostgreSQL pre-erasure replay path as validated.
+The automated SQLite and PostgreSQL drills now take a backup before erasure, complete the erasure on the isolated source, export the signed tenant recovery bundle, restore the older backup, and replay the bundle through the database store. The PostgreSQL drill performs replay using the configured least-privilege runtime role against its disposable clone. These are executable regression drills; production cloud PITR, replicas, backup-vendor orchestration, external write fencing, and the operator's secret-recovery process still require a separately witnessed operational drill.
 
 ## 4. Retention and deletion
 
