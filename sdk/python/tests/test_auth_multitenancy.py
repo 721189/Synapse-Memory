@@ -160,6 +160,42 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         )
         self.assertTrue(self.auth.is_system_principal(canonical_system_binding))
 
+    def test_non_platform_admin_requires_concrete_hierarchy_bindings(self):
+        base = {
+            "key_id": "key_legacy_unbound",
+            "key_hash": "0" * 64,
+            "name": "Legacy unbound workspace key",
+            "organization_id": "org_alpha",
+            "project_id": "proj_1",
+            "tenant_id": "tenant_alpha",
+            "scopes": ["auth:keys:create"],
+            "role": "workspace_admin",
+            "is_active": True,
+            "expires_at": None,
+            "created_at": 1.0,
+            "last_used_at": None,
+        }
+        requested_by_field = {
+            "organization_id": ("org_other", "proj_1", "tenant_alpha"),
+            "project_id": ("org_alpha", "proj_other", "tenant_alpha"),
+            "tenant_id": ("org_alpha", "proj_1", "tenant_other"),
+        }
+        for field in ("organization_id", "project_id", "tenant_id"):
+            for invalid_binding in ("", "*"):
+                with self.subTest(field=field, invalid_binding=invalid_binding):
+                    values = dict(base)
+                    values[field] = invalid_binding
+                    principal = APIKeyRecord(**values)
+                    requested_org, requested_project, requested_tenant = requested_by_field[field]
+                    allowed, reason = self.auth.check_hierarchy(
+                        principal,
+                        requested_org=requested_org,
+                        requested_project=requested_project,
+                        requested_tenant=requested_tenant,
+                    )
+                    self.assertFalse(allowed, reason)
+                    self.assertIn("binding is not concrete", reason)
+
     def test_sqlite_tenant_isolation(self):
         mem_a = {
             "id": "mem_tenant_a_1",
