@@ -170,7 +170,7 @@ Do not use production personal data in review drills.
 - Independent human security review and disposition of findings.
 - Privacy/legal review of controller/processor responsibilities, lawful basis, pseudonymous references, receipt/tombstone retention and the exact erasure claim.
 - Approved policy and implementation for receipt/tombstone retention and expiry.
-- Content-encryption-key re-encryption/rotation workflow for deployments requiring periodic rotation.
+- Exact-head validation and independent review of the new content-encryption-key rotation/inventory tooling, plus a PostgreSQL operator backup/PITR restore drill and explicit backup/WAL key-retention policy.
 - Qualified licensing review for optional dependencies and any artifact distribution scope that is not covered by the standard SDK/image inventory.
 - Exact-head required CI and deployment validation after every security-related change.
 - Explicit maintainer approval before merge/tag/publication.
