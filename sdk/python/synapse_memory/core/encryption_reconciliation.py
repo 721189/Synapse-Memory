@@ -82,7 +82,7 @@ def _require_confirmed_plaintext(provider: Any, content: Any, expected_hash: str
         )
     try:
         provider.decrypt(content)
-    except Exception:
+    except ValueError:
         # This is only a necessary condition. The reviewed manifest is the
         # operator's provenance assertion; failed decryption alone is not proof.
         return content
