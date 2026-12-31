@@ -64,6 +64,7 @@ The reviewer should treat all stored content, tenant IDs, subject references, ke
 - Global audit operations must require both a system principal and the operation-specific audit scope.
 - Cross-boundary key targets must not disclose existence through different endpoint responses from nonexistent targets.
 - Delegation must not permit a caller to mint a stronger key, wildcard tenant authority, or a system principal.
+- Every non-platform caller's own organization/project/tenant binding and every non-platform lifecycle target's stored organization/project/tenant binding must be concrete; legacy empty or `*` bindings must not be treated as an implicit wildcard or silently replaced with the caller's binding. Organization administrators may span projects/tenants only within their organization, while platform administrators retain the explicit global recovery path.
 
 ### D. API-key lifecycle durability
 
@@ -93,7 +94,7 @@ The following paths are a map for review, not a substitute for independently rep
 
 | Security area | Source / tests to inspect |
 |---|---|
-| Auth scopes, list filtering, target authorization | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/tests/test_authz_granular_scopes.py` |
+| Auth scopes, list filtering, target authorization and rejection of legacy unbound key rows | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/tests/test_authz_granular_scopes.py`; `sdk/python/tests/test_auth_multitenancy.py` |
 | API-key transaction ledger and SQLite failure injection | `sdk/python/tests/test_key_operation_ledger.py` |
 | Destructive memory/trace operation audit atomicity and failure rollback | `sdk/python/synapse_memory/api/fastapi_server.py`; `sdk/python/synapse_memory/core/auth.py`; `sdk/python/synapse_memory/core/sqlite_db.py`; `sdk/python/synapse_memory/core/pgvector_db.py`; `sdk/python/synapse_memory/core/run_trace_store.py`; `sdk/python/tests/test_transactional_destructive_audit.py`; `sdk/python/tests/test_subject_attribution_policy.py`; `sdk/python/tests/test_run_trace_store.py`; `sdk/python/tests/test_pgvector_integration.py` |
 | Live PostgreSQL API-key, signed-context, RLS and cross-tenant tests | `sdk/python/tests/test_key_operation_postgres.py` |
