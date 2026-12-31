@@ -115,6 +115,52 @@ def test_sqlite_rotation_dry_run_apply_and_restart_are_idempotent(tmp_path):
         store.close()
 
 
+
+def test_sqlite_store_default_constructor_loads_complete_keyring(monkeypatch, tmp_path):
+    database_path = tmp_path / "default-store-keyring.db"
+    legacy_key = Fernet.generate_key()
+    active_key = Fernet.generate_key()
+
+    legacy_store = SQLiteMemoryStore(
+        db_path=str(database_path),
+        encryption_provider=FernetEncryptionProvider(key=legacy_key),
+    )
+    _insert_memory(
+        legacy_store,
+        "legacy-memory",
+        "tenant_a",
+        "readable through fallback key",
+    )
+    legacy_store.close()
+
+    monkeypatch.setenv(
+        "SYNAPSE_ENCRYPTION_KEYS",
+        f"{active_key.decode('ascii')},{legacy_key.decode('ascii')}",
+    )
+    monkeypatch.setenv(
+        "SYNAPSE_KEY_FILE",
+        str(tmp_path / "unused-development-key"),
+    )
+    store = SQLiteMemoryStore(db_path=str(database_path))
+    try:
+        assert store.get_memory_by_id(
+            "legacy-memory", tenant_id="tenant_a"
+        )["content"] == "readable through fallback key"
+
+        _insert_memory(
+            store,
+            "new-memory",
+            "tenant_a",
+            "written with primary key",
+        )
+        raw = _raw_rows(database_path)
+        new_row = next(row for row in raw if row[0] == "new-memory")
+        assert Fernet(active_key).decrypt(new_row[2].encode("ascii")) == (
+            b"written with primary key"
+        )
+    finally:
+        store.close()
+
 def test_sqlite_rotation_rolls_back_entire_failed_batch(tmp_path):
     database_path = tmp_path / "rotation-rollback.db"
     old_key = Fernet.generate_key()
