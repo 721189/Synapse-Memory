@@ -106,7 +106,7 @@ def test_pre_erasure_backup_replays_signed_tombstone_and_scrubs_subject_data():
         target_subject = "synthetic_restore_subject"
         unrelated_subject = "synthetic_unrelated_subject"
 
-        old_ref = keyring._derive(target_tenant, target_subject, "v1")
+        old_ref = keyring.derive_candidates(target_tenant, target_subject)[1]
         new_ref = keyring.derive(target_tenant, target_subject)
         target_tombstone = keyring.derive_tombstone_ref(target_tenant, target_subject)
         unrelated_ref = keyring.derive(target_tenant, unrelated_subject)
