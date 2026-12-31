@@ -128,12 +128,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Resolve core SDK and all optional extras (including local models)
+      - name: Resolve SDK runtime, MCP, local-model and development extras
         run: |
           python -m pip install --upgrade pip pip-licenses
-          python -m pip install -e "sdk/python[all]"
+          # [all] covers every declared runtime extra except MCP; [dev] adds
+          # test/lint tooling. Inventory the union so no declared extra is skipped.
+          python -m pip install -e "sdk/python[all,mcp,dev]"
           mkdir -p reports
-          pip-licenses --format=json --with-urls --from=mixed \
+          pip-licenses --format=json --with-urls --with-license-file --from=mixed \
             > reports/python-third-party-licenses.json
 
       - name: Set up Node.js
