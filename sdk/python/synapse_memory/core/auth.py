@@ -410,6 +410,13 @@ def can_create_api_key(
     if target_org == "org_system" and not caller_is_system:
         return False, "Only an existing system principal may create keys in the system organization."
 
+    # org_root is a reserved privilege boundary. A non-platform organization
+    # administrator bound to a non-root project must not create a key bound to
+    # proj_root: normalize_role() intentionally interprets that exact binding as
+    # platform_admin regardless of the stored role string.
+    if target_org == "org_root" and caller_role != "platform_admin":
+        return False, "Only platform_admin may create keys in the reserved root organization."
+
     # A wildcard tenant binding is deployment-wide, not merely
     # organization-wide: tenant IDs are not joined back to organizations by
     # the memory store. Only platform administrators may issue that binding.
