@@ -106,6 +106,8 @@ The following paths are a map for review, not a substitute for independently rep
 | Deployment secret injection and process topology | `deploy/docker-compose.yml`; `deploy/helm-chart/templates/deployment.yaml`; `deploy/helm-chart/templates/service.yaml`; Helm/Compose contract tests |
 | Privacy scope and release gates | `docs/DPDP_ERASURE_COVERAGE.md`; `docs/privacy-data-flow-review.md`; `docs/release-checklist.md`; `SECURITY.md` |
 
+The API-key recovery-key rotation review must verify that every replica has the complete ordered ring before the active key changes, that decryption selects only the persisted `secret_key_id`, and that fallback retirement is blocked until no retained envelope references the key ID and the purge backlog is drained. Mixed-version rollout and missing-fallback fail-closed regressions are included in the current candidate.
+
 Representative regression names include:
 
 - `test_runtime_role_auth_tables_require_signed_context_but_exact_hash_lookup_works`

@@ -195,13 +195,22 @@ create envelopes and expires pending rotations at startup and every five minutes
 while the engine is running. During an outage or purge backlog, physical cleanup
 may occur later; expiry blocks API recovery but is not exact-time byte deletion.
 
-Configure `SYNAPSE_API_KEY_RECOVERY_KEY` as a 32-byte (64 hex character)
-secret outside the database, and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` as its
-version identifier. This key encrypts the one-time response envelope using
-AES-256-GCM. Do not rotate the recovery key until every envelope encrypted
-under that key has been physically purged from the database and the cleanup
-backlog is drained; an expired envelope may remain during an engine outage.
-Never put the recovery key in source control or logs.
+Prefer `SYNAPSE_API_KEY_RECOVERY_KEYS` for versioned recovery-key rotation.
+Its value is an ordered, comma-separated list of `key-id:64-hex` entries; for
+example, `v2:<64-hex-new>,v1:<64-hex-previous>`. The first entry encrypts new
+one-time response envelopes. All listed versions can decrypt envelopes whose
+stored `secret_key_id` matches that entry. Deploy the ring to every engine
+replica before changing the first (active) entry. Retain previous versions
+until their envelopes have been physically purged and the cleanup backlog is
+drained; expiry blocks recovery but does not guarantee immediate physical
+deletion while the engine is offline.
+
+The legacy `SYNAPSE_API_KEY_RECOVERY_KEY` (32-byte/64-hex secret) and
+`SYNAPSE_API_KEY_RECOVERY_KEY_ID` remain supported when the new ring is unset
+or empty. Never remove an old key version while any operation may still require
+it: missing versions fail closed and the service never mints a replacement token
+for the same idempotency key. Never put recovery key material in source control
+or logs.
 
 ## Operational limits you must plan for
 

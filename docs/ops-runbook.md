@@ -239,24 +239,27 @@ engine outage, or when a backlog exceeds the per-cycle cap, expired ciphertext
 can remain until a later cleanup pass succeeds. Expiry blocks API recovery;
 it is not a claim that the database bytes disappear at the exact 24-hour mark.
 
-Keep `SYNAPSE_API_KEY_RECOVERY_KEY` and its ID stable while any recovery
-envelope remains in `auth_key_operations`. The current implementation accepts
-one active key ID, not a historical key ring; changing either value before
-all expired envelopes have been purged makes an older committed operation
-unrecoverable by design (the API fails closed rather than generating a
-different credential). Do not rotate based only on elapsed time: wait until
-the cleanup worker has drained the expired-envelope backlog and confirm via
-the engine's cleanup logs/administrative review that no envelope remains. Before changing
-it, **quiesce API-key create and rotate operations across the whole deployment**:
-block those routes at the gateway/ingress or enter an equivalent maintenance
-window, wait for in-flight mutations to finish, and verify no old replica can
-accept a new create/rotate request. Update the Secret's key and ID together,
-roll out all engine replicas, and verify every replica reports the new key ID.
-Do not reopen create/rotate traffic until the rollout is complete and no old-key
-replica remains. Keep the old key available in a secure recovery backup until
-all envelopes encrypted under it have been physically purged and the cleanup
-worker has drained its backlog. The current single-key-ID runtime cannot
-decrypt envelopes after the active key ID changes.
+To rotate the recovery key without losing retries for outstanding envelopes:
+
+1. Deploy code that supports `SYNAPSE_API_KEY_RECOVERY_KEYS` to every engine
+   replica while continuing to use the legacy single-key variables.
+2. Quiesce API-key create and rotate routes across the deployment. Wait for
+   in-flight mutations to finish.
+3. Update the secret on every replica to include the new and old versions,
+   keeping the old version first for this staging rollout. Roll all replicas
+   and verify each has the complete key ring.
+4. Change the ring order so the new version is first and the old version is
+   retained after it. Roll all replicas again while create/rotate remain
+   quiesced; verify the active key ID consistently across replicas.
+5. Resume create/rotate traffic. New envelopes use the new active key; retries
+   for old operations continue to use the exact stored `secret_key_id`.
+6. Remove an old version only after a privileged, audited check proves no
+   non-null recovery envelope references that key ID and the purge backlog is
+   drained. Expiry alone is not proof of physical deletion; an engine outage
+   can leave expired ciphertext in the database.
+
+If a required old version is missing, replay fails closed and does not create
+a second credential. Never remove a fallback based only on elapsed time.
 
 List keys via `GET /api/auth/keys` (hashes only, never plaintext).
 
