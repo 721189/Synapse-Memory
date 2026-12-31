@@ -144,6 +144,7 @@ def reconcile_sqlite_legacy_plaintext(
                         raise LegacyPlaintextReconciliationError(
                             "A candidate changed during reconciliation; batch rolled back."
                         )
+                    assert audit_writer is not None
                     audit_writer(conn, {
                         "operation": "legacy_plaintext_encrypted",
                         "tenant_id": tenant_id,
@@ -234,6 +235,7 @@ def reconcile_postgres_legacy_plaintext(
                             raise LegacyPlaintextReconciliationError(
                                 "A candidate changed during reconciliation; batch rolled back."
                             )
+                        assert audit_writer is not None
                         audit_writer(cur, {
                             "operation": "legacy_plaintext_encrypted",
                             "tenant_id": tenant_id,
