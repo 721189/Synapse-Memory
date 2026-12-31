@@ -826,21 +826,26 @@ def postgres_drill(database_url):
             {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
         )
         signer = ErasureReceiptSigner("postgres-drill-v1", Ed25519PrivateKey.generate())
+        bundle_signer = ErasureRecoveryBundleSigner(
+            "postgres-recovery-v1", b"b" * 32
+        )
         subject_ref = keyring.derive(tenant_id, subject_id)
         tombstone_ref = keyring.derive_tombstone_ref(tenant_id, subject_id)
+        drill_content_key = Fernet.generate_key().decode()
         if runtime_pg_env.get("PGPASSFILE"):
             # Pools read libpq's password-file setting when creating connections.
             os.environ["PGPASSFILE"] = runtime_pg_env["PGPASSFILE"]
         pg_store = PGVectorMemoryStore(
             connection_string=runtime_target_dsn,
             dimension=vector_dimension,
-            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            encryption_provider=FernetEncryptionProvider(drill_content_key),
             auto_init=True,
             fail_closed=True,
             apply_schema=False,
         )
+        synthetic_memory_id = "drill-" + uuid.uuid4().hex
         pg_store.insert_memory({
-            "id": "drill-" + uuid.uuid4().hex,
+            "id": synthetic_memory_id,
             "tenant_id": tenant_id,
             "subject_ref": subject_ref,
             "tombstone_ref": tombstone_ref,
@@ -850,18 +855,31 @@ def postgres_drill(database_url):
             "created_at": time.time(),
             "embedding": [0.1] * vector_dimension,
         })
-        erased = SubjectErasureService(pg_store, keyring, signer).erase_subject(tenant_id, subject_id)
-        assert erased["status"] == "COMPLETED", "PostgreSQL synthetic subject erasure did not complete"
-        assert pg_store.count_memories(tenant_id=tenant_id) == 0, "PostgreSQL erasure left memory rows"
 
-        # Back up the isolated database AFTER erasure, then restore that same
-        # erased state to prove tombstone and receipt durability.
-        recovery_dump = os.path.join(tmp, "synapse-erased-state.dump")
+        # Capture the database while the attributed memory still exists.
+        # The independent recovery bundle is exported only after source erasure.
+        recovery_dump = os.path.join(tmp, "synapse-pre-erasure-state.dump")
         subprocess.run(
             ["pg_dump", "-w", "-Fc", "-d", target_dsn, "-f", recovery_dump],
             check=True, env=pg_env,
         )  # nosec B603, B607
-        assert os.path.getsize(recovery_dump) > 0, "post-erasure backup is empty"
+        assert os.path.getsize(recovery_dump) > 0, "pre-erasure PostgreSQL backup is empty"
+
+        erased = SubjectErasureService(pg_store, keyring, signer).erase_subject(
+            tenant_id, subject_id
+        )
+        assert erased["status"] == "COMPLETED", (
+            "PostgreSQL synthetic subject erasure did not complete"
+        )
+        assert pg_store.count_memories(tenant_id=tenant_id) == 0, (
+            "PostgreSQL erasure left memory rows"
+        )
+        recovery = ErasureRecoveryService(
+            pg_store, keyring, signer, bundle_signer
+        )
+        recovery_bundle = recovery.export_tenant_bundle(tenant_id)
+
+        # Restore the earlier snapshot and replay the independently signed bundle.
 
         subprocess.run(
             ["psql", "-X", "-w", "-d", source_dsn, "-v", "ON_ERROR_STOP=1", "-c", terminate_sql],
@@ -883,11 +901,18 @@ def postgres_drill(database_url):
         restored_store = PGVectorMemoryStore(
             connection_string=runtime_target_dsn,
             dimension=vector_dimension,
-            encryption_provider=FernetEncryptionProvider(Fernet.generate_key().decode()),
+            encryption_provider=FernetEncryptionProvider(drill_content_key),
             auto_init=True,
             fail_closed=True,
             apply_schema=False,
         )
+        replay_service = ErasureRecoveryService(
+            restored_store, keyring, signer, bundle_signer
+        )
+        replay_result = replay_service.replay_bundle(recovery_bundle, tenant_id)
+        assert replay_result["receipts_added"] == 1, "PostgreSQL recovery receipt was not replayed"
+        assert replay_result["tombstones_added"] == 1, "PostgreSQL recovery tombstone was not replayed"
+        assert replay_result["memories_deleted"] == 1, "PostgreSQL replay did not delete the restored memory"
         assert restored_store.count_memories(tenant_id=tenant_id) == 0, "restored erased subject has memory rows"
         verify_conn = psycopg2.connect(runtime_target_dsn)
         try:
@@ -944,7 +969,7 @@ def postgres_drill(database_url):
         print(
             "[postgres] PASS source_rows=" + str(restored_rows)
             + " ledger=v" + str(ver)
-            + " erased_state=restored receipt_signature=valid reingestion=blocked"
+            + " pre_erasure_replay=valid receipt_signature=valid reingestion=blocked"
         )
         return True
     finally:
