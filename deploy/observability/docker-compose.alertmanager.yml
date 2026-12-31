@@ -1,0 +1,28 @@
+# Optional notification-delivery overlay.
+#
+# Before starting this overlay, set ALERTMANAGER_CONFIG_FILE to an absolute path
+# to a private, validated Alertmanager config with a real notification receiver.
+services:
+  prometheus:
+    volumes:
+      - ./prometheus/prometheus.alertmanager.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: synapse-alertmanager
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    volumes:
+      - ${ALERTMANAGER_CONFIG_FILE:?Set ALERTMANAGER_CONFIG_FILE to a private Alertmanager config}:/etc/alertmanager/alertmanager.yml:ro
+      - synapse-alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    networks:
+      - synapse-internal
+
+volumes:
+  synapse-alertmanager-data:
