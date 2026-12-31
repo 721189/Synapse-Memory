@@ -47,7 +47,8 @@ autoscaling:
 # NEVER commit production plaintext credentials to source control.
 secrets:
   # Name of an existing Secret containing sensitive credentials
-  # Expected keys: SYNAPSE_API_KEY, SYNAPSE_ENCRYPTION_KEY,
+  # Expected keys: SYNAPSE_API_KEY, and either SYNAPSE_ENCRYPTION_KEYS
+  # (preferred ordered keyring) or SYNAPSE_ENCRYPTION_KEY (legacy single key),
   # SYNAPSE_API_KEY_RECOVERY_KEY (required to enable lifecycle recovery),
   # SYNAPSE_TENANT_CONTEXT_HMAC_KEY, SYNAPSE_APP_DB_PASSWORD,
   # REDIS_PASSWORD, GEMINI_API_KEY and/or OPENAI_API_KEY. Optional DPDP keys:
@@ -60,6 +61,7 @@ secrets:
   # If createSecret is true (e.g. dev/staging testing only):
   geminiApiKey: ""
   openaiApiKey: ""
+  encryptionKeys: ""
   encryptionKey: ""
   tenantContextHmacKey: ""
   apiKey: ""
@@ -161,7 +163,8 @@ config:
 #   1. Provision pgvector PostgreSQL (managed service or `pgvector/pgvector`)
 #      and point config.dbHost/dbPort/dbUser/dbName at it.
 #   2. Create the credentials Secret (secrets.existingSecret) with keys:
-#      SYNAPSE_API_KEY, SYNAPSE_ENCRYPTION_KEY, SYNAPSE_APP_DB_PASSWORD,
+#      SYNAPSE_API_KEY, and either SYNAPSE_ENCRYPTION_KEYS (preferred) or
+#      SYNAPSE_ENCRYPTION_KEY (legacy), plus SYNAPSE_APP_DB_PASSWORD,
 #      REDIS_PASSWORD (may be empty), GEMINI_API_KEY or OPENAI_API_KEY.
 #      Do NOT put bootstrap/superuser or migration-role credentials in the runtime Secret.
 #   3. Provision roles, apply schema as the migration role, then set
