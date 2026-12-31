@@ -45,6 +45,8 @@ def _validate_manifest(
         raise ValueError("manifest must be a sequence of reviewed candidate records")
     if not isinstance(tenant_id, str) or _TENANT_ID_RE.fullmatch(tenant_id) is None:
         raise ValueError("A valid tenant_id is required.")
+    if not manifest:
+        raise ValueError("manifest must contain at least one reviewed candidate.")
     normalized: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in manifest:
