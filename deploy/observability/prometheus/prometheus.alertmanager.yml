@@ -1,0 +1,24 @@
+# Prometheus configuration for the optional Alertmanager overlay.
+# Keep this file aligned with prometheus.yml when scrape targets or rules change.
+# The target resolves only when docker-compose.alertmanager.yml is enabled.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["synapse-alertmanager:9093"]
+
+rule_files:
+  - "alerts.yml"
+
+scrape_configs:
+  - job_name: "synapse-memory-engine"
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets: ["synapse-memory-engine:8008"]
+        labels:
+          service: "synapse-memory-engine"
