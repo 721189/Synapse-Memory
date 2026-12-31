@@ -45,6 +45,55 @@ def _validate_batch_size(batch_size: int) -> int:
     return batch_size
 
 
+def _assert_postgres_runtime_role(cur: Any, store: Any) -> None:
+    """Reject maintenance connections that can bypass the database tenant boundary."""
+    runtime_role = getattr(store, "runtime_role", None)
+    admin_role = getattr(store, "admin_role", None)
+    if (
+        not isinstance(runtime_role, str)
+        or _TENANT_ID_RE.fullmatch(runtime_role) is None
+        or runtime_role == admin_role
+    ):
+        raise EncryptionRotationError(
+            "PostgreSQL rotation requires distinct configured runtime and migration roles."
+        )
+
+    cur.execute("SELECT session_user, current_user")
+    identity = cur.fetchone()
+    if (
+        not identity
+        or identity[0] != runtime_role
+        or identity[1] != runtime_role
+    ):
+        raise EncryptionRotationError(
+            "PostgreSQL rotation must connect directly as the configured runtime role."
+        )
+
+    cur.execute(
+        "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, "
+        "r.rolinherit, r.rolreplication, EXISTS ("
+        "SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid) "
+        "FROM pg_catalog.pg_roles r WHERE r.rolname = %s",
+        (runtime_role,),
+    )
+    attributes = cur.fetchone()
+    if attributes is None or any(bool(value) for value in attributes):
+        raise EncryptionRotationError(
+            "PostgreSQL rotation runtime role must be non-superuser, NOBYPASSRLS, "
+            "NOINHERIT, non-replicating, non-privileged and have no role memberships."
+        )
+
+    cur.execute(
+        "SELECT tableowner FROM pg_catalog.pg_tables "
+        "WHERE schemaname = 'public' AND tablename = 'memories'"
+    )
+    owner = cur.fetchone()
+    if owner is None or owner[0] == runtime_role:
+        raise EncryptionRotationError(
+            "PostgreSQL rotation runtime role must not own public.memories."
+        )
+
+
 def _get_provider(store: Any) -> Any:
     provider = getattr(store, "encryption_provider", None)
     if provider is None or not callable(getattr(provider, "reencrypt", None)):
@@ -241,6 +290,7 @@ def rotate_postgres_tenant(
         batch_already_active = 0
         try:
             with conn.cursor() as cur:
+                _assert_postgres_runtime_role(cur, store)
                 store._set_tenant_context(cur, tenant_id)
                 params: list[Any] = [tenant_id]
                 query = (
