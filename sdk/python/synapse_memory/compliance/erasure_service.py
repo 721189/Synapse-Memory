@@ -14,6 +14,7 @@ from synapse_memory.compliance.erasure_receipt import (
     build_receipt_payload,
     canonicalize_receipt_payload,
     verify_signed_receipt,
+    subject_reference_set_sha256,
 )
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 
@@ -871,6 +872,7 @@ class SubjectErasureService:
                 requested_at=requested_at,
                 completed_at=completed_at,
                 receipt_id=receipt_id,
+                subject_refs_sha256=subject_reference_set_sha256(subject_refs),
             )
             receipt = self._append_receipt(cur, tenant_id, payload)
             if self.is_postgres:
