@@ -98,3 +98,16 @@ def test_sqlite_inventory_preserves_shared_in_memory_connection():
         assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1
     finally:
         store.close()
+
+def test_inventory_cli_refuses_to_create_missing_sqlite_database(monkeypatch, tmp_path, capsys):
+    from synapse_memory.cli.encryption_inventory_cli import main
+
+    monkeypatch.setenv("SYNAPSE_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    database = tmp_path / "does-not-exist.db"
+    result = main([
+        "--backend", "sqlite", "--database-path", str(database),
+        "--tenant-id", "tenant_a",
+    ])
+    assert result == 2
+    assert "existing database file" in capsys.readouterr().err
+    assert not database.exists()
