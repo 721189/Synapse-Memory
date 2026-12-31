@@ -23,6 +23,7 @@ from synapse_memory.compliance.erasure_receipt import (
 from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.encryption_inventory import inventory_postgres_tenant
 from synapse_memory.core.encryption_rotation import (
     EncryptionRotationError,
     rotate_postgres_tenant,
@@ -809,3 +810,62 @@ class TestPostgresContentEncryptionRotation(unittest.TestCase):
             )
             self.assertIsNotNone(record)
             self.assertEqual(record["content"], expected_content)
+
+@unittest.skipUnless(LIVE, "requires the least-privilege PostgreSQL runtime DSN")
+class TestPostgresEncryptionInventory(unittest.TestCase):
+    def setUp(self):
+        self.old_key = Fernet.generate_key()
+        self.active_key = Fernet.generate_key()
+        self.store = PGVectorMemoryStore(
+            connection_string=os.environ["SYNAPSE_APP_DATABASE_URL"],
+            dimension=384,
+            encryption_provider=FernetEncryptionProvider(self.old_key),
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        self.tenant_id = "enc_inventory_" + uuid.uuid4().hex
+        self.memory_id = "enc_inventory_memory_" + uuid.uuid4().hex
+        now = time.time()
+        self.store.insert_memory({
+            "id": self.memory_id,
+            "tenant_id": self.tenant_id,
+            "content": "synthetic inventory fixture",
+            "category": "fact",
+            "confidence": 0.9,
+            "created_at": now,
+            "last_accessed_at": now,
+            "access_count": 0,
+            "token_cost": 4,
+            "embedding": [0.1] * 384,
+            "feedback_multiplier": 1.0,
+        })
+        self.store.encryption_provider = FernetEncryptionProvider(
+            keys=[self.active_key, self.old_key]
+        )
+
+    def tearDown(self):
+        conn = self.store._get_connection()
+        try:
+            with conn.cursor() as cur:
+                self.store._set_tenant_context(cur, self.tenant_id)
+                cur.execute(
+                    "DELETE FROM public.memories WHERE tenant_id = %s AND id = %s",
+                    (self.tenant_id, self.memory_id),
+                )
+            conn.commit()
+        finally:
+            self.store._return_connection(conn)
+            pool = getattr(self.store, "_pool", None)
+            if pool is not None:
+                pool.closeall()
+
+    def test_inventory_reports_fallback_ciphertext_and_plaintext_projection(self):
+        report = inventory_postgres_tenant(
+            self.store, tenant_id=self.tenant_id, batch_size=1
+        )
+        self.assertEqual(report.scanned_records, 1)
+        self.assertEqual(report.encrypted_fields["active_key"], 0)
+        self.assertEqual(report.encrypted_fields["fallback_key"], 1)
+        self.assertEqual(report.encrypted_fields["unreadable_or_ambiguous"], 0)
+        self.assertEqual(report.plaintext_projection_records, 1)
