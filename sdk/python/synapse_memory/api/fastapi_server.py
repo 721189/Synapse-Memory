@@ -1084,13 +1084,28 @@ def _authorize_api_key_target(
     principal: APIKeyRecord, target: Dict[str, Any]
 ) -> Tuple[bool, str]:
     """Ensure the caller could legitimately delegate the target key's authority."""
+    if effective_role(principal) != "platform_admin":
+        # Never replace missing target bindings with the caller's own values.
+        # Doing so turns malformed legacy rows into apparently in-scope targets
+        # and can let a workspace/org administrator revoke or rotate an
+        # unbound key. Platform administrators retain the explicit global
+        # recovery path for legacy rows.
+        for field, label in (
+            ("organization_id", "organization"),
+            ("project_id", "project"),
+            ("tenant_id", "tenant"),
+        ):
+            value = target.get(field)
+            if not isinstance(value, str) or not value.strip() or value.strip() == "*":
+                return False, f"Target key has a non-concrete {label} binding."
+
     target_record = APIKeyRecord(
         key_id=str(target.get("key_id") or ""),
         key_hash="",
         name=str(target.get("name") or "target"),
-        organization_id=str(target.get("organization_id") or principal.organization_id or "org_default"),
-        project_id=str(target.get("project_id") or principal.project_id or "proj_default"),
-        tenant_id=str(target.get("tenant_id") or principal.tenant_id or "default"),
+        organization_id=str(target.get("organization_id") or ""),
+        project_id=str(target.get("project_id") or ""),
+        tenant_id=str(target.get("tenant_id") or ""),
         scopes=list(target.get("scopes") or []),
         role=str(target.get("role") or "developer"),
         is_active=bool(target.get("is_active", True)),
