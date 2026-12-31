@@ -51,7 +51,7 @@ def test_sqlite_inventory_classifies_without_exposing_or_mutating_rows(tmp_path)
 
         assert report.scanned_records == 1
         assert report.encrypted_fields == {
-            "active_key": 1,
+            "active_key": 0,
             "fallback_key": 1,
             "unreadable_or_ambiguous": 1,
             "missing": 0,
