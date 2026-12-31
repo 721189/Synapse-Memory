@@ -152,6 +152,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 dry_run=dry_run,
             )
 
+        if args.apply and report.scanned_records == 0:
+            raise RuntimeError(
+                "No memory records matched the requested rotation scope; "
+                "verify the database and tenant before applying."
+            )
+
         print(json.dumps(asdict(report), sort_keys=True))
         return 0
     except SystemExit:
