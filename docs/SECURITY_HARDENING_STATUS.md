@@ -135,7 +135,7 @@ Regression coverage includes successful delete/retract/clear audit commits, call
 
 ### Remaining gates (unchanged)
 
-These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer for ordinary authentication/security events remains process-local and can lose a failed event if the process exits before retry. The five destructive action paths documented above now write their action evidence inside the domain mutation transaction; this narrower guarantee does not make the general authentication-audit buffer durable. Content encryption-key re-encryption/rotation, receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval remain open.
+These internal fixes and automated checks are not independent human security assurance. The tenant/RLS, database privilege, authorization, API-key lifecycle and erasure boundaries still require review by a qualified reviewer who did not implement the system. The supplementary authentication-audit retry buffer for ordinary authentication/security events remains process-local and can lose a failed event if the process exits before retry. The five destructive action paths documented above now write their action evidence inside the domain mutation transaction; this narrower guarantee does not make the general authentication-audit buffer durable. Content-encryption-key rotation is now implemented with dry-run-first SQLite/PostgreSQL batch tooling and a backup/restore drill; exact-head validation, legacy-data reconciliation, PostgreSQL operator restore evidence and independent review remain open. Receipt/tombstone retention policy, backup/WAL/PITR and external-processor deletion boundaries, operational recovery proof, privacy/legal review, Alertmanager routing and final maintainer approval also remain open.
 
 PR #155 remains open and draft. No merge, tag, SDK 1.5.3 publication or MCP publication is authorized by this verification.
 
@@ -162,3 +162,32 @@ Workflow evidence:
 The resolved dependency-license inventory is [artifact 18273884031](https://github.com/721189/Synapse-Memory/actions/runs/52833105577/artifacts/18273884031), SHA-256 `3717fac1c3b93164f159f113cf7281bd8060d4d98234087a0a03b3e35bc25bc8`.
 
 This establishes automated engineering validation for the exact source/test candidate only. It does not satisfy independent human security review, privacy/legal review, operations/recovery acceptance, licensing sign-off, or maintainer release approval. Any subsequent source/test change requires fresh exact-head verification.
+
+
+## Encryption inventory and legacy-data reconciliation update
+
+The candidate adds a read-only operator inventory for SQLite and PostgreSQL.
+It classifies content/embedding fields as active-key, fallback-key,
+unreadable-or-ambiguous, missing or non-text. It never calls unreadable values
+plaintext and never mutates rows. PostgreSQL inventory is restricted to one
+tenant under the runtime role and signed tenant context. SQLite inventory uses
+a read snapshot and explicitly closes file-backed handles.
+
+The report also counts non-empty `content_plain` projections and reports
+whether each projection equals or differs from the stored content. These are
+reconciliation signals only, not proof of legacy plaintext or corruption.
+The historical v4 migration's `gAAAAA` prefix heuristic remains in already
+deployed migration history; it must not be reused as a classifier or as
+authorization for destructive repair. No automatic rewrite of ambiguous rows
+is permitted.
+
+The inventory CLI refuses to generate a development key and refuses to
+create a missing SQLite database. PostgreSQL requires one explicit tenant and
+the least-privilege runtime DSN. It does not inventory PostgreSQL vector
+embeddings, backups, WAL/PITR archives, replicas, external caches or processors;
+those remain separate assurance and retention boundaries.
+
+Latest inventory implementation commits are recorded in PR #155. The
+source/test candidate has changed since the previous exact-head snapshot above.
+Do not reuse that older CI result as evidence for the current candidate. Fresh
+exact-head CI is required before calling this work validated.
