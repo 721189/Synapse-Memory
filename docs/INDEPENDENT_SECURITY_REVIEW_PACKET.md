@@ -267,7 +267,7 @@ The current candidate moves the schema to v27. Migration v27 adds `subject_refs_
 Reviewer-specific questions:
 
 - Verify HMAC bundle key separation, lifecycle, backup access, key loss, bundle authenticity, confidentiality at rest and replay rollback behavior. HMAC authenticates but does **not** encrypt the bundle.
-- Verify that every completed tombstone is bound to the complete scope by the signed v4 receipt digest, and that mismatching persisted tombstone scopes cannot be re-exported or replayed.
+- Verify that every completed tombstone is bound to the complete reference scope and exact tombstone ID by the signed v5 receipt, and that missing, substituted or extra tombstones cannot be re-exported or replayed even with a valid newly generated bundle HMAC.
 - Verify receipt-chain prefix handling, duplicate/branch/cycle rejection, idempotency, stale bundle refusal, conflict detection, multi-tenant isolation, lock ordering and replay under concurrent writers (the operator is expected to keep writers fenced).
 - Verify every relevant trace/lineage table and attribution path is covered by the scrub and post-check, including records with incomplete or inconsistent subject attribution.
 - Verify PostgreSQL replay with the least-privilege runtime role, transaction-bound subject-delete authorization and trace scrub function. The current disposable integration drill is engineering evidence, not a witnessed production backup/PITR exercise.
