@@ -607,14 +607,25 @@ jobs:
           GRAFANA_ADMIN_PASSWORD: ci-only-not-a-real-secret
         run: |
           docker compose --env-file deploy/.env.example -f deploy/observability/docker-compose.yml config --quiet
-      - name: Validate Prometheus configuration and security alert rules
+      - name: Validate Prometheus and Alertmanager configurations
+        env:
+          ALERTMANAGER_CONFIG_FILE: ${{ github.workspace }}/deploy/observability/alertmanager/alertmanager.yml.example
         run: |
           docker run --rm --entrypoint=promtool \
             -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
             prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
           docker run --rm --entrypoint=promtool \
             -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.alertmanager.yml
+          docker run --rm --entrypoint=promtool \
+            -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
             prom/prometheus:v2.53.0 check rules /etc/prometheus/alerts.yml
+          docker run --rm --entrypoint=amtool \
+            -v "$PWD/deploy/observability/alertmanager:/etc/alertmanager:ro" \
+            prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml.example
+          docker compose --env-file deploy/.env.example \
+            -f deploy/observability/docker-compose.yml \
+            -f deploy/observability/docker-compose.alertmanager.yml config --quiet
 
   agent-reliability-fault-injection:
     name: Deterministic Agent Reliability Fault Injection
