@@ -257,7 +257,7 @@ def test_recovery_bundle_rejects_tampering_and_incomplete_legacy_tombstones():
     envelope = recovery.export_tenant_bundle(tenant_id)
 
     # Even a bundle with a valid independent HMAC cannot broaden the erasure
-    # scope: the original Ed25519 v4 receipt binds the complete reference set.
+    # scope: the original Ed25519 v5 receipt binds the complete reference set and tombstone ID.
     altered_scope_bundle = json.loads(json.dumps(envelope["bundle"]))
     original_refs = json.loads(
         altered_scope_bundle["tombstones"][0]["subject_refs_json"]
@@ -270,9 +270,27 @@ def test_recovery_bundle_rejects_tampering_and_incomplete_legacy_tombstones():
     )
     valid_hmac_wrong_scope = bundle_signer.sign(altered_scope_bundle)
     with pytest.raises(
-        ErasureRecoveryError, match="bundle_tombstone_subject_refs_digest_mismatch"
+        ErasureRecoveryError, match="bundle_tombstone_signed_binding_mismatch"
     ):
         recovery.replay_bundle(valid_hmac_wrong_scope, tenant_id)
+
+    altered_tombstone_bundle = json.loads(json.dumps(envelope["bundle"]))
+    altered_tombstone_bundle["tombstones"][0]["tombstone_ref"] = (
+        "t1:" + "d" * 64
+    )
+    valid_hmac_wrong_tombstone = bundle_signer.sign(altered_tombstone_bundle)
+    with pytest.raises(
+        ErasureRecoveryError, match="bundle_tombstone_signed_binding_mismatch"
+    ):
+        recovery.replay_bundle(valid_hmac_wrong_tombstone, tenant_id)
+
+    missing_tombstone_bundle = json.loads(json.dumps(envelope["bundle"]))
+    missing_tombstone_bundle["tombstones"] = []
+    valid_hmac_missing_tombstone = bundle_signer.sign(missing_tombstone_bundle)
+    with pytest.raises(
+        ErasureRecoveryError, match="bundle_completed_receipt_tombstone_set_mismatch"
+    ):
+        recovery.replay_bundle(valid_hmac_missing_tombstone, tenant_id)
 
     tampered = json.loads(json.dumps(envelope))
     tampered["bundle"]["tombstones"][0]["receipt_hash"] = "0" * 64
