@@ -23,6 +23,10 @@ from synapse_memory.compliance.erasure_receipt import (
 from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.encryption_rotation import (
+    EncryptionRotationError,
+    rotate_postgres_tenant,
+)
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
 from synapse_memory.core.run_trace_store import RunTraceStore
 from synapse_memory.runtime import RunEventType, RunStatus
@@ -680,3 +684,128 @@ class TestPostgresTraceEvidenceScrubBoundary(unittest.TestCase):
             if event["event_type"] == RunEventType.MEMORY_RETRIEVAL.value
         )
         self.assertEqual(retrieval_event["memory_evidence"][0]["memory_id"], self.memory_id)
+
+@unittest.skipUnless(LIVE, "requires the least-privilege PostgreSQL runtime DSN")
+class TestPostgresContentEncryptionRotation(unittest.TestCase):
+    """Exercise real PostgreSQL rotation with disposable synthetic records."""
+
+    def setUp(self):
+        self.old_key = Fernet.generate_key()
+        self.new_key = Fernet.generate_key()
+        self.tenant_id = "rotation_pg_" + uuid.uuid4().hex
+        self.memory_ids = ["rotation_pg_" + uuid.uuid4().hex for _ in range(3)]
+        self.store = PGVectorMemoryStore(
+            connection_string=os.environ["SYNAPSE_APP_DATABASE_URL"],
+            dimension=384,
+            encryption_provider=FernetEncryptionProvider(key=self.old_key),
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        self.expected = {}
+        for index, memory_id in enumerate(self.memory_ids):
+            content = f"synthetic PostgreSQL rotation record {index}"
+            self.expected[memory_id] = content
+            self.store.insert_memory({
+                "id": memory_id,
+                "tenant_id": self.tenant_id,
+                "content": content,
+                "category": "rotation-drill",
+                "confidence": 1.0,
+                "created_at": 100.0 + index,
+                "last_accessed_at": 100.0 + index,
+                "access_count": 0,
+                "token_cost": 4,
+                "embedding": [0.1] * 384,
+                "feedback_multiplier": 1.0,
+            })
+
+    def tearDown(self):
+        try:
+            for memory_id in self.memory_ids:
+                self.store.delete_memory(memory_id, tenant_id=self.tenant_id)
+        finally:
+            pool = getattr(self.store, "_pool", None)
+            if pool is not None:
+                pool.closeall()
+
+    def _raw_content_by_id(self):
+        connection = self.store._get_connection()
+        try:
+            with connection.cursor() as cursor:
+                self.store._set_tenant_context(cursor, self.tenant_id)
+                cursor.execute(
+                    "SELECT id, content FROM public.memories "
+                    "WHERE tenant_id = %s AND id = ANY(%s) "
+                    'ORDER BY id COLLATE "C"',
+                    (self.tenant_id, self.memory_ids),
+                )
+                return dict(cursor.fetchall())
+        finally:
+            self.store._return_connection(connection)
+
+    def test_interrupted_rotation_resumes_and_new_key_alone_reads_all_rows(self):
+        provider = FernetEncryptionProvider(keys=[self.new_key, self.old_key])
+        self.store.encryption_provider = provider
+        original_reencrypt = provider.reencrypt
+        calls = {"count": 0}
+
+        def interrupt_second_batch(ciphertext):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise RuntimeError("synthetic PostgreSQL rotation interruption")
+            return original_reencrypt(ciphertext)
+
+        provider.reencrypt = interrupt_second_batch
+        try:
+            with self.assertRaises(EncryptionRotationError):
+                rotate_postgres_tenant(
+                    self.store,
+                    tenant_id=self.tenant_id,
+                    batch_size=1,
+                    dry_run=False,
+                )
+        finally:
+            provider.reencrypt = original_reencrypt
+
+        partially_rotated = self._raw_content_by_id()
+        ordered_ids = sorted(self.memory_ids)
+        self.assertEqual(len(partially_rotated), 3)
+        first_ciphertext = partially_rotated[ordered_ids[0]]
+        second_ciphertext = partially_rotated[ordered_ids[1]]
+        self.assertEqual(
+            Fernet(self.new_key).decrypt(first_ciphertext.encode()).decode(),
+            self.expected[ordered_ids[0]],
+        )
+        self.assertEqual(
+            Fernet(self.old_key).decrypt(second_ciphertext.encode()).decode(),
+            self.expected[ordered_ids[1]],
+        )
+        with self.assertRaises(InvalidToken):
+            Fernet(self.new_key).decrypt(second_ciphertext.encode())
+
+        resumed = rotate_postgres_tenant(
+            self.store,
+            tenant_id=self.tenant_id,
+            batch_size=1,
+            dry_run=False,
+        )
+        self.assertEqual(resumed.scanned_records, 3)
+        self.assertEqual(resumed.reencrypted_fields, 2)
+        self.assertEqual(resumed.already_active_fields, 1)
+
+        self.store.encryption_provider = FernetEncryptionProvider(key=self.new_key)
+        verification = rotate_postgres_tenant(
+            self.store,
+            tenant_id=self.tenant_id,
+            batch_size=1,
+            dry_run=True,
+        )
+        self.assertEqual(verification.reencrypted_fields, 0)
+        self.assertEqual(verification.already_active_fields, 3)
+        for memory_id, expected_content in self.expected.items():
+            record = self.store.get_memory_by_id(
+                memory_id, tenant_id=self.tenant_id
+            )
+            self.assertIsNotNone(record)
+            self.assertEqual(record["content"], expected_content)
