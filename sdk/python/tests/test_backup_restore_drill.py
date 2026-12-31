@@ -37,12 +37,15 @@ class TestBackupRestoreDrill(unittest.TestCase):
     def test_sqlite_drill_passes(self):
         workdir = tempfile.mkdtemp(prefix="drill-test-")
         evidence = drill.sqlite_drill(workdir)
+        self.assertEqual(evidence["pre_erasure_backup_rows"], 7)
+        self.assertEqual(evidence["rows_after_replay"], 6)
         self.assertEqual(evidence["rows"], 6)
         self.assertEqual(evidence["tenants"], {"acme": 3, "globex": 3})
         self.assertEqual(evidence["erasure_tombstones"], 1)
         self.assertEqual(evidence["verified_receipts"], 1)
         self.assertTrue(evidence["tombstone_receipt_hash_matches"])
         self.assertTrue(evidence["tombstone_reingestion_blocked"])
+        self.assertTrue(evidence["replay_idempotent"])
 
     def test_restored_ledger_is_current(self):
         workdir = tempfile.mkdtemp(prefix="drill-test-")
