@@ -34,6 +34,7 @@ _PAYLOAD_KEYS_V1 = {
 _PAYLOAD_KEYS_V2 = _PAYLOAD_KEYS_V1 | {"tenant_ref"}
 _PAYLOAD_KEYS_V3 = _PAYLOAD_KEYS_V2
 _PAYLOAD_KEYS_V4 = _PAYLOAD_KEYS_V3 | {"subject_refs_sha256"}
+_PAYLOAD_KEYS_V5 = _PAYLOAD_KEYS_V4 | {"tombstone_ref"}
 _TENANT_REF_RE = re.compile(r"^tr1:[a-f0-9]{64}$")
 _MEMORY_TARGET_KEYS = {
     "target", "status", "attempted_count", "deleted_count", "remaining_count",
@@ -243,12 +244,13 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         else _PAYLOAD_KEYS_V2 if version == 2
         else _PAYLOAD_KEYS_V3 if version == 3
         else _PAYLOAD_KEYS_V4 if version == 4
+        else _PAYLOAD_KEYS_V5 if version == 5
         else None
     )
     if expected_keys is None or isinstance(version, bool):
         raise ValueError("unsupported receipt schema_version")
     _require_exact_keys(payload, expected_keys, "receipt payload")
-    if version in {2, 3, 4} and (
+    if version in {2, 3, 4, 5} and (
         not isinstance(payload["tenant_ref"], str)
         or not _TENANT_REF_RE.fullmatch(payload["tenant_ref"])
     ):
@@ -258,6 +260,11 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         or not _SHA256_RE.fullmatch(payload["subject_refs_sha256"])
     ):
         raise ValueError("subject_refs_sha256 must be a lowercase SHA-256 digest")
+    if version == 5 and (
+        not isinstance(payload["tombstone_ref"], str)
+        or not SubjectReferenceKeyring.is_tombstone_reference(payload["tombstone_ref"])
+    ):
+        raise ValueError("tombstone_ref must be a versioned HMAC tombstone reference")
     receipt_id = payload["receipt_id"]
     if not isinstance(receipt_id, str) or not re.fullmatch(r"ers_[a-f0-9]{32}", receipt_id):
         raise ValueError("receipt_id must be a generated erasure receipt identifier")
@@ -283,7 +290,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
         name = target.get("target")
         count_keys: tuple[str, ...]
         if name == "memory_store":
-            if version in {3, 4}:
+            if version in {3, 4, 5}:
                 _require_exact_keys(target, _MEMORY_TARGET_KEYS_V3, "memory_store target")
                 count_keys = (
                     "attempted_count", "deleted_count", "remaining_count",
@@ -318,7 +325,7 @@ def validate_receipt_payload(payload: Mapping[str, Any]) -> None:
                 target["deleted_count"] != target["attempted_count"]
                 or target["remaining_count"] != 0
                 or (
-                    version in {3, 4}
+                    version in {3, 4, 5}
                     and target["remaining_lineage_references"] != 0
                 )
             ):
@@ -416,6 +423,7 @@ def build_receipt_payload(
     ),
     error_codes: Tuple[str, ...] = (),
     subject_refs_sha256: Optional[str] = None,
+    tombstone_ref: Optional[str] = None,
 ) -> dict:
     """Build a strict receipt payload from verified operation results."""
     now = datetime.now(timezone.utc)
@@ -428,7 +436,11 @@ def build_receipt_payload(
         return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
     payload = {
-        "schema_version": 4 if subject_refs_sha256 is not None else 3,
+        "schema_version": (
+            5 if subject_refs_sha256 is not None and tombstone_ref is not None
+            else 4 if subject_refs_sha256 is not None
+            else 3
+        ),
         "receipt_id": receipt_id or ("ers_" + uuid.uuid4().hex),
         "tenant_ref": tenant_ref,
         "subject_ref": subject_ref,
@@ -442,6 +454,8 @@ def build_receipt_payload(
     }
     if subject_refs_sha256 is not None:
         payload["subject_refs_sha256"] = subject_refs_sha256
+    if tombstone_ref is not None:
+        payload["tombstone_ref"] = tombstone_ref
     validate_receipt_payload(payload)
     return payload
 
@@ -487,7 +501,7 @@ def verify_signed_receipt(
     if expected_tenant_ref is not None:
         if not isinstance(expected_tenant_ref, str) or not _TENANT_REF_RE.fullmatch(expected_tenant_ref):
             raise ReceiptVerificationError("expected tenant reference is invalid")
-        if payload["schema_version"] not in {2, 3, 4}:
+        if payload["schema_version"] not in {2, 3, 4, 5}:
             raise ReceiptVerificationError(
                 "legacy schema-v1 receipt does not contain a verifiable tenant binding"
             )
