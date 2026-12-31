@@ -36,7 +36,7 @@ class TestDatabaseStrictAttributionMigration(unittest.TestCase):
         self.assertEqual(migration_19.name, "receipt_trigger_fixed_search_path")
         self.assertIsNotNone(migration_19.sqlite)
         self.assertIsNotNone(migration_19.postgres)
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 26)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 27)
         self.assertEqual(migration_20.name, "durable_api_key_lifecycle_operations")
 
     def test_strict_mode_installs_database_insert_guard_and_runtime_probe(self):
