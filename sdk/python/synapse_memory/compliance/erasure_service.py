@@ -876,15 +876,25 @@ class SubjectErasureService:
             if self.is_postgres:
                 cur.execute(
                     "INSERT INTO subject_erasure_tombstones "
-                    "(tenant_id, tombstone_ref, erased_at, receipt_hash) "
-                    "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, tombstone_ref) DO NOTHING",
-                    (tenant_id, tombstone_ref, completed_at.isoformat(), receipt["payload_sha256"]),
+                    "(tenant_id, tombstone_ref, erased_at, receipt_hash, subject_refs_json) "
+                    "VALUES (%s, %s, %s, %s, %s) "
+                    "ON CONFLICT (tenant_id, tombstone_ref) DO NOTHING",
+                    (
+                        tenant_id, tombstone_ref, completed_at.isoformat(),
+                        receipt["payload_sha256"],
+                        json.dumps(list(subject_refs), separators=(",", ":")),
+                    ),
                 )
             else:
                 cur.execute(
                     "INSERT OR IGNORE INTO subject_erasure_tombstones "
-                    "(tenant_id, tombstone_ref, erased_at, receipt_hash) VALUES (?, ?, ?, ?)",
-                    (tenant_id, tombstone_ref, completed_at.isoformat(), receipt["payload_sha256"]),
+                    "(tenant_id, tombstone_ref, erased_at, receipt_hash, subject_refs_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        tenant_id, tombstone_ref, completed_at.isoformat(),
+                        receipt["payload_sha256"],
+                        json.dumps(list(subject_refs), separators=(",", ":")),
+                    ),
                 )
             conn.commit()
             return receipt
