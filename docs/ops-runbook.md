@@ -245,8 +245,9 @@ To rotate the recovery key without losing retries for outstanding envelopes:
    replica while continuing to use the legacy single-key variables.
 2. Quiesce API-key create and rotate routes across the deployment. Wait for
    in-flight mutations to finish.
-3. Update the secret on every replica to include the new and old versions,
-   keeping the old version first for this staging rollout. Roll all replicas
+3. Update the secret on every replica to include the new version and every
+   currently retained version, keeping the current active version first for
+   this staging rollout. Roll all replicas
    and verify each has the complete key ring.
 4. Change the ring order so the new version is first and the old version is
    retained after it. Roll all replicas again while create/rotate remain
