@@ -6,6 +6,7 @@ import sys
 from typing import Optional, Sequence
 
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.cli.encryption_rotation_cli import _require_configured_key_source
 from synapse_memory.core.encryption_inventory import (
     inventory_postgres_tenant,
     inventory_sqlite_store,
@@ -32,6 +33,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.backend == "sqlite" and (bool(args.tenant_id) == bool(args.all_tenants)):
         parser.error("SQLite inventory requires exactly one of --tenant-id or --all-tenants.")
     try:
+        _require_configured_key_source(args.backend)
         provider = FernetEncryptionProvider()
         if args.backend == "sqlite":
             from synapse_memory.core.sqlite_db import SQLiteMemoryStore
