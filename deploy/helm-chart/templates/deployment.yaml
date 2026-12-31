@@ -121,11 +121,17 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: OPENAI_API_KEY
                   optional: true
-            - name: SYNAPSE_ENCRYPTION_KEY
+            # Ordered content keyring. The first key encrypts new values;
+            # remaining keys are read fallbacks during the staged rotation.
+            - name: SYNAPSE_ENCRYPTION_KEYS
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
-                  key: SYNAPSE_ENCRYPTION_KEY
+                  key: SYNAPSE_ENCRYPTION_KEYS
+                  optional: true
+            # Backward-compatible single-key configuration. Production startup
+            # fails closed if neither the keyring nor legacy key is configured.
+                  optional: true
             - name: SYNAPSE_API_KEY
               valueFrom:
                 secretKeyRef:
