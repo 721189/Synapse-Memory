@@ -70,7 +70,8 @@ class TestRedisTlsPolicy(unittest.TestCase):
         ):
             for host in allowed_hosts:
                 with self.subTest(host=host):
-                    validate_redis_url("redis://" + host + ":6379/0")
+                    authority = "[" + host + "]" if ":" in host else host
+                    validate_redis_url("redis://" + authority + ":6379/0")
 
     def test_production_tls_opt_out_rejects_empty_or_invalid_hosts(self):
         with patch.dict(
