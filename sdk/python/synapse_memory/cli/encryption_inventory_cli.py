@@ -36,6 +36,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _require_configured_key_source(args.backend)
         provider = FernetEncryptionProvider()
         if args.backend == "sqlite":
+            if args.database_path == ":memory:" or not os.path.isfile(args.database_path):
+                raise RuntimeError(
+                    "SQLite inventory requires an existing database file; no database was created."
+                )
             from synapse_memory.core.sqlite_db import SQLiteMemoryStore
             sqlite_store = SQLiteMemoryStore(
                 db_path=args.database_path, encryption_provider=provider, fail_closed=True
