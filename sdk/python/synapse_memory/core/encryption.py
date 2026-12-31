@@ -150,16 +150,37 @@ class KeyManagementProvider:
 
 
 def _kms_loader_aws(ref: str) -> bytes:
-    """AWS KMS: decrypts a base64 ciphertext blob via kms:Decrypt (boto3 optional)."""
+    """Load one exact 32-byte Fernet secret from an AWS KMS ciphertext blob."""
     try:
         import base64 as _b64
         import boto3  # type: ignore
     except ImportError as e:
         raise RuntimeError("SYNAPSE_KMS_PROVIDER=aws requires boto3 to be installed.") from e
-    region = os.environ.get("SYNAPSE_KMS_REGION") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+
+    if not isinstance(ref, str) or not ref.strip():
+        raise RuntimeError("SYNAPSE_KMS_KEY_REF must be a non-empty base64 KMS ciphertext blob.")
+    try:
+        ciphertext_blob = _b64.b64decode(ref.strip(), validate=True)
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            "SYNAPSE_KMS_KEY_REF must contain valid standard base64 ciphertext."
+        ) from None
+    if not ciphertext_blob:
+        raise RuntimeError("SYNAPSE_KMS_KEY_REF decoded to an empty ciphertext blob.")
+
+    region = (
+        os.environ.get("SYNAPSE_KMS_REGION")
+        or os.environ.get("AWS_REGION")
+        or os.environ.get("AWS_DEFAULT_REGION")
+    )
     client = boto3.client("kms", region_name=region) if region else boto3.client("kms")
-    resp = client.decrypt(CiphertextBlob=_b64.b64decode(ref))
-    return _b64.urlsafe_b64encode(resp["Plaintext"][:32].ljust(32, b"\0"))
+    response = client.decrypt(CiphertextBlob=ciphertext_blob)
+    plaintext = response.get("Plaintext") if isinstance(response, dict) else None
+    if not isinstance(plaintext, (bytes, bytearray)) or len(plaintext) != 32:
+        raise RuntimeError(
+            "AWS KMS must return exactly 32 bytes for the configured Fernet encryption key."
+        )
+    return _b64.urlsafe_b64encode(bytes(plaintext))
 
 
 def _kms_loader_vault(ref: str) -> bytes:
