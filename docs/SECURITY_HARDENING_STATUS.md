@@ -56,7 +56,7 @@ For every workstream, retain:
 
 1. **Independent security review:** signed tenant RLS, runtime-role privileges, SECURITY DEFINER owners/ACLs, auth scopes, API-key transaction state machine, erasure/replay and restore behavior must be reviewed by someone independent of the implementation.
 2. **Privacy/legal review:** approve controller/processor responsibilities, lawful basis and retention for pseudonymous receipts/tombstones; verify claims against the coverage matrix.
-3. **Content encryption key rotation:** there is no built-in safe re-encryption workflow. Do not rotate by replacing the active key; deployments with a periodic-rotation requirement must wait for a reviewed migration/recovery tool.
+3. **Content encryption key rotation:** the 1.5.3 candidate now contains ordered multi-key decryption, bounded batch re-encryption for SQLite/PostgreSQL, and a dry-run-first CLI. It is not assurance-complete: exact-head CI, a disposable backup/restore rotation drill, operational review and explicit backup/WAL key-retention handling are still required. Do not use it for production key retirement until those gates pass.
 4. **Receipt/tombstone retention:** no automatic retention/expiry workflow exists. Do not introduce destructive cleanup until an approved policy defines duration, legal holds, verification requirements and key-retirement dependencies.
 5. **Erasure exclusions:** backups, snapshots, WAL/PITR archives, replicas, external processors, logs, external caches and model weights require independent controls/adapters.
 6. **Alert delivery:** Prometheus evaluates rules and Grafana displays signals, but no Alertmanager receiver/email/chat/paging route is configured here.
