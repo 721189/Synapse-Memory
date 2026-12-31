@@ -281,8 +281,8 @@ class ErasureRecoveryService:
             })
 
         receipts.sort(key=lambda item: (item["created_at"] or "", item["receipt_id"]))
-        tombstones.sort(key=lambda item: item["tombstone_ref"])
-        bindings.sort(key=lambda item: item["key_version"])
+        tombstones.sort(key=lambda item: str(item["tombstone_ref"] or ""))
+        bindings.sort(key=lambda item: str(item["key_version"] or ""))
         return {
             "receipt_head": head,
             "receipts": receipts,
@@ -574,6 +574,7 @@ class ErasureRecoveryService:
             raise ErasureRecoveryError("bundle_tombstone_subject_refs_invalid")
 
         marks = ", ".join(p for _ in refs)
+        params: Tuple[Any, ...]
         if self.is_postgres:
             query = (
                 "SELECT id, subject_ref FROM memories WHERE tenant_id = %s "
