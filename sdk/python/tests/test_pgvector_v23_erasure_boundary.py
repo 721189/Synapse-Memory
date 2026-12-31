@@ -22,7 +22,12 @@ from synapse_memory.compliance.erasure_receipt import (
 )
 from synapse_memory.compliance.erasure_service import SubjectErasureService
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.core.auth import SecurityManager
 from synapse_memory.core.encryption import FernetEncryptionProvider
+from synapse_memory.core.encryption_reconciliation import (
+    build_legacy_plaintext_audit_writer,
+    reconcile_postgres_legacy_plaintext,
+)
 from synapse_memory.core.encryption_inventory import inventory_postgres_tenant
 from synapse_memory.core.encryption_rotation import (
     EncryptionRotationError,
@@ -878,3 +883,130 @@ class TestPostgresEncryptionInventory(unittest.TestCase):
         self.assertEqual(report.plaintext_projection_records, 2)
         self.assertEqual(report.projection_matches_content, 0)
         self.assertEqual(report.projection_differs_from_content, 2)
+
+
+
+@unittest.skipUnless(LIVE, "requires the least-privilege PostgreSQL runtime DSN")
+class TestPostgresLegacyPlaintextReconciliation(unittest.TestCase):
+    """Exercise reconciliation and its audit row in one real PostgreSQL transaction."""
+
+    def setUp(self):
+        self.key = Fernet.generate_key()
+        self.provider = FernetEncryptionProvider(key=self.key)
+        self.tenant_id = "legacy_reconcile_pg_" + uuid.uuid4().hex
+        self.memory_id = "legacy_reconcile_pg_memory_" + uuid.uuid4().hex
+        self.plaintext = "synthetic reviewed legacy plaintext fixture"
+        self.store = PGVectorMemoryStore(
+            connection_string=os.environ["SYNAPSE_APP_DATABASE_URL"],
+            dimension=384,
+            encryption_provider=self.provider,
+            auto_init=True,
+            fail_closed=True,
+            apply_schema=False,
+        )
+        self.audit_manager = SecurityManager(
+            connection_string=os.environ["SYNAPSE_APP_DATABASE_URL"],
+            fail_closed=True,
+            validate_schema_only=True,
+        )
+        self.store.insert_memory({
+            "id": self.memory_id,
+            "tenant_id": self.tenant_id,
+            "content": self.plaintext,
+            "category": "legacy-reconciliation-test",
+            "confidence": 1.0,
+            "created_at": time.time(),
+            "last_accessed_at": time.time(),
+            "access_count": 0,
+            "token_cost": 4,
+            "embedding": [0.1] * 384,
+            "feedback_multiplier": 1.0,
+        })
+        connection = self.store._get_connection()
+        try:
+            with connection.cursor() as cursor:
+                self.store._set_tenant_context(cursor, self.tenant_id)
+                cursor.execute(
+                    "UPDATE public.memories SET content = %s "
+                    "WHERE tenant_id = %s AND id = %s",
+                    (self.plaintext, self.tenant_id, self.memory_id),
+                )
+                self.assertEqual(cursor.rowcount, 1)
+            connection.commit()
+        finally:
+            self.store._return_connection(connection)
+
+    def tearDown(self):
+        try:
+            self.store.delete_memory(self.memory_id, tenant_id=self.tenant_id)
+        finally:
+            if getattr(self.audit_manager, "_pool", None) is not None:
+                self.audit_manager._pool.closeall()
+            if getattr(self.store, "_pool", None) is not None:
+                self.store._pool.closeall()
+
+    def test_live_postgres_reconciliation_writes_audit_atomically(self):
+        import hashlib
+
+        writer = build_legacy_plaintext_audit_writer(self.audit_manager)
+        manifest = [{
+            "id": self.memory_id,
+            "expected_content_sha256": hashlib.sha256(
+                self.plaintext.encode("utf-8")
+            ).hexdigest(),
+            "evidence_ref": "synthetic-review-" + uuid.uuid4().hex,
+        }]
+
+        preview = reconcile_postgres_legacy_plaintext(
+            self.store,
+            tenant_id=self.tenant_id,
+            manifest=manifest,
+            dry_run=True,
+        )
+        self.assertEqual(preview.eligible, 1)
+        self.assertEqual(preview.encrypted, 0)
+
+        applied = reconcile_postgres_legacy_plaintext(
+            self.store,
+            tenant_id=self.tenant_id,
+            manifest=manifest,
+            dry_run=False,
+            audit_writer=writer,
+            expected_active_key_fingerprint=preview.active_key_fingerprint,
+        )
+        self.assertEqual(applied.encrypted, 1)
+
+        record = self.store.get_memory_by_id(
+            self.memory_id, tenant_id=self.tenant_id
+        )
+        self.assertIsNotNone(record)
+        self.assertEqual(record["content"], self.plaintext)
+
+        connection = self.store._get_connection()
+        try:
+            with connection.cursor() as cursor:
+                self.audit_manager._set_auth_context(cursor, self.tenant_id)
+                cursor.execute(
+                    "SELECT action, outcome, metadata_json "
+                    "FROM public.auth_audit_logs "
+                    "WHERE tenant_id = %s AND route = %s",
+                    (
+                        self.tenant_id,
+                        "/internal/encryption/legacy-plaintext-reconciliation",
+                    ),
+                )
+                rows = cursor.fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], "LEGACY_PLAINTEXT_RECONCILIATION")
+            self.assertEqual(rows[0][1], "LEGACY_PLAINTEXT_RECONCILIATION:SUCCESS")
+            import json
+            metadata = json.loads(rows[0][2])
+            self.assertEqual(metadata["memory_id"], self.memory_id)
+            self.assertEqual(metadata["evidence_ref"], manifest[0]["evidence_ref"])
+            self.assertEqual(
+                metadata["active_key_fingerprint"],
+                self.provider.active_key_fingerprint,
+            )
+            self.assertNotIn(self.plaintext, rows[0][2])
+        finally:
+            self.store._return_connection(connection)
