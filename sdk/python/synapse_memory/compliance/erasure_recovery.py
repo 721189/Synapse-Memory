@@ -470,16 +470,41 @@ class ErasureRecoveryService:
             ):
                 raise ErasureRecoveryError("bundle_tombstone_receipt_mismatch")
             if (
-                receipt_payload.get("schema_version") != 4
+                receipt_payload.get("schema_version") != 5
                 or receipt_payload.get("subject_refs_sha256")
                 != subject_reference_set_sha256(tuple(subject_refs))
+                or receipt_payload.get("tombstone_ref") != tombstone_ref
             ):
                 raise ErasureRecoveryError(
-                    "bundle_tombstone_subject_refs_digest_mismatch"
+                    "bundle_tombstone_signed_binding_mismatch"
                 )
             if any(ref.partition(":")[0] not in bindings_by_version for ref in subject_refs):
                 raise ErasureRecoveryError("bundle_tombstone_key_binding_missing")
             tombstones.append(dict(raw))
+
+        # Every completed operation must have exactly one tombstone, and each
+        # tombstone must be the exact identifier signed by that completed receipt.
+        # Partial receipts do not create tombstones and remain valid chain entries.
+        completed_tombstone_refs = set()
+        for record in ordered_receipts:
+            receipt_payload = json.loads(record["payload_json"])
+            if receipt_payload.get("status") != "COMPLETED":
+                continue
+            signed_tombstone_ref = receipt_payload.get("tombstone_ref")
+            if (
+                receipt_payload.get("schema_version") != 5
+                or not isinstance(signed_tombstone_ref, str)
+                or not SubjectReferenceKeyring.is_tombstone_reference(signed_tombstone_ref)
+                or signed_tombstone_ref in completed_tombstone_refs
+            ):
+                raise ErasureRecoveryError(
+                    "bundle_completed_receipt_tombstone_binding_invalid"
+                )
+            completed_tombstone_refs.add(signed_tombstone_ref)
+        if completed_tombstone_refs != seen_tombstones:
+            raise ErasureRecoveryError(
+                "bundle_completed_receipt_tombstone_set_mismatch"
+            )
 
         return {
             "tenant_id": tenant_id,
