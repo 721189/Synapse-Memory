@@ -869,3 +869,5 @@ class TestPostgresEncryptionInventory(unittest.TestCase):
         self.assertEqual(report.encrypted_fields["fallback_key"], 1)
         self.assertEqual(report.encrypted_fields["unreadable_or_ambiguous"], 0)
         self.assertEqual(report.plaintext_projection_records, 1)
+        self.assertEqual(report.projection_matches_content, 0)
+        self.assertEqual(report.projection_differs_from_content, 1)
