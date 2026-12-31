@@ -127,30 +127,39 @@ def inventory_sqlite_store(
 def inventory_postgres_tenant(
     store: Any, *, tenant_id: str, batch_size: int = 100
 ) -> EncryptionInventoryReport:
-    """Inventory one PostgreSQL tenant under the runtime role and signed RLS."""
+    """Inventory one PostgreSQL tenant under a repeatable-read runtime snapshot.
+
+    A single read-only transaction spans all keyset pages. This prevents a
+    changing tenant corpus from being counted across different snapshots.
+    """
     batch_size = _validate_batch_size(batch_size)
     if not isinstance(tenant_id, str) or _TENANT_ID_RE.fullmatch(tenant_id) is None:
         raise ValueError("A valid tenant_id is required for PostgreSQL inventory.")
     provider = _get_provider(store)
     if not getattr(store, "_connected", False):
         raise ValueError("PostgreSQL inventory requires a connected runtime store.")
+
     counts = _empty_counts()
     scanned = 0
     projection_records = 0
     projection_matches = 0
     projection_differs = 0
     last_id = None
-    while True:
-        conn = store._get_connection()
-        try:
-            with conn.cursor() as cur:
-                _assert_postgres_runtime_role(cur, store)
-                store._set_tenant_context(cur, tenant_id)
+    conn = store._get_connection()
+    try:
+        with conn.cursor() as cur:
+            # This must be the first statement: PostgreSQL fixes the transaction
+            # snapshot on the first query. READ ONLY also makes the inventory's
+            # non-mutating contract explicit at the database boundary.
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            _assert_postgres_runtime_role(cur, store)
+            store._set_tenant_context(cur, tenant_id)
+            while True:
+                params: list[Any] = [tenant_id]
                 query = (
                     "SELECT id, content, content_plain FROM public.memories "
                     "WHERE tenant_id = %s"
                 )
-                params: list[Any] = [tenant_id]
                 if last_id is not None:
                     query += ' AND id COLLATE "C" > %s'
                     params.append(last_id)
@@ -169,14 +178,15 @@ def inventory_postgres_tenant(
                 if rows:
                     last_id = str(rows[-1][0])
                     scanned += len(rows)
-        finally:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            store._return_connection(conn)
-        if len(rows) < batch_size:
-            break
+                if len(rows) < batch_size:
+                    break
+    finally:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        store._return_connection(conn)
+
     return EncryptionInventoryReport(
         backend="postgres", tenant_id=tenant_id, scanned_records=scanned,
         encrypted_fields=counts,
