@@ -116,10 +116,50 @@ and does not require an audit writer.
 **This is not a self-authenticating plaintext detector.** The manifest's
 evidence reference is an operator attestation, not cryptographic proof that
 the original value was plaintext. Failed decryption is only a necessary
-technical condition; provenance review remains mandatory. There is not yet a
-supported end-user CLI or production approval for this API. The PostgreSQL
-path still requires live integration validation, and any deployment-specific
-audit writer must be independently reviewed before use.
+technical condition; provenance review remains mandatory.
+
+### Operator CLI
+
+The unpublished 1.5.3 candidate includes
+`synapse-memory-reconcile-legacy-plaintext`. It is tenant-scoped and
+dry-run-first; it has no all-tenant mode. The CLI requires an existing
+database and a pre-provisioned authentication audit schema. It uses a
+fail-closed, validation-only `SecurityManager` and the existing
+transaction-managed audit subsystem. It does not create or migrate the audit
+schema during the operation.
+
+SQLite example:
+
+```bash
+synapse-memory-reconcile-legacy-plaintext \
+  --backend sqlite \
+  --database-path ./synapse_memory.db \
+  --tenant-id tenant-a \
+  --manifest ./reviewed-manifest.json
+```
+
+PostgreSQL example (the DSN must identify the least-privilege runtime role):
+
+```bash
+synapse-memory-reconcile-legacy-plaintext \
+  --backend postgres \
+  --tenant-id tenant-a \
+  --manifest ./reviewed-manifest.json
+```
+
+Review the JSON dry-run report and independently confirm the selected tenant,
+candidate count, and active-key fingerprint. Only then repeat the same command
+with `--apply --expected-active-key-fingerprint <fingerprint-from-dry-run>`.
+Apply requires the fail-closed durable audit writer. The record update and
+corresponding `auth_audit_logs` event commit in the same database transaction;
+an audit failure rolls back that batch. The PostgreSQL implementation uses
+signed auth-RLS context on the same connection and does not bypass tenant RLS.
+
+The CLI and API remain engineering functionality in an unpublished release
+candidate, not production approval. The live PostgreSQL integration suite and
+SQLite integration suite exercise the transaction-bound audit path. A
+deployment-specific operational run must still be reviewed and backed by a
+verified restore point before any production mutation.
 
 ## Remediation authorization
 
