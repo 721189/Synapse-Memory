@@ -20,9 +20,9 @@ class KeyManagementProvider:
     Durable encryption key manager with team-safe loading order.
 
     Resolution order (first configured source wins):
-      1. `SYNAPSE_ENCRYPTION_KEYS` — comma-separated Fernet keys; the existing
-         memory-store provider selects only the first key. This is not
-         MultiFernet and does not provide multi-key decryption/rotation.
+      1. `SYNAPSE_ENCRYPTION_KEYS` — ordered comma-separated Fernet keys.
+         The first key encrypts new values; remaining keys decrypt existing values
+         until a separately controlled re-encryption sweep is complete.
       2. `SYNAPSE_ENCRYPTION_KEY` — one raw 32-byte urlsafe-base64 Fernet key.
       3. `SYNAPSE_ENCRYPTION_KEY_B64_FILE` — path to a file containing ONLY the key.
          (The correct way to inject a secret in Docker/K8s without baking it
@@ -40,12 +40,9 @@ class KeyManagementProvider:
         """Return the configured encryption keys, primary (encrypting) key first.
 
         Resolution order (first configured source wins):
-          1. `SYNAPSE_ENCRYPTION_KEYS` — comma-separated list of urlsafe-base64
-             Fernet keys. `get_encryption_key()` and the current
-             `FernetEncryptionProvider` select only the first value. Additional
-             values are returned by this helper but are **not** tried by the
-             memory-store decrypt path. This does not implement MultiFernet or
-             safe key rotation.
+          1. `SYNAPSE_ENCRYPTION_KEYS` — ordered list of urlsafe-base64 Fernet
+             keys. The first key encrypts new values; later keys are decryption
+             fallbacks. Full database re-encryption is a separate operation.
           2. `SYNAPSE_ENCRYPTION_KEY` — single key (backward compatible).
           3. `SYNAPSE_ENCRYPTION_KEY_B64_FILE` — path to a file containing ONE key.
           4. KMS/Vault provider hook (`SYNAPSE_KMS_PROVIDER` + `SYNAPSE_KMS_KEY_REF`).
