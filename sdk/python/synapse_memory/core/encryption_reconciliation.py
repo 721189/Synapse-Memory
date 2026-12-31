@@ -34,6 +34,7 @@ class LegacyPlaintextReconciliationReport:
     active_key_fingerprint: str
     dry_run: bool
     candidates: int
+    eligible: int
     encrypted: int
     batches_processed: int
 
@@ -114,6 +115,7 @@ def reconcile_sqlite_legacy_plaintext(
         raise ValueError("Apply requires a transaction-bound durable audit_writer.")
     if not getattr(store, "db_path", None):
         raise ValueError("A configured SQLite store is required.")
+    eligible = 0
     encrypted = 0
     batches = 0
     for offset in range(0, len(entries), batch_size):
@@ -152,7 +154,8 @@ def reconcile_sqlite_legacy_plaintext(
                         "evidence_ref": item["evidence_ref"],
                         "active_key_fingerprint": provider.key_fingerprints[0],
                     })
-                encrypted += 1
+                eligible += 1
+                encrypted += int(not dry_run)
             if dry_run:
                 conn.rollback()
             else:
@@ -174,8 +177,8 @@ def reconcile_sqlite_legacy_plaintext(
     return LegacyPlaintextReconciliationReport(
         backend="sqlite", tenant_id=tenant_id,
         active_key_fingerprint=provider.key_fingerprints[0],
-        dry_run=dry_run, candidates=len(entries), encrypted=encrypted,
-        batches_processed=batches,
+        dry_run=dry_run, candidates=len(entries), eligible=eligible,
+        encrypted=encrypted, batches_processed=batches,
     )
 
 
