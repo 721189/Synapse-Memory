@@ -297,15 +297,16 @@ def test_verification_key_ring_rejects_missing_historical_key():
     with pytest.raises(ReceiptVerificationError, match="not configured"):
         new_signer.public_key_for(old_signer.key_id)
 
-def test_schema_v4_receipt_signs_the_complete_subject_reference_set():
-    signer = ErasureReceiptSigner("signing-key-v4", Ed25519PrivateKey.generate())
+def test_schema_v5_receipt_signs_complete_scope_and_tombstone_reference():
+    signer = ErasureReceiptSigner("signing-key-v5", Ed25519PrivateKey.generate())
     references = ("v2:" + "b" * 64, "v1:" + "a" * 64)
     digest = subject_reference_set_sha256(references)
     assert digest == subject_reference_set_sha256(tuple(reversed(references)))
 
     payload = _payload()
-    payload["schema_version"] = 4
+    payload["schema_version"] = 5
     payload["subject_refs_sha256"] = digest
+    payload["tombstone_ref"] = "t1:" + "c" * 64
     receipt = signer.sign(payload)
     verify_signed_receipt(
         receipt,
@@ -313,6 +314,11 @@ def test_schema_v4_receipt_signs_the_complete_subject_reference_set():
         expected_tenant_ref="tr1:" + "b" * 64,
     )
     receipt["payload"]["subject_refs_sha256"] = "0" * 64
+    with pytest.raises(ReceiptVerificationError):
+        verify_signed_receipt(receipt, signer._private_key.public_key())
+
+    receipt = signer.sign(payload)
+    receipt["payload"]["tombstone_ref"] = "t1:" + "d" * 64
     with pytest.raises(ReceiptVerificationError):
         verify_signed_receipt(receipt, signer._private_key.public_key())
 
