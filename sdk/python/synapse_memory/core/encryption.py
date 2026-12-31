@@ -277,9 +277,9 @@ class FernetEncryptionProvider:
                     "Every configured encryption key must be a valid urlsafe-base64 Fernet key."
                 ) from None
             self._primary_cipher = fernets[0]
-            self._cipher = (
-                MultiFernet(fernets) if len(fernets) > 1 else self._primary_cipher
-            )
+            # MultiFernet also handles a one-key ring and exposes rotate(),
+            # keeping the maintenance API consistent for every configuration.
+            self._cipher = MultiFernet(fernets)
 
     @property
     def active_key_fingerprint(self) -> str:
