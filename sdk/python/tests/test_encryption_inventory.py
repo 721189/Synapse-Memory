@@ -50,6 +50,9 @@ def test_sqlite_inventory_classifies_without_exposing_or_mutating_rows(tmp_path)
             after_conn.close()
 
         assert report.scanned_records == 1
+        assert report.plaintext_projection_records == 1
+        assert report.projection_matches_content == 0
+        assert report.projection_differs_from_content == 1
         assert report.encrypted_fields == {
             "active_key": 0,
             "fallback_key": 1,
