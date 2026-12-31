@@ -72,7 +72,8 @@ def inventory_sqlite_store(
         if owns_snapshot:
             conn.execute("BEGIN")
         while True:
-            clauses, params = [], []
+            clauses: list[str] = []
+            params: list[Any] = []
             if tenant_id is not None:
                 clauses.append("tenant_id = ?")
                 params.append(tenant_id)
