@@ -382,3 +382,17 @@ dataset.
 
 A durable record of the current LongMemEval-S run and its limitations is
 available in [the dated evaluation report](reports/longmemeval-2026-10-27.md).
+
+
+## Running the extended CI tier on a candidate branch
+
+The PR-event workflow intentionally skips the measured and semantic evaluation jobs. To run the manual full-validation tier against an exact branch, use a maintainer account with GitHub Actions permission:
+
+```bash
+gh workflow run ci.yml --repo 721189/Synapse-Memory \
+  --ref release/1.5.3-main-integration-2026-12-27 \
+  -f full_validation=true
+gh run list --repo 721189/Synapse-Memory --workflow ci.yml --branch release/1.5.3-main-integration-2026-12-27
+```
+
+Capture the resulting run ID and head SHA. Confirm that both the measured baseline and semantic evaluation jobs completed successfully, download their artifacts, and retain any skipped steps or data-provenance warnings. These synthetic and curated evaluations do not replace independent developer-query relevance judgments or production workload measurements.
