@@ -4,6 +4,40 @@ groups:
   - name: synapse-security-readiness
     interval: 15s
     rules:
+      - alert: SynapseEngineScrapeDown
+        expr: up{job="synapse-memory-engine"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Synapse engine metrics endpoint is unavailable"
+          description: "Prometheus has failed to scrape the engine for at least two minutes on {{ $labels.instance }}. Check engine readiness, the private network and scrape target configuration."
+
+      - alert: SynapseDatabasePoolNearCapacity
+        expr: (synapse_db_pool_size > 0) and ((synapse_db_pool_in_use / synapse_db_pool_size) >= 0.9)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection pool is near capacity"
+          description: "At least 90% of the configured database pool has been checked out for five minutes on {{ $labels.instance }}. Inspect query latency, leaked connections and database availability before increasing pool limits."
+
+      - alert: SynapseEngineServerErrorRateHigh
+        expr: |
+          (
+            sum by (job, instance) (rate(synapse_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum by (job, instance) (rate(synapse_requests_total[5m])), 0.1)
+          ) > 0.05
+          and
+          sum by (job, instance) (rate(synapse_requests_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Synapse engine 5xx rate is elevated"
+          description: "More than 5% of requests have returned 5xx responses for five minutes, with more than one request per second on {{ $labels.instance }}. Check readiness, auth-audit persistence, database health and recent deployment changes."
+
       - alert: SynapseSubjectErasurePartialOrFailed
         expr: increase(synapse_subject_erasure_total{outcome=~"partial|failed"}[15m]) > 0
         labels:
