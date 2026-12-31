@@ -55,6 +55,10 @@ from synapse_memory.core.pgvector_db import PGVectorMemoryStore  # noqa: E402
 from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring  # noqa: E402
 from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner, verify_signed_receipt  # noqa: E402
 from synapse_memory.compliance.erasure_service import SubjectErasureService  # noqa: E402
+from synapse_memory.compliance.erasure_recovery import (  # noqa: E402
+    ErasureRecoveryBundleSigner,
+    ErasureRecoveryService,
+)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey  # noqa: E402
 
 
@@ -85,84 +89,101 @@ def ledger_version(db_path):
 
 
 def sqlite_drill(workdir, keep=False):
-    """Run backup/restore plus durable-erasure recovery checks on SQLite."""
+    """Restore a pre-erasure SQLite snapshot, then replay the external ledger."""
     key = Fernet.generate_key().decode()
     wrong = Fernet.generate_key().decode()
     src = os.path.join(workdir, "source.db")
-    bak = os.path.join(workdir, "backup.db")
+    bak = os.path.join(workdir, "pre-erasure.db")
     dst = os.path.join(workdir, "restored.db")
 
-    store = SQLiteMemoryStore(db_path=src, encryption_provider=FernetEncryptionProvider(key))
+    store = SQLiteMemoryStore(
+        db_path=src, encryption_provider=FernetEncryptionProvider(key), fail_closed=True
+    )
     tenants = ["acme", "globex"]
     for i in range(6):
         store.insert_memory(_memory(i, tenants[i % 2]))
 
-    # Exercise the real subject-erasure service with synthetic identifiers.
-    keyring = SubjectReferenceKeyring({"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32)
-    signer = ErasureReceiptSigner("drill-signing-v1", Ed25519PrivateKey.generate())
+    # Seed a synthetic subject-attributed row, then take the recovery snapshot
+    # BEFORE erasure. The separately signed recovery bundle is exported later.
+    keyring = SubjectReferenceKeyring(
+        {"v1": b"r" * 32}, "v1", tombstone_key=b"t" * 32
+    )
+    signer = ErasureReceiptSigner(
+        "drill-signing-v1", Ed25519PrivateKey.generate()
+    )
+    bundle_signer = ErasureRecoveryBundleSigner(
+        "drill-recovery-v1", b"b" * 32
+    )
     subject_id = "synthetic-erasure-subject"
     subject_ref = keyring.derive("acme", subject_id)
     tombstone_ref = keyring.derive_tombstone_ref("acme", subject_id)
     erased_memory = _memory("erased", "acme")
-    erased_memory.update({"subject_ref": subject_ref, "tombstone_ref": tombstone_ref})
+    erased_memory.update({
+        "subject_ref": subject_ref,
+        "tombstone_ref": tombstone_ref,
+    })
     store.insert_memory(erased_memory)
-    erasure = SubjectErasureService(store, keyring, signer).erase_subject("acme", subject_id)
-    assert erasure["status"] == "COMPLETED", "synthetic subject erasure did not complete"
-    before = store.count_memories()
+    pre_erasure_rows = store.count_memories()
     store.close()
-    assert before == 6, "expected 6 remaining rows after synthetic erasure, wrote " + str(before)
-
-    # Backup after closing/checkpointing the SQLite store.
+    assert pre_erasure_rows == 7, (
+        "expected 7 rows in the pre-erasure snapshot, wrote "
+        + str(pre_erasure_rows)
+    )
     shutil.copy2(src, bak)
-    assert os.path.getsize(bak) > 0, "backup file is empty"
+    assert os.path.getsize(bak) > 0, "pre-erasure backup file is empty"
+
+    # Complete erasure on the source, then export an independently signed
+    # ledger bundle that must be stored outside the database backup.
+    store = SQLiteMemoryStore(
+        db_path=src, encryption_provider=FernetEncryptionProvider(key), fail_closed=True
+    )
+    erasure = SubjectErasureService(store, keyring, signer).erase_subject(
+        "acme", subject_id
+    )
+    assert erasure["status"] == "COMPLETED", (
+        "synthetic subject erasure did not complete"
+    )
+    assert store.count_memories() == 6, "source erasure did not remove its subject row"
+    recovery = ErasureRecoveryService(
+        store, keyring, signer, bundle_signer
+    )
+    recovery_bundle = recovery.export_tenant_bundle("acme")
+    store.close()
+
+    # Restore the older backup; it deliberately contains the erased memory and
+    # contains neither the signed receipt nor its tombstone.
     shutil.copy2(bak, dst)
-
-    # Restore into a clean target and verify ordinary data.
-    restored = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(key))
-    after = restored.count_memories()
-    assert after == before, "row count mismatch: " + str(before) + " -> " + str(after)
-    assert restored.count_memories(tenant_id="acme") == 3, "per-tenant count lost"
-    assert restored.count_memories(tenant_id="globex") == 3, "per-tenant count lost"
+    restored = SQLiteMemoryStore(
+        db_path=dst, encryption_provider=FernetEncryptionProvider(key), fail_closed=True
+    )
+    before_replay = restored.count_memories()
+    assert before_replay == pre_erasure_rows, (
+        "restore did not reproduce the pre-erasure snapshot"
+    )
+    assert restored.count_memories(tenant_id="acme") == 4
+    assert restored.count_memories(tenant_id="globex") == 3
     rec = restored.get_memory_by_id("drill-0", tenant_id="acme")
-    assert rec is not None, "restored record missing"
-    assert rec["content"] == "drill record 0 for acme", "content did not decrypt correctly"
+    assert rec is not None, "restored ordinary record missing"
+    assert rec["content"] == "drill record 0 for acme", (
+        "restored content did not decrypt correctly"
+    )
 
-    # Verify the tombstone and signed receipt were included in the backup.
-    conn = restored._get_connection()
-    try:
-        tombstone_row = conn.execute(
-            "SELECT receipt_hash FROM subject_erasure_tombstones WHERE tenant_id = ? AND tombstone_ref = ?",
-            ("acme", tombstone_ref),
-        ).fetchone()
-        assert tombstone_row is not None, "restored erasure tombstone missing"
-        tombstone_count = 1
-        tombstone_receipt_hash = tombstone_row[0]
-        receipt_row = conn.execute(
-            "SELECT payload_json, payload_sha256, signing_key_id, signature "
-            "FROM erasure_receipts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1",
-            ("acme",),
-        ).fetchone()
-        assert receipt_row is not None, "restored signed receipt missing"
-        receipt = {
-            "payload": json.loads(receipt_row[0]),
-            "payload_sha256": receipt_row[1],
-            "signature_algorithm": "Ed25519",
-            "signing_key_id": receipt_row[2],
-            "signature": receipt_row[3],
-        }
-        assert tombstone_receipt_hash == receipt_row[1], (
-            "restored tombstone receipt_hash does not match signed receipt payload_sha256"
-        )
-        expected_tenant_ref = keyring.derive_tenant_ref("acme")
-        verify_signed_receipt(
-            receipt,
-            Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
-            expected_tenant_ref=expected_tenant_ref,
-        )
-    finally:
-        conn.close()
+    recovery = ErasureRecoveryService(
+        restored, keyring, signer, bundle_signer
+    )
+    replay = recovery.replay_bundle(recovery_bundle, "acme")
+    after_replay = restored.count_memories()
+    assert after_replay == 6, (
+        "restore-time erasure replay did not delete the resurrected subject"
+    )
+    assert restored.count_memories(tenant_id="acme") == 3
+    assert restored.count_memories(tenant_id="globex") == 3
+    assert replay["receipts_added"] == 1
+    assert replay["tombstones_added"] == 1
+    assert replay["memories_deleted"] == 1
 
-    # The restored tombstone must still reject re-ingestion for this subject.
+    # The restored tombstone must reject re-ingestion, and replay must be
+    # idempotent without changing unrelated tenant data.
     blocked = False
     try:
         restored.insert_memory({
@@ -172,15 +193,54 @@ def sqlite_drill(workdir, keep=False):
         })
     except RuntimeError as exc:
         blocked = str(exc) == "subject_erased"
-    assert blocked, "restored tombstone did not block subject re-ingestion"
-    restored.close()
+    assert blocked, "replayed tombstone did not block subject re-ingestion"
+    replay_again = recovery.replay_bundle(recovery_bundle, "acme")
+    assert replay_again["receipts_added"] == 0
+    assert replay_again["tombstones_added"] == 0
+    assert restored.count_memories(tenant_id="globex") == 3
+
+    conn = restored._get_connection()
+    try:
+        tombstone_row = conn.execute(
+            "SELECT receipt_hash, subject_refs_json FROM subject_erasure_tombstones "
+            "WHERE tenant_id = ? AND tombstone_ref = ?",
+            ("acme", tombstone_ref),
+        ).fetchone()
+        assert tombstone_row is not None, "replayed erasure tombstone missing"
+        assert json.loads(tombstone_row["subject_refs_json"]) == [subject_ref]
+        receipt_row = conn.execute(
+            "SELECT payload_json, payload_sha256, signing_key_id, signature "
+            "FROM erasure_receipts WHERE tenant_id = ?",
+            ("acme",),
+        ).fetchone()
+        assert receipt_row is not None, "replayed signed receipt missing"
+        receipt = {
+            "payload": json.loads(receipt_row["payload_json"]),
+            "payload_sha256": receipt_row["payload_sha256"],
+            "signature_algorithm": "Ed25519",
+            "signing_key_id": receipt_row["signing_key_id"],
+            "signature": receipt_row["signature"],
+        }
+        assert tombstone_row["receipt_hash"] == receipt_row["payload_sha256"], (
+            "replayed tombstone hash does not match signed receipt"
+        )
+        verify_signed_receipt(
+            receipt,
+            Ed25519PublicKey.from_public_bytes(signer.public_key_bytes()),
+            expected_tenant_ref=keyring.derive_tenant_ref("acme"),
+        )
+    finally:
+        conn.close()
+        restored.close()
 
     version = ledger_version(dst)
     assert version == CURRENT_SCHEMA_VERSION, (
         "ledger v" + str(version) + " != current v" + str(CURRENT_SCHEMA_VERSION)
     )
 
-    bad = SQLiteMemoryStore(db_path=dst, encryption_provider=FernetEncryptionProvider(wrong))
+    bad = SQLiteMemoryStore(
+        db_path=dst, encryption_provider=FernetEncryptionProvider(wrong)
+    )
     failed_safe = False
     try:
         bad.get_memory_by_id("drill-0", tenant_id="acme")
@@ -194,15 +254,18 @@ def sqlite_drill(workdir, keep=False):
         shutil.rmtree(workdir, ignore_errors=True)
 
     return {
-        "rows": before,
+        "pre_erasure_backup_rows": pre_erasure_rows,
+        "rows_after_replay": after_replay,
         "ledger": version,
         "tenants": {"acme": 3, "globex": 3},
-        "erasure_tombstones": int(tombstone_count),
+        "erasure_tombstones": 1,
         "verified_receipts": 1,
-        "tombstone_receipt_hash_matches": tombstone_receipt_hash == receipt_row[1],
         "tombstone_reingestion_blocked": blocked,
+        "replay_idempotent": (
+            replay_again["receipts_added"] == 0
+            and replay_again["tombstones_added"] == 0
+        ),
     }
-
 
 def _pg_tools_available():
     return all(shutil.which(t) for t in ("pg_dump", "pg_restore", "psql"))
