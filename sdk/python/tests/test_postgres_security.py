@@ -14,7 +14,7 @@ class TestProductionPostgresTlsPolicy(unittest.TestCase):
             self.assertTrue(postgres_security.database_tls_required())
 
     def test_explicit_boolean_override_is_validated(self):
-        with patch.dict(os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}):
+        with patch.dict(os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "false"}, clear=True):
             self.assertFalse(postgres_security.database_tls_required())
         with patch.dict(os.environ, {"SYNAPSE_REQUIRE_DB_TLS": "true"}):
             self.assertTrue(postgres_security.database_tls_required())
@@ -86,12 +86,64 @@ class TestProductionPostgresTlsPolicy(unittest.TestCase):
                 )
         self.assertNotIn("secret", str(raised.exception))
 
-    def test_trusted_private_network_override_skips_tls_parser(self):
-        with patch.object(postgres_security, "_parse_dsn") as parser:
-            postgres_security.validate_postgres_dsn(
-                "postgresql://db.internal/app", require_tls=False
-            )
+    def test_trusted_private_network_override_skips_tls_parser_outside_production(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with patch.object(postgres_security, "_parse_dsn") as parser:
+                postgres_security.validate_postgres_dsn(
+                    "postgresql://db.internal/app", require_tls=False
+                )
         parser.assert_not_called()
+
+    def test_production_tls_opt_out_rejects_remote_database(self):
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_DB_TLS": "false"},
+            clear=True,
+        ):
+            with patch.object(
+                postgres_security,
+                "_parse_dsn",
+                return_value={"host": "db.example.invalid"},
+            ):
+                with self.assertRaisesRegex(RuntimeError, "restricted to the bundled"):
+                    postgres_security.validate_postgres_dsn(
+                        "postgresql://db.example.invalid/app"
+                    )
+
+    def test_production_tls_opt_out_allows_only_bundled_compose_service(self):
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_DB_TLS": "false"},
+            clear=True,
+        ):
+            with patch.object(
+                postgres_security,
+                "_parse_dsn",
+                return_value={"host": "postgres-pgvector"},
+            ):
+                postgres_security.validate_postgres_dsn(
+                    "postgresql://postgres-pgvector/app"
+                )
+
+    def test_production_tls_opt_out_rejects_hostaddr_or_service_routing(self):
+        with patch.dict(
+            os.environ,
+            {"NODE_ENV": "production", "SYNAPSE_REQUIRE_DB_TLS": "false"},
+            clear=True,
+        ):
+            cases = (
+                {"host": "postgres-pgvector", "hostaddr": "203.0.113.10"},
+                {"host": "postgres-pgvector", "service": "remote-db"},
+            )
+            for parameters in cases:
+                with self.subTest(parameters=parameters):
+                    with patch.object(
+                        postgres_security, "_parse_dsn", return_value=parameters
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, "restricted to the bundled"):
+                            postgres_security.validate_postgres_dsn(
+                                "postgresql://postgres-pgvector/app"
+                            )
 
 
 if __name__ == "__main__":
