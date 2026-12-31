@@ -826,20 +826,25 @@ class TestPostgresEncryptionInventory(unittest.TestCase):
         )
         self.tenant_id = "enc_inventory_" + uuid.uuid4().hex
         self.memory_id = "enc_inventory_memory_" + uuid.uuid4().hex
+        self.second_memory_id = "enc_inventory_memory_" + uuid.uuid4().hex
         now = time.time()
-        self.store.insert_memory({
-            "id": self.memory_id,
-            "tenant_id": self.tenant_id,
-            "content": "synthetic inventory fixture",
-            "category": "fact",
-            "confidence": 0.9,
-            "created_at": now,
-            "last_accessed_at": now,
-            "access_count": 0,
-            "token_cost": 4,
-            "embedding": [0.1] * 384,
-            "feedback_multiplier": 1.0,
-        })
+        for memory_id, content in (
+            (self.memory_id, "synthetic inventory fixture one"),
+            (self.second_memory_id, "synthetic inventory fixture two"),
+        ):
+            self.store.insert_memory({
+                "id": memory_id,
+                "tenant_id": self.tenant_id,
+                "content": content,
+                "category": "fact",
+                "confidence": 0.9,
+                "created_at": now,
+                "last_accessed_at": now,
+                "access_count": 0,
+                "token_cost": 4,
+                "embedding": [0.1] * 384,
+                "feedback_multiplier": 1.0,
+            })
         self.store.encryption_provider = FernetEncryptionProvider(
             keys=[self.active_key, self.old_key]
         )
@@ -850,8 +855,8 @@ class TestPostgresEncryptionInventory(unittest.TestCase):
             with conn.cursor() as cur:
                 self.store._set_tenant_context(cur, self.tenant_id)
                 cur.execute(
-                    "DELETE FROM public.memories WHERE tenant_id = %s AND id = %s",
-                    (self.tenant_id, self.memory_id),
+                    "DELETE FROM public.memories WHERE tenant_id = %s",
+                    (self.tenant_id,),
                 )
             conn.commit()
         finally:
@@ -864,10 +869,12 @@ class TestPostgresEncryptionInventory(unittest.TestCase):
         report = inventory_postgres_tenant(
             self.store, tenant_id=self.tenant_id, batch_size=1
         )
-        self.assertEqual(report.scanned_records, 1)
+        # A page size of one forces multiple keyset pages through the same
+        # repeatable-read, read-only transaction.
+        self.assertEqual(report.scanned_records, 2)
         self.assertEqual(report.encrypted_fields["active_key"], 0)
-        self.assertEqual(report.encrypted_fields["fallback_key"], 1)
+        self.assertEqual(report.encrypted_fields["fallback_key"], 2)
         self.assertEqual(report.encrypted_fields["unreadable_or_ambiguous"], 0)
-        self.assertEqual(report.plaintext_projection_records, 1)
+        self.assertEqual(report.plaintext_projection_records, 2)
         self.assertEqual(report.projection_matches_content, 0)
-        self.assertEqual(report.projection_differs_from_content, 1)
+        self.assertEqual(report.projection_differs_from_content, 2)
