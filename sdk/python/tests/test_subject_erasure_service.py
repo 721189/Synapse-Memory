@@ -169,6 +169,55 @@ def test_subject_reference_key_rotation_adds_version_without_rebinding_old_key()
         store.close()
 
 
+
+def test_completed_erasure_retry_survives_retiring_old_subject_reference_key():
+    store = SQLiteMemoryStore(
+        ":memory:",
+        encryption_provider=FernetEncryptionProvider(Fernet.generate_key()),
+    )
+    original_keyring, signer, original_service = _service(store)
+    tenant_id = "tenant-retired-subject-key"
+    subject_id = "subject-retired-subject-key"
+    try:
+        store.insert_memory(
+            _memory(
+                "mem_retired_subject_key",
+                tenant_id,
+                original_keyring.derive(tenant_id, subject_id),
+                original_keyring.derive_tombstone_ref(tenant_id, subject_id),
+            )
+        )
+        completed = original_service.erase_subject(tenant_id, subject_id)
+        assert completed["status"] == "COMPLETED"
+
+        # The old subject-reference key is removed only after its records and
+        # in-scope trace evidence have been erased. The stable tombstone key and
+        # historical receipt-signing public key remain available.
+        rotated_keyring = SubjectReferenceKeyring(
+            {"v2": b"rotated-subject-reference-key-32bytes"},
+            "v2",
+            tombstone_key=b"stable-tombstone-key-material-32bytes",
+        )
+        rotated_service = SubjectErasureService(store, rotated_keyring, signer)
+        replay = rotated_service.erase_subject(tenant_id, subject_id)
+
+        assert replay["status"] == "COMPLETED"
+        assert replay["receipt_hash"] == completed["receipt_hash"]
+        assert replay["receipt"]["payload"]["receipt_id"] == (
+            completed["receipt"]["payload"]["receipt_id"]
+        )
+        with store._get_connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM erasure_receipts WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()[0] == 1
+            assert conn.execute(
+                "SELECT COUNT(*) FROM subject_erasure_tombstones WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()[0] == 1
+    finally:
+        store.close()
+
 def test_subject_erasure_scrubs_memory_lineage_and_proves_post_check():
     store = SQLiteMemoryStore(
         ":memory:",
