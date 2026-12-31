@@ -211,25 +211,27 @@ Please attach a report containing:
 
 ## 10. Current candidate verification snapshot
 
-Candidate source/test head at the time of this snapshot: `13e195128002d0755b9a679823950f04bb9e40bf`.
+Source/test head independently reproducible by the reviewer: `b613cec32479af9218e17fdf7821a17bdbbe9832`.
 
-The exact-head required workflows completed successfully:
+All three required CI workflows completed successfully on that exact head:
 
-- Synapse CI/CD Matrix Pipeline — [run 52974724965](https://github.com/721189/Synapse-Memory/actions/runs/52974724965): success; all executed jobs passed.
-- License and SDK Distribution Check — [run 52974725020](https://github.com/721189/Synapse-Memory/actions/runs/52974725020): success; both dependency-inventory and SDK distribution jobs passed.
-- MCP Registry metadata validation — [run 52974724995](https://github.com/721189/Synapse-Memory/actions/runs/52974724995): success.
+- Synapse CI/CD Matrix Pipeline — [run 52984664516](https://github.com/721189/Synapse-Memory/actions/runs/52984664516): success; all executed jobs passed.
+- License and SDK Distribution Check — [run 52984664619](https://github.com/721189/Synapse-Memory/actions/runs/52984664619): success; dependency inventory and SDK distribution jobs passed.
+- MCP Registry metadata validation — [run 52984664791](https://github.com/721189/Synapse-Memory/actions/runs/52984664791): success.
 
 Exact test summaries:
-- Python 3.10: `900 passed, 131 skipped, 93 subtests passed`.
-- Python 3.11: `917 passed, 130 skipped, 93 subtests passed`.
-- Python 3.12: `917 passed, 130 skipped, 93 subtests passed`.
+- Python 3.10: `909 passed, 131 skipped, 125 subtests passed`.
+- Python 3.11: `926 passed, 130 skipped, 125 subtests passed`.
+- Python 3.12: `926 passed, 130 skipped, 125 subtests passed`.
 - PostgreSQL integration: `130 passed, 1 skipped, 31 subtests passed`.
 
-Python lint/type/security checks on 3.10, 3.11 and 3.12 passed. Node 20/22 builds, Docker image validation/scans, standard and split-image Compose smoke, Helm validation, production startup guard, secret scan, deterministic reliability fault injection, SDK wheel/erasure/rotation CLI smoke, documentation validation and Prometheus alert syntax validation passed. Two retrieval-evaluation jobs were skipped by PR workflow policy and must not be represented as passes.
+Python lint/type/security checks on all supported CI versions passed. Node 20/22 builds, Docker validation and image scans, standard and split-image Compose smoke, Helm, production startup guard, secret scan, deterministic fault injection, SDK wheel/erasure/rotation CLI smoke, version consistency and Prometheus rule validation passed. The measured retrieval benchmark and semantic retrieval/packing evaluation jobs were skipped by PR workflow policy and are not counted as passes.
 
-The exact-head dependency inventory is [artifact 18334705172](https://github.com/721189/Synapse-Memory/actions/runs/52974725020/artifacts/18334705172), SHA-256 `e5f10b3bb6216e40a136a26e0f3d8d22b5327bf1c66e97d9251000872c3819be`. It contains 23 base Python records, 154 all-extras Python records and 185 Node records (184 third-party plus the private first-party gateway workspace). The base Python inventory has no unknown/proprietary-labelled distributions. The all-extras inventory reports 15 NVIDIA-associated proprietary-labelled distributions and `cuda-toolkit==13.2.2` as `UNKNOWN`; optional GPU/local-model redistribution remains on hold pending component-level licensing review. See `docs/licensing.md` for details.
+The PostgreSQL, Redis and API-key hierarchy regression additions in the candidate passed in Python 3.10/3.11/3.12. These include rejection of remote PostgreSQL/Redis endpoints under production plaintext opt-outs, rejection of libpq DSN/environment routing overrides, and rejection of empty/wildcard hierarchy bindings for non-platform callers and lifecycle targets.
 
-These results apply only to the stated commit. The documentation changes that record this snapshot create a new head and therefore require fresh exact-head checks. Automated checks are not independent assurance. Reviewer sign-offs remain pending; keep PR #155 in draft and do not merge, tag or publish until the independent security, privacy/legal, operations/recovery, licensing and maintainer approval gates are explicitly resolved.
+The exact-head dependency inventory is [artifact 18337328547](https://github.com/721189/Synapse-Memory/actions/runs/52984664619/artifacts/18337328547), SHA-256 `c1ed9d17d70d72344a1faff910e85c0485feca57183740ec1198f1c7c23e6189`. It contains 23 base Python records, 154 all-extras Python records and 185 Node records (184 third-party plus the private first-party gateway workspace). The base Python inventory has no unknown/proprietary-labelled distributions. The all-extras inventory reports 15 NVIDIA-associated proprietary-labelled distributions and `cuda-toolkit==13.2.2` as `UNKNOWN`; optional GPU/local-model redistribution remains on hold pending qualified component-level review. See `docs/licensing.md` for the exact package triage.
+
+These are maintainer CI results and do not satisfy independent review. The reviewer must record the actual commit reviewed and reproduce the relevant tests/source analysis independently. Reviewer sign-offs remain pending; keep PR #155 in draft and do not merge, tag or publish until the independent security, privacy/legal, operations/recovery, licensing and maintainer approval gates are explicitly resolved.
 
 
 ## 11. Content-encryption rotation and read-only inventory review
@@ -289,7 +291,7 @@ Reviewer-specific questions:
 - Verify the migration/restore compatibility sequence and the treatment of pre-v27 tombstones. Automated replay deliberately rejects empty historical reference sets; assess whether a separate migration/forensic reconstruction is justified and safe for any existing tenant.
 - Verify that the external operator fence covers API requests, background workers, scheduled tasks, batch writers, webhooks and all external ingestion paths before the database is made writable.
 
-The automated SQLite and disposable PostgreSQL drills now take a database backup before erasure, export the signed recovery bundle after source erasure, restore the earlier backup and replay the bundle. The PostgreSQL path is intended to execute replay through the configured least-privilege runtime role. Exact-head CI must be independently checked for the commit under review; no test status is inferred from the historical verification snapshot in Section 10.
+The automated SQLite and disposable PostgreSQL drills now take a database backup before erasure, export the signed recovery bundle after source erasure, restore the earlier backup and replay the bundle. The PostgreSQL path is intended to execute replay through the configured least-privilege runtime role. The exact-head CI for source/test head `b613cec` is recorded in Section 10. Reviewers must still reproduce the relevant tests and source checks for the commit they actually review; maintainer CI is not independent assurance.
 
 Operational alert rules now include engine scrape unavailability, sustained 5xx rate and database-pool saturation in addition to erasure, audit, API-key lifecycle and purge alerts. Prometheus/Grafana still do not configure a notification receiver in the bundled stack; reviewers should assess the externally managed Alertmanager/notification route and the ability to monitor Prometheus itself.
 
