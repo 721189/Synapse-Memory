@@ -316,7 +316,7 @@ The exact-head dependency inventory is [artifact 18337328547](https://github.com
 CI evidence validates the source/test head above. The subsequent commit for this documentation refresh does not modify source or tests; retain the distinction between the tested source/test commit and the newer documentation-only PR head. Automated checks do not satisfy independent security, controller/privacy/legal, operations/recovery or licensing sign-off. PR #155 remains draft and is not approved for customer production or release.
 
 
-### API-key recovery-key rotation — versioned fallback ring implemented, exact-head CI pending
+### API-key recovery-key rotation — versioned fallback ring implemented and validated
 
 The lifecycle secret envelope now supports the ordered `SYNAPSE_API_KEY_RECOVERY_KEYS` format (`key-id:64-hex,key-id:64-hex`). The first version encrypts new envelopes; decrypt selects the exact key ID persisted with each operation. The existing `SYNAPSE_API_KEY_RECOVERY_KEY` and `SYNAPSE_API_KEY_RECOVERY_KEY_ID` remain supported as a legacy single-version fallback. Ring parsing rejects malformed entries, duplicate IDs, duplicate key material and more than eight configured versions.
 
@@ -344,3 +344,16 @@ The new recovery-key ring regressions passed: SQLite tests verified malformed/du
 The exact-head dependency inventory is [artifact 18337844373](https://github.com/721189/Synapse-Memory/actions/runs/52987528873/artifacts/18337844373), SHA-256 `4cc0ff29742dd4475bd459e2ead8c999967f18132b323032e3f5291278235bc3`. It contains 23 base Python records, 154 expanded Python records and 185 Node records. Base Python has no unknown/proprietary-labelled packages; the all-extras graph retains 15 NVIDIA-associated proprietary-labelled packages and `cuda-toolkit==13.2.2` marked `UNKNOWN`. Optional GPU/local-model redistribution remains on hold pending qualified licensing review.
 
 The results above apply to source/test head `92dc441`. A documentation-only follow-up commit will not change source/tests, but will require its own required CI checks before its status is described as green. Automated CI does not satisfy independent security review, controller/privacy/legal approval, production-operator restore/notification testing, or qualified licensing sign-off. PR #155 remains draft and unapproved for customer production or release.
+
+
+### Final PR-head verification — 2026-12-31 (PR head 7d951d2)
+
+The final branch head `7d951d2e1764410865e9c4082380bfd7027738b9` passed all three required workflows:
+
+- Synapse CI/CD Matrix Pipeline — [run 52989263115](https://github.com/721189/Synapse-Memory/actions/runs/52989263115): success; every executed job passed.
+- License and SDK Distribution Check — [run 52989263128](https://github.com/721189/Synapse-Memory/actions/runs/52989263128): success; SDK metadata and resolved dependency inventory passed.
+- MCP Registry metadata validation — [run 52989263154](https://github.com/721189/Synapse-Memory/actions/runs/52989263154): success.
+
+The exact Python summaries were unchanged from source/test head `92dc441`: Python 3.10 `912 passed, 132 skipped, 130 subtests passed`; Python 3.11 `929 passed, 131 skipped, 130 subtests passed`; Python 3.12 `929 passed, 131 skipped, 130 subtests passed`; PostgreSQL integration `131 passed, 1 skipped, 31 subtests passed`. All Python lint/type/security jobs, Node 20/22, Docker validation, standard/split Compose, engine/gateway image builds/scans, Helm, startup guard, secret scan, reliability fault injection, wheel/CLI smoke, version consistency and Prometheus validation passed. The two retrieval evaluation jobs were skipped by policy.
+
+The final commit after `92dc441` changes only `deploy/.env.example` and operational/review/licensing documentation; no source or tests changed. This preserves the distinction between source/test validation on `92dc441` and final PR-head verification on `7d951d2`. Maintainer CI remains separate from independent security, privacy/legal, operations and licensing approval.
