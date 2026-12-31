@@ -97,6 +97,7 @@ def test_sqlite_reconciliation_is_dry_run_first_and_preserves_search_projection(
         applied = reconcile_sqlite_legacy_plaintext(
             store, tenant_id="tenant-a", manifest=manifest, batch_size=1,
             dry_run=False, audit_writer=_audit_writer,
+            expected_active_key_fingerprint=provider.active_key_fingerprint,
         )
         assert applied.dry_run is False
         assert applied.eligible == 1
@@ -149,6 +150,7 @@ def test_sqlite_reconciliation_rejects_stale_hash_and_rolls_back_batch(tmp_path)
             reconcile_sqlite_legacy_plaintext(
                 store, tenant_id="tenant-a", manifest=manifest,
                 batch_size=2, dry_run=False, audit_writer=_audit_writer,
+                expected_active_key_fingerprint=store.encryption_provider.active_key_fingerprint,
             )
         assert _raw_content(str(path), "legacy-a") == before_a
     finally:
@@ -174,6 +176,7 @@ def test_sqlite_reconciliation_refuses_decryptable_ciphertext_and_bad_manifest(t
                 store, tenant_id="tenant-a",
                 manifest=_manifest("encrypted-a", encrypted_before[0]),
                 dry_run=False, audit_writer=_audit_writer,
+                expected_active_key_fingerprint=store.encryption_provider.active_key_fingerprint,
             )
         assert _raw_content(str(path), "encrypted-a") == encrypted_before
 
@@ -209,6 +212,7 @@ def test_sqlite_reconciliation_rolls_back_when_durable_audit_write_fails(tmp_pat
             reconcile_sqlite_legacy_plaintext(
                 store, tenant_id="tenant-a", manifest=_manifest("legacy-a", plaintext),
                 dry_run=False, audit_writer=fail_audit,
+                expected_active_key_fingerprint=store.encryption_provider.active_key_fingerprint,
             )
         assert _raw_content(str(path), "legacy-a") == before
         audit = sqlite3.connect(path)
@@ -304,6 +308,7 @@ def test_postgres_reconciliation_requires_tenant_scope_and_audits_in_transaction
         batch_size=1,
         dry_run=False,
         audit_writer=audit_writer,
+        expected_active_key_fingerprint=provider.active_key_fingerprint,
     )
 
     assert report.backend == "postgres"
@@ -343,6 +348,7 @@ def test_postgres_reconciliation_rolls_back_when_audit_writer_fails(monkeypatch)
             manifest=_manifest("legacy-pg-b", plaintext, "review-pg-002"),
             dry_run=False,
             audit_writer=fail_audit,
+            expected_active_key_fingerprint=store.encryption_provider.active_key_fingerprint,
         )
     assert store.connection.commits == 0
     assert store.connection.rollbacks == 1
