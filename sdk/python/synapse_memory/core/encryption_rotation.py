@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_PG_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _MIN_BATCH_SIZE = 1
 _MAX_BATCH_SIZE = 1000
 
@@ -51,7 +52,7 @@ def _assert_postgres_runtime_role(cur: Any, store: Any) -> None:
     admin_role = getattr(store, "admin_role", None)
     if (
         not isinstance(runtime_role, str)
-        or _TENANT_ID_RE.fullmatch(runtime_role) is None
+        or _PG_ROLE_RE.fullmatch(runtime_role) is None
         or runtime_role == admin_role
     ):
         raise EncryptionRotationError(
