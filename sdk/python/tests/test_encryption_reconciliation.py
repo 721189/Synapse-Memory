@@ -218,3 +218,130 @@ def test_sqlite_reconciliation_rolls_back_when_durable_audit_write_fails(tmp_pat
     finally:
         store.close()
 
+
+class _FakePostgresCursor:
+    def __init__(self, plaintext):
+        self.plaintext = plaintext
+        self.rowcount = -1
+        self.queries = []
+        self._row = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, query, params=None):
+        self.queries.append((query, params))
+        if query.startswith("SELECT content"):
+            self._row = (self.plaintext,)
+        elif query.startswith("UPDATE public.memories"):
+            self.rowcount = 1
+
+    def fetchone(self):
+        row, self._row = self._row, None
+        return row
+
+
+class _FakePostgresConnection:
+    def __init__(self, plaintext):
+        self.fake_cursor = _FakePostgresCursor(plaintext)
+        self.commits = 0
+        self.rollbacks = 0
+
+    def cursor(self):
+        return self.fake_cursor
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+class _FakePostgresStore:
+    def __init__(self, provider, plaintext):
+        self.encryption_provider = provider
+        self._connected = True
+        self.runtime_role = "synapse_app"
+        self.admin_role = "synapse_admin"
+        self.connection = _FakePostgresConnection(plaintext)
+        self.returned = 0
+
+    def _get_connection(self):
+        return self.connection
+
+    def _set_tenant_context(self, _cursor, _tenant_id):
+        return None
+
+    def _return_connection(self, _connection):
+        self.returned += 1
+
+
+def test_postgres_reconciliation_requires_tenant_scope_and_audits_in_transaction(monkeypatch):
+    from synapse_memory.core import encryption_reconciliation as reconciliation
+
+    monkeypatch.setattr(
+        reconciliation, "_assert_postgres_runtime_role", lambda _cur, _store: None
+    )
+    plaintext = "synthetic PostgreSQL legacy plaintext"
+    provider = FernetEncryptionProvider(key=Fernet.generate_key())
+    store = _FakePostgresStore(provider, plaintext)
+    audit_events = []
+
+    def audit_writer(cursor, event):
+        assert cursor is store.connection.fake_cursor
+        audit_events.append(dict(event))
+
+    report = reconciliation.reconcile_postgres_legacy_plaintext(
+        store,
+        tenant_id="tenant-a",
+        manifest=_manifest("legacy-pg-a", plaintext, "review-pg-001"),
+        batch_size=1,
+        dry_run=False,
+        audit_writer=audit_writer,
+    )
+
+    assert report.backend == "postgres"
+    assert report.encrypted == 1
+    assert store.connection.commits == 1
+    assert store.connection.rollbacks == 0
+    assert store.returned == 1
+    assert audit_events == [{
+        "operation": "legacy_plaintext_encrypted",
+        "tenant_id": "tenant-a",
+        "memory_id": "legacy-pg-a",
+        "content_sha256": hashlib.sha256(plaintext.encode("utf-8")).hexdigest(),
+        "evidence_ref": "review-pg-001",
+        "active_key_fingerprint": provider.active_key_fingerprint,
+    }]
+    assert any("FOR UPDATE" in query for query, _params in store.connection.fake_cursor.queries)
+
+
+def test_postgres_reconciliation_rolls_back_when_audit_writer_fails(monkeypatch):
+    from synapse_memory.core import encryption_reconciliation as reconciliation
+
+    monkeypatch.setattr(
+        reconciliation, "_assert_postgres_runtime_role", lambda _cur, _store: None
+    )
+    plaintext = "synthetic PostgreSQL audit rollback"
+    store = _FakePostgresStore(
+        FernetEncryptionProvider(key=Fernet.generate_key()), plaintext
+    )
+
+    def fail_audit(_cursor, _event):
+        raise RuntimeError("synthetic audit failure")
+
+    with pytest.raises(LegacyPlaintextReconciliationError, match="batch rolled back"):
+        reconciliation.reconcile_postgres_legacy_plaintext(
+            store,
+            tenant_id="tenant-a",
+            manifest=_manifest("legacy-pg-b", plaintext, "review-pg-002"),
+            dry_run=False,
+            audit_writer=fail_audit,
+        )
+    assert store.connection.commits == 0
+    assert store.connection.rollbacks == 1
+    assert store.returned == 1
+
