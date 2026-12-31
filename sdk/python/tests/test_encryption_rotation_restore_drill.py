@@ -189,7 +189,7 @@ def test_backup_restore_rotation_and_interrupted_batch_resume(tmp_path):
         encryption_provider=FernetEncryptionProvider(key=old_key),
     )
     try:
-        with pytest.raises(InvalidToken):
+        with pytest.raises(ValueError, match="Decryption failed: invalid key or payload"):
             old_only_store.get_memory_by_id(
                 "rotation-a", tenant_id="rotation-drill-tenant"
             )
