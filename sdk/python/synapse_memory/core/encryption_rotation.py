@@ -161,7 +161,8 @@ def rotate_sqlite_store(
                     )
                     if cursor.rowcount != 1:
                         raise EncryptionRotationError(
-                            "A memory row changed during rotation; the current batch was rolled back."
+                            "A memory row changed during rotation; "
+                            "the current batch was rolled back."
                         )
 
             if dry_run:
@@ -274,7 +275,8 @@ def rotate_postgres_tenant(
                         )
                         if cur.rowcount != 1:
                             raise EncryptionRotationError(
-                                "A memory row changed during rotation; the current batch was rolled back."
+                                "A memory row changed during rotation; "
+                                "the current batch was rolled back."
                             )
 
             if dry_run:
