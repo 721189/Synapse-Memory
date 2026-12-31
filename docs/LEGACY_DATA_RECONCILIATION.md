@@ -1,0 +1,109 @@
+# Legacy encrypted-field reconciliation procedure
+
+**Status:** evidence-gathering procedure for the unpublished 1.5.3 candidate.
+This document does not authorize production mutation, plaintext disclosure,
+or automated repair.
+
+## Objective
+
+Resolve records reported as `unreadable_or_ambiguous` without converting
+corrupt ciphertext or ciphertext with a missing key into newly encrypted
+garbage. The default action for every unresolved record is to preserve it
+unchanged and stop automated rotation for the affected scope.
+
+## What the current evidence can establish
+
+| Inventory signal | What it establishes | What it does not establish |
+|---|---|---|
+| `active_key` | The field is a valid Fernet token readable by the active key. | That every backup or derivative is protected by that key. |
+| `fallback_key` | The field is a valid Fernet token readable by a configured fallback key. | Which deployment originally wrote it or whether the fallback key can be retired. |
+| `unreadable_or_ambiguous` | The configured keyring did not authenticate/decrypt the value. | Plaintext, corruption, wrong encoding, or missing-key ciphertext individually. |
+| `missing` / `non_text` | The stored value is empty/null or not text. | Whether the value was intentionally absent or lost. |
+| `content_plain` projection counts | A non-empty plaintext search projection exists, and whether it equals the stored `content`. | Whether the source content is legacy plaintext, whether it is corrupt, or whether it may be rewritten. |
+
+The PostgreSQL inventory uses one read-only `REPEATABLE READ` transaction
+for all keyset pages, so its aggregate counts describe one database snapshot.
+SQLite inventory uses a read transaction when it owns the connection
+transaction. Neither report includes memory identifiers or field contents.
+
+## Historical migration v4 warning
+
+Migration v4 backfilled `content_plain` using a historical prefix heuristic:
+values beginning with `gAAAAA` were treated as Fernet tokens; other values
+were copied into the plaintext search projection. That was a one-time
+migration behavior, not a cryptographic classifier.
+
+Do **not** reuse that prefix test to classify current `content` values.
+A Fernet token must authenticate under a known key; a prefix is not proof.
+Likewise, a v4 row in `schema_migrations` proves only that the migration ran,
+not how an individual row was classified at that time. The migration did not
+persist per-row provenance.
+
+## Evidence collection sequence
+
+1. **Freeze the scope.** Record backend, tenant scope, database identity,
+   inventory timestamp, candidate commit, keyring fingerprints (never key
+   material), and the operator authorizing the review.
+2. **Take a restorable copy.** Verify an isolated restore before inspecting or
+   changing records. Preserve the original backup and its encryption keys.
+3. **Run the read-only inventory.** Use the exact configured runtime keyring.
+   For PostgreSQL, use the least-privilege runtime DSN and one explicit tenant.
+   Save the aggregate JSON output in an access-controlled incident/evidence
+   location; do not attach plaintext, ciphertext, IDs, DSNs, or key material.
+4. **Review key custody.** Confirm all historical key versions, KMS key
+   references, secret-manager versions, deployment dates, and restore-only
+   key archives. A missing key is a recovery problem, not a plaintext record.
+5. **Review writer provenance.** Compare the row's trusted creation/update
+   history (where available) with the exact SDK/application versions deployed,
+   encryption configuration, migration history, and known import paths. Treat
+   mutable timestamps and application-supplied metadata as corroboration, not
+   sole proof.
+6. **Compare isolated historical copies.** Where permitted, compare the
+   candidate record across verified backups and replicas using a controlled
+   process. Record only non-sensitive evidence such as authenticated-decrypt
+   result, key fingerprint, source backup identity, and equality outcome.
+7. **Assign a reviewed disposition.** Each record or bounded group must be
+   classified by an authorized reviewer as one of:
+   - authenticated ciphertext under active key;
+   - authenticated ciphertext under a retained fallback key;
+   - confirmed legacy plaintext, supported by independent provenance;
+   - ciphertext recoverable only from a historical key/backup;
+   - confirmed corruption or truncation;
+   - unresolved / insufficient evidence.
+
+No record may be classified as plaintext solely because Fernet decryption
+failed, because it lacks the `gAAAAA` prefix, because `content_plain` equals
+`content`, or because a migration version is present.
+
+## Remediation authorization
+
+- **Active/fallback ciphertext:** use the existing dry-run-first rotation
+  procedure only after confirming all writers use the same ordered keyring.
+- **Confirmed legacy plaintext:** prepare a separate, reviewed, tenant-scoped
+  migration with a verified backup, explicit row-selection evidence,
+  compare-and-swap protection, bounded transactions, and post-migration
+  decrypt verification. Do not add this behavior to the general rotation
+  command.
+- **Missing-key ciphertext:** recover the historical key through approved
+  secret-management and restore procedures. Never wrap the unreadable token
+  as plaintext.
+- **Corrupt/truncated ciphertext:** preserve the original value and evidence;
+  recover from a verified backup or approved source. Do not silently overwrite.
+- **Unresolved:** leave unchanged, retain the fallback material, and block
+  rotation for the affected scope until resolved.
+
+Any remediation implementation must have a separate change review and tests
+covering backup restoration, idempotency, concurrent writes, tenant isolation,
+audit evidence, and rollback behavior. A dry-run result is required before
+apply; post-apply verification must use the intended new key alone.
+
+## Explicit scope exclusions
+
+The encrypted-field inventory and content rotation do not cover PostgreSQL
+`content_plain`, native vector embeddings, generated search vectors, SQLite
+WAL/journal remnants, PostgreSQL WAL/PITR, replicas, snapshots, backups,
+application caches, external processors, logs, or client-side copies. These
+need separate data-flow, encryption-at-rest, retention, and recovery reviews.
+
+This procedure is engineering evidence only. It is not proof of complete
+erasure, legal DPDP compliance, or production readiness.
