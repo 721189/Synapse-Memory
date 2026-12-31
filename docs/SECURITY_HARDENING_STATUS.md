@@ -357,3 +357,32 @@ The final branch head `7d951d2e1764410865e9c4082380bfd7027738b9` passed all thre
 The exact Python summaries were unchanged from source/test head `92dc441`: Python 3.10 `912 passed, 132 skipped, 130 subtests passed`; Python 3.11 `929 passed, 131 skipped, 130 subtests passed`; Python 3.12 `929 passed, 131 skipped, 130 subtests passed`; PostgreSQL integration `131 passed, 1 skipped, 31 subtests passed`. All Python lint/type/security jobs, Node 20/22, Docker validation, standard/split Compose, engine/gateway image builds/scans, Helm, startup guard, secret scan, reliability fault injection, wheel/CLI smoke, version consistency and Prometheus validation passed. The two retrieval evaluation jobs were skipped by policy.
 
 The final commit after `92dc441` changes only `deploy/.env.example` and operational/review/licensing documentation; no source or tests changed. This preserves the distinction between source/test validation on `92dc441` and final PR-head verification on `7d951d2`. Maintainer CI remains separate from independent security, privacy/legal, operations and licensing approval.
+
+
+### Current exact-head verification before Alertmanager integration follow-up — 2026-12-31
+
+PR #155 head `1badce4f4762e6fbebdf2cc6504cc1e80aa05067` was rechecked immediately before the alert-delivery integration changes in this follow-up. All three required pull-request workflows completed successfully on that exact head:
+
+- Synapse CI/CD Matrix Pipeline — [run 52989946532](https://github.com/721189/Synapse-Memory/actions/runs/52989946532): success.
+- License and SDK Distribution Check — [run 52989946553](https://github.com/721189/Synapse-Memory/actions/runs/52989946553): success.
+- MCP Registry metadata validation — [run 52989946577](https://github.com/721189/Synapse-Memory/actions/runs/52989946577): success.
+
+The matrix contained 18 successful jobs, 2 policy-skipped jobs and 0 failures. The exact logged test summaries were Python 3.10 `912 passed, 132 skipped`; Python 3.11 `929 passed, 131 skipped`; Python 3.12 `929 passed, 131 skipped`; PostgreSQL integration `131 passed, 1 skipped, 31 subtests passed`. Node 20/22 builds, Python lint/type/security checks, PostgreSQL/pgvector integration, Compose and split-image smoke, Helm, Docker validation/scans, production startup guard, secret scan, reliability fault injection, wheel/CLI smoke, version consistency and Prometheus configuration/rule validation passed.
+
+The two extended evaluation jobs were skipped by the PR-event policy, not passed:
+- Reproducible Retrieval Benchmark (measured).
+- Semantic Retrieval + Packing Evaluation.
+
+The manual workflow input already exists. To run the extended tier against this branch, a maintainer with Actions permission can execute:
+
+```bash
+gh workflow run ci.yml --repo 721189/Synapse-Memory \
+  --ref release/1.5.3-main-integration-2026-12-27 \
+  -f full_validation=true
+```
+
+Then record the resulting run ID, exact head SHA, both evaluation artifacts and any failures. A workflow-dispatch capability was not available through the connected repository actions in this session, so no manual run is claimed here.
+
+The exact-head dependency inventory was uploaded by run 52989946553 as artifact [18339344085](https://github.com/721189/Synapse-Memory/actions/runs/52989946553/artifacts/18339344085), with GitHub artifact digest `sha256:9237f4541f78e1018e1d2cc72fd0ae24a076723e33e1e0b76fd1599a409b4d30`. This is an artifact digest, not a qualified licensing approval. Optional GPU/local-model redistribution and qualified component-level licensing review remain gated.
+
+This section records the verified baseline before the Alertmanager integration follow-up below. The follow-up changes observability configuration, CI validation and documentation; its own exact-head checks must pass before the updated branch is treated as validated.
