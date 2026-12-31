@@ -84,6 +84,34 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         )
 
 
+def _require_configured_key_source(backend: str) -> None:
+    """Never let a maintenance command auto-generate a replacement key."""
+    direct_sources = (
+        "SYNAPSE_ENCRYPTION_KEYS",
+        "SYNAPSE_ENCRYPTION_KEY",
+        "SYNAPSE_ENCRYPTION_KEY_B64_FILE",
+    )
+    if any(os.environ.get(name, "").strip() for name in direct_sources):
+        return
+
+    kms_provider = os.environ.get("SYNAPSE_KMS_PROVIDER", "").strip()
+    kms_ref = os.environ.get("SYNAPSE_KMS_KEY_REF", "").strip()
+    if kms_provider and kms_ref:
+        return
+
+    if backend == "sqlite":
+        local_key_file = (
+            os.environ.get("SYNAPSE_KEY_FILE", "").strip() or ".synapse_key"
+        )
+        if os.path.isfile(local_key_file):
+            return
+
+    raise RuntimeError(
+        "Encryption rotation requires an explicitly configured existing key. "
+        "The maintenance CLI never creates a development key."
+    )
+
+
 def _close_postgres_store(store: object) -> None:
     pool = getattr(store, "_pool", None)
     if pool is not None:
@@ -105,6 +133,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     store: Any = None
     postgres_store = False
     try:
+        _require_configured_key_source(args.backend)
         provider = FernetEncryptionProvider()
         active_fingerprint = provider.active_key_fingerprint
         expected = args.expected_active_key_fingerprint
