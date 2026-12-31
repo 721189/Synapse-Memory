@@ -40,3 +40,5 @@ Publication, passing CI, and synthetic tests are not independent production
 sign-off, customer-workload validation, or a security certification. Evaluate
 the documented deployment and data-handling requirements against your own
 workload before using real data.
+
+- [Erasure evidence retention decision memo](ERASURE_RETENTION_DECISION_MEMO.md) — controller/privacy/legal decision record for receipts, tombstones, keys, backups and audit logs.
