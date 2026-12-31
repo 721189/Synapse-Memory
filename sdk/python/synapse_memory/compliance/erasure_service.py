@@ -728,10 +728,14 @@ class SubjectErasureService:
                     existing_receipt = self._load_receipt_by_hash(
                         cur, tenant_id, existing_hash
                     )
+                    # The tombstone reference is derived with the independent,
+                    # stable tombstone key and this row links the exact signed receipt
+                    # by hash. Do not require retired subject-reference key versions
+                    # merely to replay a completed erasure after all corresponding
+                    # records have been removed.
                     if (
                         existing_receipt is None
                         or existing_receipt["payload"].get("status") != "COMPLETED"
-                        or existing_receipt["payload"].get("subject_ref") not in subject_refs
                     ):
                         raise ErasureOperationError("receipt_persistence_failed")
                     # This is a read-only idempotent replay. Roll back to release
@@ -770,10 +774,14 @@ class SubjectErasureService:
                     existing_receipt = self._load_receipt_by_hash(
                         cur, tenant_id, existing_hash
                     )
+                    # The tombstone reference is derived with the independent,
+                    # stable tombstone key and this row links the exact signed receipt
+                    # by hash. Do not require retired subject-reference key versions
+                    # merely to replay a completed erasure after all corresponding
+                    # records have been removed.
                     if (
                         existing_receipt is None
                         or existing_receipt["payload"].get("status") != "COMPLETED"
-                        or existing_receipt["payload"].get("subject_ref") not in subject_refs
                     ):
                         raise ErasureOperationError("receipt_persistence_failed")
                     # This is a read-only idempotent replay. Roll back to release
