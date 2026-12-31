@@ -7,7 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from synapse_memory.core.encryption import _kms_loader_aws
+from cryptography.fernet import Fernet
+
+from synapse_memory.core.encryption import (
+    FernetEncryptionProvider,
+    _kms_loader_aws,
+)
+from synapse_memory.core.sqlite_db import SQLiteMemoryStore
 
 
 def _install_kms_stub(monkeypatch, plaintext):
@@ -59,3 +65,119 @@ def test_aws_kms_loader_rejects_non_byte_plaintext(monkeypatch, plaintext):
 
     with pytest.raises(RuntimeError, match="exactly 32 bytes"):
         _kms_loader_aws(reference)
+
+
+def test_ordered_keyring_decrypts_fallback_and_reencrypts_idempotently(monkeypatch, tmp_path):
+    active_key = Fernet.generate_key()
+    legacy_key = Fernet.generate_key()
+    legacy_provider = FernetEncryptionProvider(key=legacy_key)
+
+    monkeypatch.setenv(
+        "SYNAPSE_ENCRYPTION_KEYS",
+        f"{active_key.decode('ascii')},{legacy_key.decode('ascii')}",
+    )
+    monkeypatch.setenv("SYNAPSE_KEY_FILE", str(tmp_path / "unused-development-key"))
+
+    provider = FernetEncryptionProvider()
+    legacy_ciphertext = legacy_provider.encrypt("synthetic legacy memory")
+
+    assert provider.decrypt(legacy_ciphertext) == "synthetic legacy memory"
+    assert provider.key == active_key
+    assert len(provider.key_fingerprints) == 2
+    assert provider.active_key_fingerprint == provider.key_fingerprints[0]
+
+    rotated, changed = provider.reencrypt(legacy_ciphertext)
+    assert changed is True
+    assert rotated != legacy_ciphertext
+    assert Fernet(active_key).decrypt(rotated.encode("ascii")).decode("utf-8") == (
+        "synthetic legacy memory"
+    )
+    with pytest.raises(ValueError, match="invalid key or payload"):
+        legacy_provider.decrypt(rotated)
+
+    retried, changed_again = provider.reencrypt(rotated)
+    assert changed_again is False
+    assert retried == rotated
+
+    unknown_key_provider = FernetEncryptionProvider(key=Fernet.generate_key())
+    unknown_ciphertext = unknown_key_provider.encrypt("unknown key material")
+    with pytest.raises(ValueError, match="not readable"):
+        provider.reencrypt(unknown_ciphertext)
+
+
+def test_encryption_keyring_rejects_empty_duplicate_and_invalid_keys(monkeypatch):
+    monkeypatch.setenv("SYNAPSE_ENCRYPTION_KEYS", "valid-looking,")
+    with pytest.raises(RuntimeError, match="empty key entry"):
+        FernetEncryptionProvider()
+
+    key = Fernet.generate_key()
+    with pytest.raises(ValueError, match="Duplicate keys"):
+        FernetEncryptionProvider(keys=[key, key])
+
+    with pytest.raises(ValueError, match="valid urlsafe-base64 Fernet key"):
+        FernetEncryptionProvider(key=b"not-a-fernet-key")
+
+
+def test_sqlite_default_store_uses_full_keyring_for_legacy_reads_and_new_writes(
+    monkeypatch, tmp_path
+):
+    database_path = tmp_path / "keyring-compatibility.db"
+    legacy_key = Fernet.generate_key()
+    active_key = Fernet.generate_key()
+
+    legacy_store = SQLiteMemoryStore(
+        db_path=str(database_path),
+        encryption_provider=FernetEncryptionProvider(key=legacy_key),
+    )
+    legacy_store.insert_memory(
+        {
+            "id": "legacy-keyring-row",
+            "content": "synthetic legacy database content",
+            "category": "private",
+            "confidence": 1.0,
+            "created_at": 100.0,
+            "token_cost": 10,
+            "embedding": [0.1, 0.2, 0.3],
+        }
+    )
+    legacy_store.close()
+
+    monkeypatch.setenv(
+        "SYNAPSE_ENCRYPTION_KEYS",
+        f"{active_key.decode('ascii')},{legacy_key.decode('ascii')}",
+    )
+    monkeypatch.setenv("SYNAPSE_KEY_FILE", str(tmp_path / "unused-development-key"))
+    store = SQLiteMemoryStore(db_path=str(database_path))
+    try:
+        legacy_row = store.get_memory_by_id("legacy-keyring-row")
+        assert legacy_row is not None
+        assert legacy_row["content"] == "synthetic legacy database content"
+
+        store.insert_memory(
+            {
+                "id": "active-keyring-row",
+                "content": "synthetic active-key database content",
+                "category": "private",
+                "confidence": 1.0,
+                "created_at": 101.0,
+                "token_cost": 10,
+                "embedding": [0.3, 0.2, 0.1],
+            }
+        )
+
+        import sqlite3
+
+        connection = sqlite3.connect(str(database_path))
+        try:
+            raw = connection.execute(
+                "SELECT content FROM memories WHERE id = ?",
+                ("active-keyring-row",),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+
+        assert Fernet(active_key).decrypt(raw.encode("ascii")).decode("utf-8") == (
+            "synthetic active-key database content"
+        )
+    finally:
+        store.close()
