@@ -1067,7 +1067,7 @@ def test_completed_tombstone_replay_does_not_create_partial_receipt_on_commit_ac
 
 
 
-def test_completed_erasure_retry_rejects_tampered_tombstone_scope():
+def test_completed_erasure_retry_rejects_incomplete_tombstone_scope():
     from synapse_memory.compliance.erasure_service import ErasureOperationError
 
     store = SQLiteMemoryStore(
@@ -1088,16 +1088,9 @@ def test_completed_erasure_retry_rejects_tampered_tombstone_scope():
         completed = service.erase_subject(tenant_id, subject_id)
         assert completed["status"] == "COMPLETED"
 
-        # A validly shaped but incomplete persisted scope must not be treated
-        # as an idempotent completed erasure on retry.
-        with store._get_connection() as conn:
-            conn.execute(
-                "UPDATE subject_erasure_tombstones SET subject_refs_json = ? "
-                "WHERE tenant_id = ? AND tombstone_ref = ?",
-                ("[]", tenant_id, tombstone_ref),
-            )
-            conn.commit()
-
+        # Exercise the retry trust boundary with an incomplete scope. The
+        # persisted tombstone table is append-only, so ordinary SQL cannot
+        # mutate it to manufacture this corrupt state.
         with pytest.raises(ErasureOperationError) as raised:
             service._verify_existing_completed_tombstone(
                 completed["receipt"], tombstone_ref, "[]"
