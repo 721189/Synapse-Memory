@@ -609,6 +609,7 @@ jobs:
           docker compose --env-file deploy/.env.example -f deploy/observability/docker-compose.yml config --quiet
       - name: Validate Prometheus and Alertmanager configurations
         env:
+          GRAFANA_ADMIN_PASSWORD: ci-only-not-a-real-secret
           ALERTMANAGER_CONFIG_FILE: ${{ github.workspace }}/deploy/observability/alertmanager/alertmanager.yml.example
         run: |
           docker run --rm --entrypoint=promtool \
