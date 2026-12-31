@@ -546,7 +546,11 @@ class SecurityManager:
         # the root-key bootstrap happens through an explicit admin setup procedure.
         if self.validate_schema_only:
             self._validate_auth_tables()
-            self._verify_db_usable()
+            # The role-attribute and direct-session checks below are
+            # PostgreSQL-specific. SQLite has no PostgreSQL roles or RLS
+            # identity to verify; its schema is still validated above.
+            if self._is_postgres:
+                self._verify_db_usable()
         else:
             if self._is_postgres:
                 try:
