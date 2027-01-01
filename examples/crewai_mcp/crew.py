@@ -166,7 +166,7 @@ def main() -> None:
     task = Task(
         description=(
             "Answer this question using the Synapse retrieval tool: "
-            f"{question}\\n\\n"
+            f"{question}\n\n"
             "Call the retrieval tool before answering. Use only relevant "
             "retrieved facts. If the memory store does not contain enough "
             "evidence, say that the available memories do not answer the "
