@@ -108,6 +108,7 @@ def _start_engine(repo_root: Path, db_path: Path, port: int) -> subprocess.Popen
         {
             "PYTHONPATH": str(repo_root / "sdk" / "python"),
             "SYNAPSE_STORAGE_BACKEND": "sqlite",
+            "SYNAPSE_EMBEDDING_PROVIDER": "deterministic",
             "SYNAPSE_SQLITE_DB_PATH": str(db_path),
             "SYNAPSE_APPLY_DB_SCHEMA": "true",
             "ENABLE_DEMO_ROUTES": "false",
