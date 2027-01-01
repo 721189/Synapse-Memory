@@ -45,6 +45,13 @@ def _validate_synapse_base_url(value: str) -> str:
     query strings, fragments, invalid ports, and non-HTTP schemes.
     """
     base_url = value.strip()
+    if not base_url or any(
+        character.isspace() or ord(character) < 0x20 for character in base_url
+    ):
+        raise ValueError(
+            "SYNAPSE_BASE_URL must not contain whitespace or control characters"
+        )
+
     try:
         parsed = urlsplit(base_url)
         scheme = parsed.scheme.lower()
@@ -57,12 +64,13 @@ def _validate_synapse_base_url(value: str) -> str:
         scheme not in {"http", "https"}
         or not parsed.netloc
         or not hostname
-        or any(character.isspace() for character in parsed.netloc)
     ):
         raise ValueError("SYNAPSE_BASE_URL must be a valid absolute HTTP(S) URL")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("SYNAPSE_BASE_URL must not include embedded credentials")
-    if parsed.query or parsed.fragment:
+    # urlsplit() represents an empty trailing '?' or '#' as an empty component.
+    # Reject the delimiters themselves so empty query/fragment markers cannot pass.
+    if "?" in base_url or "#" in base_url:
         raise ValueError("SYNAPSE_BASE_URL must not include a query string or fragment")
 
     if scheme == "http":
