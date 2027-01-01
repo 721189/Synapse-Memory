@@ -803,34 +803,31 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Install pinned example dependencies
-        working-directory: examples/crewai_mcp
+      - name: Resolve and install the locked CrewAI example environment
         run: |
-          python -m pip install --upgrade pip
-          python - <<'PY'
-          import subprocess
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          project = tomllib.loads(Path("pyproject.toml").read_text())
-          subprocess.run(
-              [sys.executable, "-m", "pip", "install", *project["project"]["dependencies"]],
-              check=True,
-          )
-          PY
+          python -m pip install "uv>=0.9,<1"
+          cd examples/crewai_mcp
+          uv lock --python 3.11
+          uv sync --locked --python 3.11
 
       - name: Run offline configuration tests
         working-directory: examples/crewai_mcp
-        run: python -m unittest -v
+        run: uv run --locked python -m unittest -v
 
-      - name: Install uv and create isolated Synapse engine environment
+      - name: Upload resolved CrewAI example lockfile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crewai-example-uv-lock-${{ github.sha }}
+          path: examples/crewai_mcp/uv.lock
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create isolated Synapse engine environment
         run: |
-          python -m pip install "uv>=0.9,<1"
           python -m venv .venv-synapse
           .venv-synapse/bin/python -m pip install --upgrade pip
           .venv-synapse/bin/python -m pip install -e sdk/python
           echo "SYNAPSE_ENGINE_PYTHON=$GITHUB_WORKSPACE/.venv-synapse/bin/python" >> "$GITHUB_ENV"
 
       - name: Run live CrewAI-to-Synapse MCP bridge smoke
-        run: python examples/crewai_mcp/live_smoke.py
+        run: uv run --project examples/crewai_mcp --locked python examples/crewai_mcp/live_smoke.py
