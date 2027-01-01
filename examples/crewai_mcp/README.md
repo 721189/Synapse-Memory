@@ -19,8 +19,9 @@ included in the result, so it is not a side-effect-free database read.
   scope.
 - A model-provider API key supported by the configured CrewAI model.
 
-The example pins CrewAI to `1.15.56`, installs the MCP Python SDK directly,
-and launches the Synapse MCP server from the published `1.5.2` release.
+The example pins CrewAI to `1.15.56`, the MCP Python SDK to `1.30.0`,
+and `python-dotenv` to `1.2.5`. It launches the Synapse MCP server from the
+published `1.5.2` release.
 The dependency-license workflow inventories this example's resolved Python
 dependencies separately from the SDK and Node dependencies. The native CrewAI
 integration avoids installing the unrelated `crewai-tools` package and its
