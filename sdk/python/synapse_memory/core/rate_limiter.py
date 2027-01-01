@@ -31,6 +31,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
+from synapse_memory.core.redis_security import validate_redis_url
+
 logger = logging.getLogger("SynapseRateLimit")
 
 # Atomic sliding-window check:
@@ -152,12 +154,17 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
 
     Prefers a Redis-backed limiter when ``REDIS_URL`` (or the explicit argument)
     is set and Redis is reachable; otherwise returns an
-    :class:`InProcessRateLimiter`. Never raises.
+    :class:`InProcessRateLimiter` on dependency or availability failures.
+    Invalid or insecure configured URLs raise before the availability fallback.
     """
     url = redis_url if redis_url is not None else os.environ.get("REDIS_URL", "")
     if not url:
         logger.info("REDIS_URL not set; using in-process rate limiter (single-replica only).")
         return InProcessRateLimiter()
+    # A configured production Redis endpoint must not silently downgrade to
+    # plaintext transport; this policy check intentionally sits outside the
+    # availability fallback below.
+    validate_redis_url(url)
     try:
         import redis  # type: ignore
     except Exception:
@@ -166,12 +173,17 @@ def build_rate_limiter(redis_url: Optional[str] = None) -> Any:
         )
         return InProcessRateLimiter()
     try:
-        client = redis.Redis.from_url(
-            url,
-            socket_connect_timeout=2.0,
-            socket_timeout=2.0,
-            decode_responses=False,
-        )
+        connection_options: Dict[str, Any] = {
+            "socket_connect_timeout": 2.0,
+            "socket_timeout": 2.0,
+            "decode_responses": False,
+        }
+        if url.lower().startswith("rediss://"):
+            connection_options.update(
+                ssl_cert_reqs="required",
+                ssl_check_hostname=True,
+            )
+        client = redis.Redis.from_url(url, **connection_options)
         client.ping()
         logger.info("Distributed rate limiting enabled via Redis.")
         return RedisRateLimiter(client)

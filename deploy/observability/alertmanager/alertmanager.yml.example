@@ -1,0 +1,18 @@
+# Example only. Copy to a private operator-controlled file and replace the
+# reserved .invalid destination before enabling the Alertmanager overlay.
+# Never commit webhook tokens, credentials or customer-specific endpoints.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: synapse-webhook
+  group_by: ["alertname", "severity", "service", "instance"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: synapse-webhook
+    webhook_configs:
+      - url: "https://alerts.example.invalid/replace-before-use"
+        send_resolved: true

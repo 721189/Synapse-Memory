@@ -30,8 +30,53 @@ spec:
               value: {{ .Values.config.nodeEnv | quote }}
             - name: SYNAPSE_STORAGE_BACKEND
               value: {{ .Values.config.storageBackend | quote }}
+            # Helm uses an external PostgreSQL service: require CA + hostname verification.
+            - name: SYNAPSE_REQUIRE_DB_TLS
+              value: "true"
+            # External Redis must use rediss:// with certificate + hostname checks.
+            - name: SYNAPSE_REQUIRE_REDIS_TLS
+              value: "true"
             - name: SYNAPSE_DB_ADMIN_ROLE
               value: {{ .Values.config.dbAdminRole | quote }}
+            - name: SYNAPSE_DB_RUNTIME_ROLE
+              value: {{ .Values.config.dbUser | quote }}
+            - name: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_TENANT_CONTEXT_HMAC_KEY
+            # Subject erasure and receipt signing are optional. Missing Secret
+            # keys remain unset unless strict subject attribution is enabled.
+            - name: SYNAPSE_SUBJECT_REF_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_SUBJECT_REF_KEYS
+                  optional: true
+            - name: SYNAPSE_SUBJECT_TOMBSTONE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_SUBJECT_TOMBSTONE_KEY
+                  optional: true
+            - name: SYNAPSE_ERASURE_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_SIGNING_KEY_ID
+                  optional: true
+            - name: SYNAPSE_ERASURE_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_SIGNING_KEY
+                  optional: true
+            - name: SYNAPSE_ERASURE_VERIFY_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ERASURE_VERIFY_KEYS
+                  optional: true
             # Kubelet expands only previously declared variables in env values.
             # The application credential is for config.dbUser (normally synapse_app),
             # never the database bootstrap/superuser credential.
@@ -41,7 +86,7 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_APP_DB_PASSWORD
             - name: DATABASE_URL
-              value: "postgresql://{{ .Values.config.dbUser }}:$(SYNAPSE_APP_DB_PASSWORD)@{{ .Values.config.dbHost }}:{{ .Values.config.dbPort }}/{{ .Values.config.dbName }}"
+              value: "postgresql://{{ .Values.config.dbUser }}:$(SYNAPSE_APP_DB_PASSWORD)@{{ .Values.config.dbHost }}:{{ .Values.config.dbPort }}/{{ .Values.config.dbName }}?sslmode=verify-full"
             # "false" = migrate-then-run: schema was applied ahead of start-up by
             # the migration role; the engine connects as the DML-only runtime
             # role (config.dbUser) which cannot execute DDL. See SECURITY.md.
@@ -59,7 +104,7 @@ spec:
                   key: REDIS_PASSWORD
                   optional: true
             - name: REDIS_URL
-              value: "redis://:$(REDIS_PASSWORD)@{{ .Values.config.redisHost }}:{{ .Values.config.redisPort }}/0"
+              value: "rediss://:$(REDIS_PASSWORD)@{{ .Values.config.redisHost }}:{{ .Values.config.redisPort }}/0"
             - name: RATE_LIMIT_PER_MIN
               value: {{ .Values.config.rateLimitPerMin | quote }}
             - name: ALLOWED_ORIGINS
@@ -76,16 +121,43 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: OPENAI_API_KEY
                   optional: true
+            # Ordered content keyring. The first key encrypts new values;
+            # remaining keys are read fallbacks during the staged rotation.
+            - name: SYNAPSE_ENCRYPTION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_ENCRYPTION_KEYS
+                  optional: true
+            # Backward-compatible single-key configuration. Production startup
+            # fails closed if neither the keyring nor legacy key is configured.
             - name: SYNAPSE_ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_ENCRYPTION_KEY
+                  optional: true
             - name: SYNAPSE_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: SYNAPSE_API_KEY
+            # Ordered versioned keyring. Empty/missing preserves legacy fallback.
+            - name: SYNAPSE_API_KEY_RECOVERY_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_API_KEY_RECOVERY_KEYS
+                  optional: true
+            # Optional legacy single-key secret: recovery fails closed if no key is configured.
+            - name: SYNAPSE_API_KEY_RECOVERY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
+                  key: SYNAPSE_API_KEY_RECOVERY_KEY
+                  optional: true
+            - name: SYNAPSE_API_KEY_RECOVERY_KEY_ID
+              value: {{ .Values.config.apiKeyRecoveryKeyId | quote }}
             - name: SYNAPSE_ALLOW_DB_FALLBACK
               value: "false"
             - name: TOKEN_BUDGET_MAX
@@ -148,11 +220,6 @@ spec:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
                   key: GEMINI_API_KEY
                   optional: true
-            - name: SYNAPSE_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "synapse-memory.fullname" .)) }}
-                  key: SYNAPSE_ENCRYPTION_KEY
             - name: SYNAPSE_API_KEY
               valueFrom:
                 secretKeyRef:

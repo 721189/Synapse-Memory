@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -167,6 +168,188 @@ class TestLiveMetrics(unittest.TestCase):
         self.assertNotIn(key, srv._METRICS_TTL)
 
 
+    def test_security_operation_metrics_use_fixed_outcomes_without_identifiers(self):
+        from synapse_memory.api import fastapi_server as srv
+
+        with srv._metrics_lock:
+            before = {
+                "erasure": dict(srv._subject_erasure_outcomes),
+                "erasure_audit": dict(srv._subject_erasure_audit_outcomes),
+                "audit_failures": srv._audit_persistence_failures,
+                "purge_batches": dict(srv._api_key_recovery_purge_batches),
+                "purged": srv._api_key_recovery_envelopes_purged_total,
+                "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
+                "last_success": srv._api_key_recovery_purge_last_success_timestamp_seconds,
+            }
+        try:
+            srv._record_subject_erasure_outcome("completed")
+            srv._record_subject_erasure_outcome("partial")
+            srv._record_subject_erasure_outcome("tenant-secret-must-not-be-a-label")
+            srv._record_subject_erasure_audit_persistence(True)
+            srv._record_subject_erasure_audit_persistence(False)
+            srv._record_audit_persistence_failure()
+            srv._record_recovery_purge_success(3)
+            srv._record_recovery_purge_failure()
+            srv._record_recovery_purge_batch_cap_reached()
+
+            metrics = self.client.get("/metrics").text
+            expected_lines = [
+                'synapse_subject_erasure_total{outcome="completed"} '
+                + str(before["erasure"]["completed"] + 1),
+                'synapse_subject_erasure_total{outcome="partial"} '
+                + str(before["erasure"]["partial"] + 1),
+                'synapse_subject_erasure_total{outcome="failed"} '
+                + str(before["erasure"]["failed"] + 1),
+                'synapse_subject_erasure_audit_persistence_total{outcome="persisted"} '
+                + str(before["erasure_audit"]["persisted"] + 1),
+                'synapse_subject_erasure_audit_persistence_total{outcome="failed"} '
+                + str(before["erasure_audit"]["failed"] + 1),
+                "synapse_audit_persistence_failures_total "
+                + str(before["audit_failures"] + 1),
+                'synapse_api_key_recovery_purge_batches_total{outcome="success"} '
+                + str(before["purge_batches"]["success"] + 1),
+                'synapse_api_key_recovery_purge_batches_total{outcome="failure"} '
+                + str(before["purge_batches"]["failure"] + 1),
+                "synapse_api_key_recovery_envelopes_purged_total "
+                + str(before["purged"] + 3),
+                "synapse_api_key_recovery_purge_batch_cap_reached_total "
+                + str(before["cap"] + 1),
+            ]
+            for expected_line in expected_lines:
+                self.assertIn(expected_line, metrics)
+            self.assertNotIn("tenant-secret-must-not-be-a-label", metrics)
+            self.assertGreater(
+                srv._api_key_recovery_purge_last_success_timestamp_seconds,
+                before["last_success"],
+            )
+        finally:
+            with srv._metrics_lock:
+                srv._subject_erasure_outcomes.clear()
+                srv._subject_erasure_outcomes.update(before["erasure"])
+                srv._subject_erasure_audit_outcomes.clear()
+                srv._subject_erasure_audit_outcomes.update(before["erasure_audit"])
+                srv._audit_persistence_failures = before["audit_failures"]
+                srv._api_key_recovery_purge_batches.clear()
+                srv._api_key_recovery_purge_batches.update(before["purge_batches"])
+                srv._api_key_recovery_envelopes_purged_total = before["purged"]
+                srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
+                srv._api_key_recovery_purge_last_success_timestamp_seconds = before["last_success"]
+
+    def test_subject_erasure_route_records_outcome_and_audit_persistence(self):
+        from synapse_memory.api import fastapi_server as srv
+
+        token, _ = security_manager.generate_api_key(
+            name="Erasure Metrics Key",
+            organization_id="org_metrics",
+            project_id="project_metrics",
+            tenant_id="tenant_metrics",
+            scopes=["memories:delete"],
+            role="developer",
+        )
+        headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_metrics"}
+
+        class SuccessfulErasureService:
+            def erase_subject(self, tenant_id, subject_id):
+                assert tenant_id == "tenant_metrics"
+                assert subject_id == "synthetic-metric-subject"
+                return {
+                    "status": "COMPLETED",
+                    "receipt": {"payload": {"receipt_id": "receipt_metrics_only"}},
+                    "receipt_hash": "a" * 64,
+                }
+
+        with srv._metrics_lock:
+            completed_before = srv._subject_erasure_outcomes["completed"]
+            audit_failure_before = srv._subject_erasure_audit_outcomes["failed"]
+
+        with patch.object(srv, "erasure_service", SuccessfulErasureService()):
+            with patch.object(
+                security_manager, "log_audit_action", return_value=False
+            ):
+                response = self.client.post(
+                    "/api/memories/erase-subject",
+                    json={"subject_id": "synthetic-metric-subject"},
+                    headers=headers,
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["status"], "COMPLETED")
+        self.assertFalse(data["operation_audit_persisted"])
+        with srv._metrics_lock:
+            self.assertEqual(
+                srv._subject_erasure_outcomes["completed"], completed_before + 1
+            )
+            self.assertEqual(
+                srv._subject_erasure_audit_outcomes["failed"],
+                audit_failure_before + 1,
+            )
+
+    def test_recovery_purge_worker_records_success_failure_and_batch_cap(self):
+        import asyncio
+        from synapse_memory.api import fastapi_server as srv
+
+        with srv._metrics_lock:
+            before = {
+                "batches": dict(srv._api_key_recovery_purge_batches),
+                "purged": srv._api_key_recovery_envelopes_purged_total,
+                "cap": srv._api_key_recovery_purge_batch_cap_reached_total,
+            }
+
+        async def execute_worker(*, failure=False, batch_cap=False):
+            stop = asyncio.Event()
+            calls = 0
+
+            async def fake_to_thread(_function, **_kwargs):
+                nonlocal calls
+                calls += 1
+                if failure:
+                    stop.set()
+                    raise RuntimeError("private backend failure marker")
+                if batch_cap:
+                    if calls == srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE:
+                        stop.set()
+                    return srv._RECOVERY_PURGE_BATCH_SIZE
+                stop.set()
+                return 4
+
+            with patch.object(srv, "_recovery_purge_stop", stop):
+                with patch.object(srv.asyncio, "to_thread", fake_to_thread):
+                    await srv._run_recovery_envelope_purge()
+            return calls
+
+        try:
+            asyncio.run(execute_worker())
+            asyncio.run(execute_worker(failure=True))
+            capped_calls = asyncio.run(execute_worker(batch_cap=True))
+            self.assertEqual(capped_calls, srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE)
+            with srv._metrics_lock:
+                self.assertEqual(
+                    srv._api_key_recovery_purge_batches["success"],
+                    before["batches"]["success"] + 1 + srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE,
+                )
+                self.assertEqual(
+                    srv._api_key_recovery_purge_batches["failure"],
+                    before["batches"]["failure"] + 1,
+                )
+                self.assertEqual(
+                    srv._api_key_recovery_envelopes_purged_total,
+                    before["purged"] + 4
+                    + srv._RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE
+                    * srv._RECOVERY_PURGE_BATCH_SIZE,
+                )
+                self.assertEqual(
+                    srv._api_key_recovery_purge_batch_cap_reached_total,
+                    before["cap"] + 1,
+                )
+        finally:
+            with srv._metrics_lock:
+                srv._api_key_recovery_purge_batches.clear()
+                srv._api_key_recovery_purge_batches.update(before["batches"])
+                srv._api_key_recovery_envelopes_purged_total = before["purged"]
+                srv._api_key_recovery_purge_batch_cap_reached_total = before["cap"]
+
+
 class TestApiKeyMinting(unittest.TestCase):
     """POST /api/auth/keys/create must actually execute.
 
@@ -176,6 +359,14 @@ class TestApiKeyMinting(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "44" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = security_manager.generate_api_key(
             name="Minting Root",
@@ -187,20 +378,241 @@ class TestApiKeyMinting(unittest.TestCase):
         )
         cls.headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_root"}
 
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
+
     def test_create_key_endpoint_mints_a_key(self):
         resp = self.client.post(
             "/api/auth/keys/create",
             json={
                 "name": "minted-child-key",
-                "organization_id": "org_root",
-                "project_id": "proj_root",
-                "tenant_id": "tenant_root",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
                 "role": "developer",
             },
-            headers=self.headers,
+            headers={**self.headers, "Idempotency-Key": "test-p1-mint-key-operation-0001"},
         )
         self.assertNotEqual(resp.status_code, 500, resp.text)
         self.assertIn(resp.status_code, (200, 201), resp.text)
+
+    def test_create_route_requires_a_valid_idempotency_key(self):
+        payload = {
+            "name": "minted-child-key-idempotency-required",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
+            "role": "developer",
+        }
+        missing = self.client.post(
+            "/api/auth/keys/create", json=payload, headers=self.headers
+        )
+        self.assertEqual(missing.status_code, 400, missing.text)
+
+        invalid = self.client.post(
+            "/api/auth/keys/create",
+            json=payload,
+            headers={**self.headers, "Idempotency-Key": "too-short"},
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+
+    def test_create_route_fails_closed_when_recovery_key_is_missing(self):
+        payload = {
+            "name": "route-missing-recovery-key-must-not-create",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
+            "role": "developer",
+        }
+        idem = "route-missing-recovery-key-operation-0001"
+        before = security_manager.list_api_keys(organization_id="org_contract")
+        with patch.dict(os.environ, {"SYNAPSE_API_KEY_RECOVERY_KEY": ""}):
+            response = self.client.post(
+                "/api/auth/keys/create",
+                json=payload,
+                headers={**self.headers, "Idempotency-Key": idem},
+            )
+        after = security_manager.list_api_keys(organization_id="org_contract")
+        self.assertEqual(response.status_code, 503, response.text)
+        before_ids = {key["key_id"] for key in before}
+        after_ids = {key["key_id"] for key in after}
+        self.assertEqual(after_ids, before_ids)
+
+    def test_api_key_lifecycle_uncertain_outcomes_are_counted_without_identifiers(self):
+        from synapse_memory.api import fastapi_server as srv
+
+        with srv._metrics_lock:
+            before = dict(srv._api_key_lifecycle_uncertain_outcomes)
+        payload = {
+            "name": "metrics-uncertain-create",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
+            "role": "developer",
+        }
+        headers = {
+            **self.headers,
+            "Idempotency-Key": "metrics-uncertain-create-operation-0001",
+        }
+        try:
+            with patch.object(
+                security_manager,
+                "create_api_key_operation",
+                side_effect=RuntimeError("synthetic lost commit acknowledgement"),
+            ):
+                response = self.client.post(
+                    "/api/auth/keys/create", json=payload, headers=headers
+                )
+            self.assertEqual(response.status_code, 503, response.text)
+            metrics = self.client.get("/metrics").text
+            for operation in ("create", "revoke", "rotate", "confirm"):
+                expected = (
+                    f'synapse_api_key_lifecycle_uncertain_outcomes_total'
+                    f'{{operation="{operation}"}} '
+                    f'{before[operation] + (1 if operation == "create" else 0)}'
+                )
+                self.assertIn(expected, metrics)
+            self.assertNotIn("metrics-uncertain-create-operation-0001", metrics)
+            with self.assertRaises(ValueError):
+                srv._record_api_key_lifecycle_uncertain_outcome("tenant-root")
+        finally:
+            with srv._metrics_lock:
+                srv._api_key_lifecycle_uncertain_outcomes.clear()
+                srv._api_key_lifecycle_uncertain_outcomes.update(before)
+
+    def test_create_route_replays_same_secret_and_rejects_payload_substitution(self):
+        headers = {
+            **self.headers,
+            "Idempotency-Key": "route-create-replay-operation-0001",
+        }
+        payload = {
+            "name": "minted-child-key-route-replay",
+            "organization_id": "org_contract",
+            "project_id": "proj_contract",
+            "tenant_id": "tenant_contract",
+            "role": "developer",
+        }
+        first = self.client.post("/api/auth/keys/create", json=payload, headers=headers)
+        replay = self.client.post("/api/auth/keys/create", json=payload, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertEqual(first_data["key_id"], replay_data["key_id"])
+        self.assertEqual(first_data["api_key"], replay_data["api_key"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+        substituted = {**payload, "name": "different-child-key-same-idempotency"}
+        conflict = self.client.post(
+            "/api/auth/keys/create", json=substituted, headers=headers
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+
+    def test_revoke_route_requires_idempotency_key_even_for_unknown_target(self):
+        response = self.client.post(
+            "/api/auth/keys/revoke",
+            json={"key_id": "key_does_not_exist_for_idempotency_test"},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+
+    def test_revoke_route_commits_one_replayed_lifecycle_operation(self):
+        created = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "route-revoke-target",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
+                "role": "developer",
+            },
+            headers={**self.headers, "Idempotency-Key": "route-revoke-create-target-0001"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        key_id = created.json()["data"]["key_id"]
+        revoke_headers = {
+            **self.headers,
+            "Idempotency-Key": "route-revoke-operation-replay-0001",
+        }
+        first = self.client.post(
+            "/api/auth/keys/revoke", json={"key_id": key_id}, headers=revoke_headers
+        )
+        replay = self.client.post(
+            "/api/auth/keys/revoke", json={"key_id": key_id}, headers=revoke_headers
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["status"], "REVOKED")
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+    def test_rotate_route_requires_idempotency_key_before_target_lookup(self):
+        response = self.client.post(
+            "/api/auth/keys/rotate",
+            json={"key_id": "key_does_not_exist_for_rotation_idempotency_test"},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+
+    def test_rotate_route_requires_replacement_proof_and_confirms_idempotently(self):
+        created = self.client.post(
+            "/api/auth/keys/create",
+            json={
+                "name": "route-rotate-target",
+                "organization_id": "org_contract",
+                "project_id": "proj_contract",
+                "tenant_id": "tenant_contract",
+                "role": "developer",
+            },
+            headers={**self.headers, "Idempotency-Key": "route-rotate-create-target-0001"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        old_key_id = created.json()["data"]["key_id"]
+        rotate_headers = {
+            **self.headers,
+            "Idempotency-Key": "route-rotate-operation-replay-0001",
+        }
+        rotate_payload = {"key_id": old_key_id}
+        first = self.client.post(
+            "/api/auth/keys/rotate", json=rotate_payload, headers=rotate_headers
+        )
+        replay = self.client.post(
+            "/api/auth/keys/rotate", json=rotate_payload, headers=rotate_headers
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        first_data = first.json()["data"]
+        replay_data = replay.json()["data"]
+        self.assertEqual(first_data["status"], "PENDING_CONFIRMATION")
+        self.assertEqual(first_data["operation_id"], replay_data["operation_id"])
+        self.assertEqual(first_data["api_key"], replay_data["api_key"])
+        self.assertFalse(first_data["replayed"])
+        self.assertTrue(replay_data["replayed"])
+
+        replacement_headers = {
+            "X-Synapse-API-Key": first_data["api_key"],
+            "X-Tenant-ID": "tenant_contract",
+        }
+        confirmation_url = (
+            "/api/auth/keys/operations/" + first_data["operation_id"] + "/confirm"
+        )
+        confirmed = self.client.post(confirmation_url, headers=replacement_headers)
+        replayed_confirmation = self.client.post(
+            confirmation_url, headers=replacement_headers
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(replayed_confirmation.status_code, 200, replayed_confirmation.text)
+        self.assertEqual(confirmed.json()["data"]["status"], "ROTATED")
+        self.assertEqual(
+            replayed_confirmation.json()["data"]["operation_id"],
+            first_data["operation_id"],
+        )
 
 
 if __name__ == "__main__":

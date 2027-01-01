@@ -40,11 +40,16 @@ GENERATED = {
     "pg_password": secrets.token_urlsafe(24),
     "admin_password": secrets.token_urlsafe(24),
     "app_password": secrets.token_urlsafe(24),
+    # PostgreSQL RLS tenant-context HMAC key, independent of encryption material.
+    "tenant_context_hmac_key": secrets.token_hex(32),
 }
 
 ENV = {
     "SYNAPSE_API_KEY": os.environ.get("SYNAPSE_API_KEY", GENERATED["api_key"]),
     "SYNAPSE_ENCRYPTION_KEY": os.environ.get("SYNAPSE_ENCRYPTION_KEY", GENERATED["encryption_key"]),
+    "SYNAPSE_TENANT_CONTEXT_HMAC_KEY": os.environ.get(
+        "SYNAPSE_TENANT_CONTEXT_HMAC_KEY", GENERATED["tenant_context_hmac_key"]
+    ),
     "POSTGRES_PASSWORD": os.environ.get("POSTGRES_PASSWORD", GENERATED["pg_password"]),
     "SYNAPSE_ADMIN_DB_PASSWORD": os.environ.get("SYNAPSE_ADMIN_DB_PASSWORD", GENERATED["admin_password"]),
     "SYNAPSE_APP_DB_PASSWORD": os.environ.get("SYNAPSE_APP_DB_PASSWORD", GENERATED["app_password"]),

@@ -1,7 +1,5 @@
 # Synapse Memory
 
-<!-- Automated fix commit -->
-
 <div align="center">
 
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
@@ -16,7 +14,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-green.svg)](https://nodejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/postgres-16%20%2B%20pgvector%20HNSW-336791.svg)](https://github.com/pgvector/pgvector)
 [![Tests](https://img.shields.io/badge/tests-unit%20%2B%20integration-blue.svg)](sdk/python/tests)
-[![Security](https://img.shields.io/badge/security-bandit%20%C2%B7%20Trivy%20%C2%B7%20TruffleHog%20clean-red.svg)](SECURITY.md)
+[![Security checks](https://img.shields.io/badge/security-checks%20in%20CI-blue.svg)](SECURITY.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 </div>
@@ -55,7 +53,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (v1.5.2) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** (v1.5.3) is a persistent, encrypted, multi-tenant memory layer that solves the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
@@ -63,8 +61,8 @@ truncation.
 
 | | |
 |---|---|
-| **Status** | SDK 1.5.2 was published to PyPI on 2026-12-07, and the official MCP Registry publisher workflow completed successfully for `io.github.721189/synapse-memory` version 1.5.2. The older 1.4.0 artifact retains its original proprietary terms. Publication and green CI are not independent production sign-off: workload-specific validation, an independent security review, and customer usage remain outstanding. |
-| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
+| **Status** | Published SDK remains 1.5.2 on PyPI (2026-12-07). Unpublished 1.5.3 integration candidate is tracked in draft PR #155; it includes subject-scoped erasure, signed receipts and transactional API-key lifecycle operations with idempotent recovery. No 1.5.3 tag or publication has been made. Independent security review and workload-specific validation remain outstanding. The older 1.4.0 artifact retains its original proprietary terms. |
+| **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK source candidate 1.5.3 (published PyPI remains 1.5.2) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
 | **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
@@ -83,7 +81,7 @@ and applications that bolt on naive "chat history" hit five hard failure modes:
 | 1 | **Retrieve relevant context at scale** | Brute-force similarity scan degrades linearly; keyword-only search misses semantic matches | Hybrid search: BM25 (PostgreSQL FTS) + HNSW vector index in parallel, fused with Reciprocal Rank Fusion (k=60) |
 | 2 | **Fit context into a finite window** | Naive truncation drops the most valuable facts for the current prompt | 0/1 Knapsack DP packs memories by `value = relevance Ã— 1000`, `weight = token_cost` â€” O(nÂ·budget) |
 | 3 | **Manage memory lifecycle** | Stale facts never die; duplicates accumulate; confidence never evolves | Ebbinghaus decay `S = R Ã— D` composition, RLAIF feedback multipliers, dual-stage dedup (Jaccard + cosine â‰¥ 0.85) |
-| 4 | **Isolate tenants** | API-level `WHERE tenant_id = ?` is one bug away from a cross-tenant data leak | PostgreSQL `FORCE ROW LEVEL SECURITY` keyed on `app.current_tenant` **plus** explicit SQL predicates â€” proven by live least-privilege role tests |
+| 4 | **Isolate tenants** | API-level `WHERE tenant_id = ?` is one bug away from a cross-tenant data leak | PostgreSQL `FORCE ROW LEVEL SECURITY` using transaction-bound HMAC tenant assertions **plus** explicit SQL predicates â€” proven by raw-SQL forgery/replay tests |
 | 5 | **Protect data at rest** | TLS protects transit only; a DB dump or leaked backup exposes everything | Fernet (AES-128-CBC + HMAC-SHA256) field-level encryption on `content`, fail-safe on key loss, keys from env/file/KMS. **Scope:** the `content_plain` search projection (and the tsvector/embedding derivatives built from it) is stored in plaintext so lexical/FTS search works â€” a DB dump or backup therefore still exposes memory text. Rely on DB access controls + volume/backup encryption for that surface, or disable the projection (`SYNAPSE_STORE_SEARCHABLE_PLAINTEXT=false`, lexical search unavailable). Details and residual-risk treatment: [SECURITY.md](SECURITY.md). |
 
 ---
@@ -169,7 +167,7 @@ sequenceDiagram
         API->>API: MERGE (confidence update, supersede chain)
     else New memory
         API->>DB: INSERT (ciphertext + embedding + tsvector)
-        DB-->>DB: RLS check via app.current_tenant
+        DB-->>DB: RLS check via transaction-bound signed tenant assertion
     end
     API-->>GW: {success: true, data: {id, status, token_cost}, request_id}
     GW-->>App: 201 Created
@@ -408,9 +406,16 @@ at which point the engine starts. No manual SQL step is needed for Compose.
 The equivalent manual step for a managed database (or before a Helm install):
 
 ```bash
-# Bootstrap credentials remain separate from the migration and runtime roles.
-export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres:<bootstrap-password>@host:5432/synapse_cognitive"
-export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin:<migration-password>@host:5432/synapse_cognitive"
+# Keep credentials out of DSNs; libpq reads this mode-0600 passfile.
+install -m 600 /dev/null "$HOME/.pgpass"
+cat > "$HOME/.pgpass" <<'EOF'
+host:5432:synapse_cognitive:postgres:<bootstrap-password>
+host:5432:synapse_cognitive:synapse_admin:<migration-password>
+host:5432:synapse_cognitive:synapse_app:<runtime-password>
+EOF
+export PGPASSFILE="$HOME/.pgpass"
+export SYNAPSE_BOOTSTRAP_DATABASE_URL="postgresql://postgres@host:5432/synapse_cognitive?sslmode=verify-full"
+export SYNAPSE_MIGRATION_DATABASE_URL="postgresql://synapse_admin@host:5432/synapse_cognitive?sslmode=verify-full"
 export SYNAPSE_API_KEY="syn_live_your_generated_key"
 export SYNAPSE_ENCRYPTION_KEY="your_generated_fernet_key"
 export SYNAPSE_ADMIN_DB_PASSWORD="<migration-password>"
@@ -534,6 +539,8 @@ kubectl create secret generic synapse-credentials \
   --from-literal=SYNAPSE_APP_DB_PASSWORD=... \
   --from-literal=GEMINI_API_KEY=... \
   --from-literal=REDIS_PASSWORD=...
+# Add SYNAPSE_API_KEY_RECOVERY_KEY from a protected secret file/manager
+# when enabling idempotent API-key create/rotate recovery.
 # If using OpenAI embeddings, supply OPENAI_API_KEY instead of GEMINI_API_KEY.
 # Do not place bootstrap or migration-role credentials in this application Secret.
 
@@ -576,12 +583,14 @@ sequenceDiagram
 ```
 
 ```bash
-DATABASE_URL=postgresql://<bootstrap-admin>@<host>/<db> python scripts/provision_db_roles.py \
+DATABASE_URL=postgresql://<bootstrap-admin>@<host>/<db>?sslmode=verify-full python scripts/provision_db_roles.py \
   --runtime-role synapse_app --admin-role synapse_admin \
   --runtime-password "$SYNAPSE_APP_DB_PASSWORD" \
   --admin-password   "$SYNAPSE_ADMIN_DB_PASSWORD"
 python scripts/provision_db_roles.py --verify-only   # must exit 0
 ```
+
+**PostgreSQL transport security:** all bootstrap, migration and runtime DSNs must use `sslmode=verify-full` in production. Configure `sslrootcert` for a private CA when needed. `sslmode=require` does not verify the server hostname. The single-host Compose profile is the documented local-only exception.
 
 ### 7.4 Version compatibility
 
@@ -608,6 +617,8 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 | Variable | Required | Description / generation |
 |---|---|---|
 | `SYNAPSE_API_KEY` | âœ… | Root API key bootstrapped on first start (hashed at rest). `python -c "import secrets; print('syn_live_'+secrets.token_hex(24))"` |
+| `SYNAPSE_API_KEY_RECOVERY_KEY` | required for API-key create/rotate recovery | 32 random bytes encoded as 64 hex characters; generate with `python -c "import secrets; print(secrets.token_hex(32))"`; store only in a secret manager. |
+| `SYNAPSE_API_KEY_RECOVERY_KEY_ID` | `v1` | Non-secret key version identifier; keep stable until all envelopes encrypted under the key are physically purged. |
 | `SYNAPSE_ENCRYPTION_KEY` | âœ… | Fernet 32-byte urlsafe-base64 data-at-rest key. `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. In prod source from KMS/Vault |
 | `POSTGRES_PASSWORD` | âœ… (Compose) | Bootstrap PostgreSQL superuser password used only to install extensions and provision roles; **not** the API runtime password |
 | `SYNAPSE_ADMIN_DB_PASSWORD` | âœ… (Compose/provisioning) | Password for the distinct non-superuser migration role (`SYNAPSE_DB_ADMIN_ROLE`); do not expose to API pods |
@@ -841,7 +852,7 @@ flowchart TD
 
 ### Known limitations (tracked in SECURITY.md)
 
-1. **RLS admin path (fixed in v1.3.0)** â€” the admin connection now bypasses RLS via `current_user = '<admin_role>'` inside the policy, not a settable GUC sentinel. The app layer remains authoritative for tenant binding (`resolve_tenant` requires an explicit tenant for admin principals). Raising `app.current_tenant` or any other `app.*` GUC can no longer bypass RLS.
+1. **Signed tenant-context RLS (schema v13)** — tenant policies call a database-owned HMAC verifier bound to tenant, database, authenticated login, backend PID and transaction ID. A raw `app.current_tenant` GUC is not an identity and cannot grant cross-tenant access. The private verifier key is unavailable to the runtime role. Explicit administrative bypass requires the authenticated migration/admin login plus the bypass flag.
 2. **Readable derivatives** â€” embeddings and `tsvector` are derived from plaintext at query time;
    field encryption covers `content`. Treat backup/volume encryption as mandatory.
 3. **Retention windows are operator policy** â€” no background hard-delete job ships; GDPR delete is

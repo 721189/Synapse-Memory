@@ -299,18 +299,19 @@ class TestSlowProviderResilience(_TempStoreTestCase):
         self.assertGreaterEqual(ingest_s, 0.15)
         self.assertLess(ingest_s, 15.0)
 
-    def test_embedding_cache_shields_repeated_queries(self) -> None:
+    def test_embedding_manager_does_not_cache_repeated_queries(self) -> None:
         provider = _SlowProvider(delay_s=0.01)
         manager = EmbeddingManager(provider)
-        text = f"repeat shield probe {uuid.uuid4().hex}"
+        text = f"repeat privacy probe {uuid.uuid4().hex}"
 
         first = manager.get_embedding(text)
         second = manager.get_embedding(text)
 
         self.assertEqual(first, second)
-        # lru_cache on get_embedding: repeated identical queries hit the
-        # cache instead of re-paying the slow provider.
-        self.assertEqual(provider.calls, 1)
+        # Repeated inputs are recomputed instead of retaining plaintext cache
+        # keys or embedding results beyond the current operation.
+        self.assertEqual(provider.calls, 2)
+        self.assertFalse(hasattr(EmbeddingManager.get_embedding, "cache_info"))
 
 
 class TestRestartDurability(_TempStoreTestCase):

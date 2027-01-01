@@ -128,13 +128,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Resolve Python runtime and integration dependencies
+      - name: Resolve base SDK runtime dependencies separately
         run: |
-          python -m pip install --upgrade pip pip-licenses
-          python -m pip install -e "sdk/python[all]"
+          python -m venv /tmp/synapse-license-core
+          /tmp/synapse-license-core/bin/python -m pip install --upgrade pip pip-licenses
+          /tmp/synapse-license-core/bin/python -m pip install -e sdk/python
           mkdir -p reports
-          pip-licenses --format=json --with-urls --from=mixed \
-            > reports/python-third-party-licenses.json
+          /tmp/synapse-license-core/bin/pip-licenses --format=json --with-urls --from=mixed \
+            > reports/python-core-licenses.json
+
+      - name: Resolve every optional runtime and development extra
+        run: |
+          python -m venv /tmp/synapse-license-all
+          /tmp/synapse-license-all/bin/python -m pip install --upgrade pip pip-licenses
+          # [all] includes local-models; mcp and dev are separate extras.
+          /tmp/synapse-license-all/bin/python -m pip install -e "sdk/python[all,mcp,dev]"
+          /tmp/synapse-license-all/bin/pip-licenses --format=json --with-urls --from=mixed \
+            > reports/python-all-extras-licenses.json
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

@@ -1,6 +1,6 @@
 # Reproducible Retrieval and Packing Benchmarks
 
-> **Current SDK baseline:** 1.5.1. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
+> **Latest published SDK baseline:** 1.5.2 (PyPI, 2026-12-07). The repository's current `main` can contain later unreleased changes; record the exact source SHA for every benchmark. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
 
 ## What CI measures
 
@@ -352,11 +352,11 @@ from the version-controlled fixture and the exact result files (this also writes
 a regenerated blind packet; compare it to the packet reviewed by the humans):
 
 ```bash
-python sdk/python/benchmark/create_blind_developer_review_packet.py \\
-  --dataset sdk/python/benchmark/semantic_packing_eval_dataset.json \\
-  --results semantic-eval-hash-baseline.json semantic-eval-neural.json \\
-  --packet-output regenerated-developer-review-packet.json \\
-  --mapping-output developer-relevance-review-key.json \\
+python sdk/python/benchmark/create_blind_developer_review_packet.py \
+  --dataset sdk/python/benchmark/semantic_packing_eval_dataset.json \
+  --results semantic-eval-hash-baseline.json semantic-eval-neural.json \
+  --packet-output regenerated-developer-review-packet.json \
+  --mapping-output developer-relevance-review-key.json \
   --max-queries 12
 ```
 
@@ -382,3 +382,17 @@ dataset.
 
 A durable record of the current LongMemEval-S run and its limitations is
 available in [the dated evaluation report](reports/longmemeval-2026-10-27.md).
+
+
+## Running the extended CI tier on a candidate branch
+
+The PR-event workflow intentionally skips the measured and semantic evaluation jobs. To run the manual full-validation tier against an exact branch, use a maintainer account with GitHub Actions permission:
+
+```bash
+gh workflow run ci.yml --repo 721189/Synapse-Memory \
+  --ref release/1.5.3-main-integration-2026-12-27 \
+  -f full_validation=true
+gh run list --repo 721189/Synapse-Memory --workflow ci.yml --branch release/1.5.3-main-integration-2026-12-27
+```
+
+Capture the resulting run ID and head SHA. Confirm that both the measured baseline and semantic evaluation jobs completed successfully, download their artifacts, and retain any skipped steps or data-provenance warnings. These synthetic and curated evaluations do not replace independent developer-query relevance judgments or production workload measurements.

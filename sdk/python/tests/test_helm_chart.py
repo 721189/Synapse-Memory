@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 CHART = os.path.join(ROOT, "deploy", "helm-chart")
 VALUES = os.path.join(CHART, "values.yaml")
 CHART_YAML = os.path.join(CHART, "Chart.yaml")
+COMPOSE = os.path.join(ROOT, "deploy", "docker-compose.yml")
 CONFIGMAP = os.path.join(CHART, "templates", "configmap.yaml")
 DEPLOYMENT = os.path.join(CHART, "templates", "deployment.yaml")
 SERVICE = os.path.join(CHART, "templates", "service.yaml")
@@ -162,6 +163,7 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.engine = engine_section(read(DEPLOYMENT))
+        cls.compose = read(COMPOSE)
 
     def test_distributed_rate_limit_env_present(self):
         for name in ("REDIS_URL", "REDIS_PASSWORD", "RATE_LIMIT_PER_MIN"):
@@ -171,16 +173,55 @@ class TestEngineEnvParityWithCompose(unittest.TestCase):
         for name in ("ALLOWED_ORIGINS", "GEMINI_API_KEY", "OPENAI_API_KEY"):
             self.assertIn(f"- name: {name}", self.engine, f"engine env missing {name}")
 
+    def test_strict_subject_attribution_matches_runtime_and_migration(self):
+        setting = (
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION="
+            "${SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION:-false}"
+        )
+        engine = self.compose.split("  synapse-memory-engine:", 1)[1].split(
+            "  db-provision:", 1
+        )[0]
+        provisioner = self.compose.split("  db-provision:", 1)[1].split(
+            "  synapse-memory-gateway:", 1
+        )[0]
+        self.assertIn(setting, engine)
+        self.assertIn(setting, provisioner)
+
     def test_migration_role_is_explicit(self):
         self.assertIn("- name: SYNAPSE_DB_ADMIN_ROLE", self.engine)
         self.assertIn("SYNAPSE_DB_ADMIN_ROLE:", read(CONFIGMAP))
         self.assertIn('dbAdminRole: "synapse_admin"', read(VALUES))
+
+    def test_api_key_recovery_keyring_env_and_secret_are_wired(self):
+        self.assertIn("- name: SYNAPSE_API_KEY_RECOVERY_KEYS", self.engine)
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEYS:", read(os.path.join(CHART, "templates", "secret.yaml")))
+        self.assertIn('apiKeyRecoveryKeys: ""', read(VALUES))
 
     def test_migrate_then_run_env_present(self):
         self.assertIn("- name: SYNAPSE_APPLY_DB_SCHEMA", self.engine)
 
     def test_db_fallback_stays_fail_closed(self):
         self.assertRegex(self.engine, r'SYNAPSE_ALLOW_DB_FALLBACK\s*\n\s*value: "false"')
+
+    def test_external_postgres_requires_verified_tls(self):
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_DB_TLS\s+value: "true"',
+        )
+        self.assertEqual(self.engine.count("- name: SYNAPSE_REQUIRE_REDIS_TLS"), 1)
+        self.assertIn("?sslmode=verify-full", self.engine)
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn("rediss://", self.engine)
+
+    def test_external_redis_requires_verified_tls(self):
+        self.assertRegex(
+            self.engine,
+            r'- name: SYNAPSE_REQUIRE_REDIS_TLS\s+value: "true"',
+        )
+        self.assertIn('value: "rediss://:', self.engine)
 
     def test_configmap_no_longer_carries_unexpandable_redis_url(self):
         # envFrom values are passed literally; a passwordless REDIS_URL in the
@@ -208,6 +249,110 @@ class TestNotesGuideOperators(unittest.TestCase):
         self.assertIn("/readiness", notes)
 
 
+class TestAPIKeyOperationRecoveryWiring(unittest.TestCase):
+    """The one-time recovery key must be injected only into the API engine."""
+
+    def test_helm_engine_reads_recovery_key_from_optional_secret(self):
+        engine = engine_section(read(DEPLOYMENT))
+        match = re.search(
+            r"- name: SYNAPSE_API_KEY_RECOVERY_KEY\n"
+            r"\s+valueFrom:\n"
+            r"\s+secretKeyRef:\n"
+            r"(?:(?!\s+- name: ).*\n)*?"
+            r"\s+key: SYNAPSE_API_KEY_RECOVERY_KEY\n"
+            r"\s+optional: true",
+            engine,
+        )
+        self.assertIsNotNone(match)
+
+    def test_helm_engine_sets_recovery_key_version(self):
+        engine = engine_section(read(DEPLOYMENT))
+        self.assertIn(".Values.config.apiKeyRecoveryKeyId", engine)
+
+    def test_helm_secret_template_contains_recovery_key(self):
+        template = read(os.path.join(CHART, "templates", "secret.yaml"))
+        self.assertIn(
+            "SYNAPSE_API_KEY_RECOVERY_KEY: {{ .Values.secrets.apiKeyRecoveryKey | quote }}",
+            template,
+        )
+
+    def test_helm_values_define_recovery_key_and_version(self):
+        values = read(VALUES)
+        self.assertRegex(values, r"(?m)^  apiKeyRecoveryKey: \"\"$")
+        self.assertRegex(values, r"(?m)^  apiKeyRecoveryKeyId: \"v1\"$")
+
+    def test_helm_notes_document_recovery_key_requirement(self):
+        notes = read(NOTES)
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEY", notes)
+        self.assertIn("config.apiKeyRecoveryKeyId", notes)
+
+    def test_compose_engine_receives_recovery_key_but_provisioner_does_not(self):
+        compose = read(COMPOSE)
+        engine = compose.split("  synapse-memory-engine:", 1)[1].split(
+            "  db-provision:", 1
+        )[0]
+        provisioner = compose.split("  db-provision:", 1)[1]
+        self.assertIn("SYNAPSE_API_KEY_RECOVERY_KEY", engine)
+        self.assertNotIn("SYNAPSE_API_KEY_RECOVERY_KEY", provisioner)
+
+
+class TestSubjectErasureKeyRingWiring(unittest.TestCase):
+    """Subject erasure keys must reach the engine without breaking generic installs."""
+    def test_optional_receipt_and_subject_keys_are_wired_as_optional_secrets(self):
+        engine = engine_section(read(DEPLOYMENT))
+        secret_names = (
+            "SYNAPSE_SUBJECT_REF_KEYS",
+            "SYNAPSE_SUBJECT_TOMBSTONE_KEY",
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID",
+            "SYNAPSE_ERASURE_SIGNING_KEY",
+            "SYNAPSE_ERASURE_VERIFY_KEYS",
+        )
+        for name in secret_names:
+            with self.subTest(name=name):
+                match = re.search(
+                    r"- name: " + re.escape(name) + r"\n"
+                    r"\s+valueFrom:\n"
+                    r"\s+secretKeyRef:\n"
+                    r"(?:(?!\s+- name: ).*\n)*?"
+                    r"\s+key: " + re.escape(name) + r"\n"
+                    r"\s+optional: true",
+                    engine,
+                )
+                self.assertIsNotNone(
+                    match, f"{name} must be an optional Secret key for the engine"
+                )
+
+    def test_helm_secret_template_exposes_subject_erasure_keys(self):
+        secret_template = read(os.path.join(CHART, "templates", "secret.yaml"))
+        for name in (
+            "SYNAPSE_SUBJECT_REF_KEYS",
+            "SYNAPSE_SUBJECT_TOMBSTONE_KEY",
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID",
+            "SYNAPSE_ERASURE_SIGNING_KEY",
+            "SYNAPSE_ERASURE_VERIFY_KEYS",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name + ":", secret_template)
+
+    def test_helm_values_define_subject_erasure_secret_inputs(self):
+        values = read(VALUES)
+        for name in (
+            "subjectRefKeys",
+            "subjectTombstoneKey",
+            "erasureSigningKeyId",
+            "erasureSigningKey",
+            "erasureVerifyKeys",
+        ):
+            with self.subTest(name=name):
+                self.assertRegex(values, r"(?m)^  " + re.escape(name) + r": \"\"$")
+
+    def test_subject_ref_current_version_is_empty_when_keyring_is_not_configured(self):
+        configmap = read(CONFIGMAP)
+        self.assertIn(
+            'SYNAPSE_SUBJECT_REF_CURRENT_VERSION: {{ .Values.config.subjectRefCurrentVersion | default "" | quote }}',
+            configmap,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
-

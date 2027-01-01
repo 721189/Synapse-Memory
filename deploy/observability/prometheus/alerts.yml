@@ -1,0 +1,105 @@
+# Security and operational alert rules for Synapse Memory.
+# These rules use only fixed, low-cardinality labels emitted by the engine.
+groups:
+  - name: synapse-security-readiness
+    interval: 15s
+    rules:
+      - alert: SynapseEngineScrapeDown
+        expr: up{job="synapse-memory-engine"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Synapse engine metrics endpoint is unavailable"
+          description: "Prometheus has failed to scrape the engine for at least two minutes on {{ $labels.instance }}. Check engine readiness, the private network and scrape target configuration."
+
+      - alert: SynapseDatabasePoolNearCapacity
+        expr: (synapse_db_pool_size > 0) and ((synapse_db_pool_in_use / synapse_db_pool_size) >= 0.9)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection pool is near capacity"
+          description: "At least 90% of the configured database pool has been checked out for five minutes on {{ $labels.instance }}. Inspect query latency, leaked connections and database availability before increasing pool limits."
+
+      - alert: SynapseEngineServerErrorRateHigh
+        expr: |
+          (
+            sum by (job, instance) (rate(synapse_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum by (job, instance) (rate(synapse_requests_total[5m])), 0.1)
+          ) > 0.05
+          and
+          sum by (job, instance) (rate(synapse_requests_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Synapse engine 5xx rate is elevated"
+          description: "More than 5% of requests have returned 5xx responses for five minutes, with more than one request per second on {{ $labels.instance }}. Check readiness, auth-audit persistence, database health and recent deployment changes."
+
+      - alert: SynapseSubjectErasurePartialOrFailed
+        expr: increase(synapse_subject_erasure_total{outcome=~"partial|failed"}[15m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Subject erasure did not complete cleanly"
+          description: "A partial or failed subject-erasure operation was recorded on {{ $labels.instance }}. Inspect the signed receipt and every configured target before making a deletion claim."
+
+      - alert: SynapseErasureAuditPersistenceFailed
+        expr: increase(synapse_subject_erasure_audit_persistence_total{outcome="failed"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Supplementary erasure audit persistence failed"
+          description: "The subject-erasure receipt may be durable while its supplementary auth-audit event was not committed. Reconcile the receipt digest and audit ledger."
+
+      - alert: SynapseAuditPersistenceFailed
+        expr: increase(synapse_audit_persistence_failures_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Fail-closed audit persistence failed"
+          description: "At least one required audit write failed on {{ $labels.instance }}. Investigate database availability and reconcile operations with unknown outcomes."
+
+      - alert: SynapseAPIKeyLifecycleOutcomeUncertain
+        expr: increase(synapse_api_key_lifecycle_uncertain_outcomes_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "API-key lifecycle operation returned an uncertain outcome"
+          description: "A create, revoke, rotate, or confirmation request returned an unavailable/unknown-outcome response on {{ $labels.instance }}. Reconcile the operation ledger and retry only with the same Idempotency-Key or operation ID."
+
+      - alert: SynapseAPIKeyRecoveryPurgeBatchFailed
+        expr: increase(synapse_api_key_recovery_purge_batches_total{outcome="failure"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "API-key recovery-envelope purge failed"
+          description: "The engine could not complete a recovery-envelope cleanup batch. Check database connectivity, function privileges and worker logs."
+
+      - alert: SynapseAPIKeyRecoveryPurgeStale
+        expr: (time() - synapse_api_key_recovery_purge_last_success_timestamp_seconds > 600) and on (job, instance) (synapse_up == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API-key recovery purge has no recent successful batch"
+          description: "No successful recovery-envelope purge batch has been recorded for more than ten minutes on {{ $labels.instance }} while the engine reports healthy."
+
+      - alert: SynapseAPIKeyRecoveryPurgeBatchCapReached
+        expr: increase(synapse_api_key_recovery_purge_batch_cap_reached_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Recovery purge cycle reached its batch cap"
+          description: "The worker processed its maximum configured number of full batches in a cycle on {{ $labels.instance }}. This is an investigation signal, not proof that expired rows remain; inspect database state and worker logs."
+
+      - alert: SynapseSecurityMetricsMissing
+        expr: (up{job="synapse-memory-engine"} == 1) unless on (job, instance) synapse_subject_erasure_total
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Synapse security metrics are missing"
+          description: "The engine is scrapeable but does not expose the subject-erasure security metric. Verify the deployed engine version and metrics endpoint."

@@ -2,6 +2,7 @@ import os
 import time
 import unittest
 from fastapi.testclient import TestClient
+from synapse_memory.core.auth import AuditPersistenceError
 from synapse_memory.api.fastapi_server import app, security_manager
 
 
@@ -19,6 +20,31 @@ class TestRequiredAuthAndGateway(unittest.TestCase):
         # Missing key on protected write endpoint should return 401/403
         response = self.client.post("/api/memories/add", json={"content": "test"})
         self.assertIn(response.status_code, [401, 403])
+
+    def test_audit_store_failure_returns_sanitized_retryable_503(self):
+        original_validate = security_manager.validate_api_key
+
+        def unavailable_audit_storage(**kwargs):
+            raise AuditPersistenceError("synthetic database outage")
+
+        security_manager.validate_api_key = unavailable_audit_storage
+        try:
+            response = self.client.get(
+                "/api/memories",
+                headers={
+                    "X-Synapse-API-Key": "synthetic-test-token",
+                    "X-Tenant-ID": "tenant_alpha",
+                },
+            )
+        finally:
+            security_manager.validate_api_key = original_validate
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["error"],
+            "Security audit storage is temporarily unavailable; request outcome may be unknown. Verify current state before retrying.",
+        )
+        self.assertNotIn("synthetic database outage", response.text)
 
     def test_anonymous_gateway_protection(self):
         # Anonymous -> /api/memories/add -> 401/403
@@ -115,8 +141,20 @@ class TestRequiredAuthAndGateway(unittest.TestCase):
             project_id="proj_test",
             tenant_id="tenant_alpha",
             scopes=["memories:read"],
-            ttl_days=-1  # Already expired
+            ttl_days=0  # Create without expiry, then expire the persisted row below.
         )
+        conn = security_manager._get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                security_manager._format_sql(
+                    "UPDATE api_keys SET expires_at = ? WHERE key_id = ?"
+                ),
+                (time.time() - 1.0, exp_rec.key_id),
+            )
+            conn.commit()
+        finally:
+            security_manager._return_connection(conn)
 
         headers = {"X-Synapse-API-Key": exp_token}
         resp = self.client.get("/api/memories", headers=headers)

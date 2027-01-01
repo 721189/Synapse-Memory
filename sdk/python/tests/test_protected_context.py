@@ -133,7 +133,8 @@ class TestProtectedRunConstraints:
         )
 
         assert response.status_code == 422, response.text
-        assert "Protected context requires" in response.json()["error"]
+        assert response.json()["error"] == "The request could not be processed."
+        assert constraint_text not in response.text
 
     def test_empty_memory_result_still_records_protected_retrieval_metadata(self):
         run_id = "protected-empty-" + uuid.uuid4().hex[:12]
@@ -218,7 +219,8 @@ class TestProtectedRunConstraints:
             )
 
         assert response.status_code == 422, response.text
-        assert "Protected context requires" in response.json()["error"]
+        assert response.json()["error"] == "The request could not be processed."
+        assert constraint_text not in response.text
 
     def test_constraint_count_and_total_text_are_bounded(self):
         too_many = [

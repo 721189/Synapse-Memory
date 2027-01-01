@@ -13,20 +13,11 @@ export interface MemoryNode {
   mediaUrl?: string;
 }
 
-export interface TelemetryLog {
-  timestamp: string;
-  query: string;
-  provider: string;
-  retrievedCount: number;
-  latencyMs: number;
-  tokenSavings: number;
-}
-
 export interface SystemStats {
   totalMemories: number;
   quarantinedCount: number;
-  avgRetrievalLatencyMs: number;
-  totalTokenSavings: number;
+  avgRetrievalLatencyMs: number | null;
+  totalTokenSavings: number | null;
 }
 
 export interface GraphCommunity {

@@ -70,6 +70,8 @@ def main() -> int:
     if "unreleased" in changelog_heading.lower():
         raise SystemExit(f"FAIL CHANGELOG.md still labels current version {sdk_version} as unreleased")
 
+    # Compare the README's source-candidate version with the SDK metadata.
+    # The published PyPI version is intentionally allowed to lag this source.
     readme_version = find(
         "README.md",
         r"\*\*Synapse Memory\*\* \(v([0-9]+\.[0-9]+\.[0-9]+)\)",

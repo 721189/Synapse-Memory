@@ -1,6 +1,8 @@
 # Synapse Memory API Contract
 
-**Engine version:** 1.5.1 — **HTTP API compat:** v1
+**Published Python SDK:** 1.5.2 (PyPI, 2026-12-07) — **HTTP API compat:** v1
+**Unpublished source candidate:** 1.5.3 (draft PR #155). Current source may contain changes absent from the 1.5.2 wheel.
+**Deployment images:** Compose/Helm defaults remain engine/gateway v1.3.1; SDK, HTTP API compatibility, images and Helm chart use independent version tracks.
 **Base URL:** `http://<host>:8008` (engine); the gateway proxies `/api/*` to it.
 **Auth:** `X-Synapse-API-Key` header (or `Authorization: Bearer <key>`) on all
 endpoints except the unauthenticated telemetry probes (`/liveness`, `/readiness`,
@@ -37,21 +39,26 @@ compatibility shims returning identical envelopes.
 | `DELETE /api/memories/{memory_id}` | `memories:delete` | Ownership enforced |
 | `POST /api/memories/clear` | `memories:delete` | Real `deleted_count`; audited |
 | `POST /api/security/gdpr-delete` | `memories:delete` | Right-to-erasure; audited |
-| `POST /api/security/scrub` (+ alias) | `memories:read` | PII scrubber |
-| `POST /api/auth/keys/create` | `admin` | Secret returned once |
-| `GET /api/auth/keys` | `admin` | Never exposes secrets |
-| `POST /api/auth/keys/revoke` | `admin` | Immediate effect |
-| `POST /api/auth/keys/rotate` | `admin` | Revoke old + issue new |
-| `GET /api/auth/audit` | `admin` | `limit` capped at 200 |
-| `GET /api/auth/audit/export` | `admin` | `limit` capped at 20000 |
-| `POST /api/auth/audit/prune` | `admin` | Body `{"older_than_days": 90}` |
+| `POST /api/security/scrub` (+ alias) | `memories:read` | Best-effort regex-v2 pattern masking; not full DLP |
+| `POST /api/auth/keys/create` | `auth:keys:create` | Requires `Idempotency-Key`; durable operation/audit; same-key retry recovers the same one-time secret for up to 24 hours |
+| `GET /api/auth/keys` | `auth:keys:list` | Never exposes secrets; workspace admins see their project+tenant, organization admins see their organization, platform admins see deployment-wide keys |
+| `POST /api/auth/keys/revoke` | `auth:keys:revoke` | Requires `Idempotency-Key`; mutation and audit are atomic; target must be within caller visibility/delegation ceiling |
+| `POST /api/auth/keys/rotate` | `auth:keys:rotate` | Requires `Idempotency-Key`; prepares a replacement and leaves old key active until proof-of-possession confirmation |
+| `POST /api/auth/keys/operations/{operation_id}/confirm` | Authenticated replacement key | Confirms rotation; caller must present the exact replacement credential; commits old-key revocation plus confirmation audit |
+| `GET /api/auth/audit` | `security:audit:read` | Tenant-scoped; `limit` capped at 200 |
+| `GET /api/auth/audit/export` | `security:audit:export` | Tenant-scoped; `limit` capped at 20000 |
+| `POST /api/auth/audit/prune` | `security:audit:prune` | Tenant-scoped retention; prune and audit event commit together; body `{"older_than_days": 90}` |
 
-Tenant resolution: non-admin principals are bound to their own `tenant_id` —
-a mismatch is HTTP 403 `"Tenant mismatch."`. Admin principals must pass an
-explicit `tenant_id` for cross-tenant ops (HTTP 400 otherwise). A dev-open
-bypass exists ONLY for a fully unconfigured local setup (not production, no
-`SYNAPSE_API_KEY`, no keys provisioned); once any auth is configured,
-anonymous requests are 403.
+Authorization compatibility: the legacy `admin` scope is a memory-domain
+capability only; it does not grant API-key management or audit access. The
+legacy `security:audit` grant is recognized only for the canonical
+`org_root` + `proj_root` platform-root binding and does not grant global
+audit visibility. Global audit read/export/prune requires a system principal.
+Tenant resolution remains bound to the caller's authorized tenant selection;
+cross-tenant selectors are rejected unless the principal is explicitly
+authorized for that operation. A dev-open bypass exists ONLY for a fully
+unconfigured local setup (not production, no `SYNAPSE_API_KEY`, no keys
+provisioned); once any auth is configured, anonymous requests are 403.
 
 ## Agent run traces and retrieval provenance
 
@@ -76,7 +83,7 @@ The Node/React dashboard exposes a metadata-only run inspector through the gatew
 
 Event sequence numbers are assigned transactionally per run. Duplicate event IDs are accepted only when the persisted event fields match; conflicting reuse returns HTTP 409. Missing runs return 404; invalid payloads return 422; database failures return 503. Event listing defaults to 100 and caps at 500; run listing defaults to 50 and caps at 100. The API rate limiter uses a normalized run-route bucket so arbitrary run IDs do not create unlimited rate-limit entries.
 
-On PostgreSQL, agent_runs and agent_run_events have ENABLE/FORCE RLS policies tied to app.current_tenant; every SQL operation also includes an explicit tenant predicate. SQLite uses tenant predicates in every operation. Schema migration v6 creates these tables. Apply migrations before booting a least-privilege PostgreSQL runtime role.
+On PostgreSQL, memories, agent_runs, agent_run_events, erasure receipt tables, and subject-erasure tombstones have ENABLE/FORCE RLS policies that call the transaction-bound HMAC verifier. The app.current_tenant GUC alone is not trusted; the signed assertion is bound to the database, session login, backend PID, transaction ID, and tenant. SQLite uses tenant predicates in every operation. Apply schema migration v13 and configure SYNAPSE_TENANT_CONTEXT_HMAC_KEY before enabling a least-privilege PostgreSQL runtime role.
 
 ## Telemetry (no auth)
 
@@ -95,13 +102,21 @@ Service telemetry: `storage_backend`, `hnsw_enabled`, `row_level_security`
 `auth_engine`. HTTP 503 when the DB is offline.
 
 ### GET /metrics
-Prometheus text: `synapse_requests_total{path,status}`,
-`synapse_request_latency_seconds{path,quantile}` (+ sum/count),
-`synapse_auth_failures_total`, `synapse_rate_limit_rejections_total`,
-`synapse_ingest_total{outcome}`, `synapse_retrieval_total{outcome}`,
-`synapse_retrieval_candidates`, `synapse_context_tokens_packed`,
-`synapse_memories_total{backend}`, `synapse_db_pool_in_use/size`,
-`synapse_rate_limit_backend{backend}`, `synapse_up`. All values live.
+Prometheus text includes request/latency, auth, rate-limit, ingest/retrieval,
+memory and pool metrics, plus security-operation health signals:
+`synapse_subject_erasure_total{outcome}`,
+`synapse_subject_erasure_audit_persistence_total{outcome}`,
+`synapse_audit_persistence_failures_total`,
+`synapse_api_key_lifecycle_uncertain_outcomes_total{operation}`,
+`synapse_api_key_recovery_purge_batches_total{outcome}`,
+`synapse_api_key_recovery_envelopes_purged_total`,
+`synapse_api_key_recovery_purge_batch_cap_reached_total`, and
+`synapse_api_key_recovery_purge_last_success_timestamp_seconds`.
+Security counters use fixed outcome labels and expose no tenant, subject, key,
+receipt, request or exception identifiers. Metrics are process-local and reset
+on restart; scrape every engine replica separately. A purge batch-cap hit means
+the worker used all configured batches in one cycle and should be investigated;
+it does not prove that rows remain.
 
 ## Memory operations
 
@@ -153,7 +168,10 @@ Response `data`: `{tenant_id, ingested, results: [{id, status, token_cost}]}`.
 Scope: `memories:delete`. Ownership enforced — a principal cannot delete
 another tenant's node. Optional `tenant_id` query param.
 Response `data`: `{status: "DELETED", id}`. Idempotent: success envelope even
-when the row did not exist.
+when the row did not exist. A subject-attributed row is not eligible for this
+generic hard-delete path; it returns HTTP 409 and must be removed through
+`POST /api/memories/erase-subject` so trace evidence and erasure evidence are
+handled together.
 
 ### POST /api/memories/{memory_id}/retract
 Scope: `memories:delete`. Body: `{"reason":"source_corrected"}`, where the
@@ -165,7 +183,9 @@ Response `data`: `{id, status: "RETRACTED"|"ALREADY_RETRACTED", retracted_at, re
 ### POST /api/memories/clear
 Scope: `memories:delete`. Optional body `{"tenant_id": ...}`.
 Response `data`: `{status: "CLEARED", tenant_id, deleted_count}` — the real
-affected-row count. Audited as `MEMORIES_CLEAR`.
+affected-row count. Audited as `MEMORIES_CLEAR`. Returns HTTP 409 without
+deleting anything if the selected scope contains subject-attributed rows;
+complete subject erasure for those subjects first.
 
 ## Retrieval
 
@@ -225,49 +245,88 @@ Response: `{id, feedback_status: "PROCESSED", old_confidence,
 new_confidence, tenant_id}`.
 
 
-## Enterprise security — scope `admin` on all
+## Enterprise security — operation-specific scopes
 
 ### POST /api/auth/keys/create
-Issues an API key; the secret `api_key` is returned **once** at creation.
-`name` (1–128 chars, required). Optional: `organization_id` / `project_id`
-(id pattern, ≤128 chars, default `org_default` / `proj_default`),
-`tenant_id` (id pattern or `"*"`, default `"default"`),
-`scopes` (default `["memories:read","memories:write"]`, 1–16 items),
-`role` (`admin|developer|service|viewer`, default `developer`),
-`ttl_days` (1–3650, default 365).
-Response: `{status: "CREATED", api_key, key_id, name, scopes, tenant_id,
-expires_at}`.
+Required scope: `auth:keys:create`. Requires an `Idempotency-Key` header (16–200
+printable characters). Issues an API key; the secret `api_key` is returned only
+for the original operation or an exact retry within the 24-hour recovery window.
+`name` (1–128 chars, required).
+Optional: `organization_id`, `project_id`, and `tenant_id` (omitted values
+inherit the caller's bindings); `scopes` (default
+`["memories:read","memories:write"]`, 1–16 items); `role` (canonical roles:
+`platform_admin`, `organization_admin`, `workspace_admin`, `developer`,
+`service`, `viewer`; default `developer`); `ttl_days` (1–3650, default
+365). The legacy `admin` role remains schema-compatible for a clear denial,
+but cannot be assigned. Wildcard tenant bindings (`tenant_id="*"`) may only
+be issued by platform administrators. Existing wildcard-bound non-platform
+keys are not grandfathered: all requests are denied, including requests that
+omit the tenant selector; denials are attributed to the caller's organization,
+never the global `*` tenant partition. Operators must rotate or revoke those credentials
+before upgrading.
+Response: `{status: "CREATED", operation_id, replayed, api_key, key_id, name, scopes, tenant_id, expires_at}`.
 
 ### GET /api/auth/keys
-Key metadata only — never secrets. Organization-scoped unless `org_root`.
+Required scope: `auth:keys:list`. Key metadata only — never secrets.
+Workspace administrators see only keys in their project+tenant; organization
+administrators see keys within their organization; platform administrators
+may list deployment-wide keys.
 
 ### POST /api/auth/keys/revoke
-Body `{key_id}` (1–128 chars). Immediate effect.
-Response: `{status: "REVOKED"|"NOT_FOUND", key_id}`.
+Required scope: `auth:keys:revoke`. Requires an `Idempotency-Key` header and
+body `{key_id}` (1–128 chars). Only visible targets whose role/scopes are
+within the caller's delegation ceiling may be revoked. The key-state change,
+operation record and audit row commit together; an exact retry returns the
+same operation result. A missing/invisible target returns `NOT_FOUND` and
+records the attempt without exposing whether an out-of-scope key exists.
+Response for a visible target: `{status: "REVOKED"|"ALREADY_REVOKED", operation_id, replayed, key_id}`;
+not-found response: `{status: "NOT_FOUND", key_id}`.
 
 ### POST /api/auth/keys/rotate
-Body `{key_id}`. Revokes the old key, issues a new one with the same metadata
-(zero-downtime rotation; non-idempotent — each call issues a fresh secret).
-Response: `{status: "ROTATED", old_key_id, api_key, key_id, expires_at}`.
+Required scope: `auth:keys:rotate`. Body `{key_id}`. The target must be
+visible and within the caller's delegation ceiling. The request requires an
+`Idempotency-Key` and prepares a replacement with the same effective role,
+scopes and bindings. Prepare leaves the original key active and returns
+`{status: "PENDING_CONFIRMATION", operation_id, replayed, old_key_id, api_key, key_id, expires_at}`.
+
+After securely receiving the replacement credential, authenticate with it and
+call `POST /api/auth/keys/operations/{operation_id}/confirm`. The confirmation
+transaction verifies the exact replacement key ID/hash, revokes the original
+key and records the confirmation audit event. Duplicate confirmation is
+idempotent. Retry a lost prepare response with the same idempotency key and
+identical request to recover the same replacement credential for up to 24
+hours; a different request with that key returns 409. An unconfirmed
+replacement expires after at most 24 hours while the original key remains
+active. Confirmation response: `{status: "ROTATED", operation_id, old_key_id, key_id}` (where `key_id` is the replacement key).
+
+Recovery expiry is enforced immediately by the API. A bounded background worker purges expired encrypted envelopes at startup and every five minutes (up to 1,000 per cycle); during an engine outage or larger backlog, physical deletion may occur later. Do not rotate the recovery key until all outstanding ciphertext has been purged.
 
 ### GET /api/auth/audit
-Tenant-scoped audit trail, `limit` capped at 200. Response: `{audit_logs}`.
+Required scope: `security:audit:read`. Tenant-scoped audit trail;
+`limit` capped at 200. Global audit reads require a system principal.
+Response: `{audit_logs}`.
 
 ### GET /api/auth/audit/export
-SIEM-ready export. Params: `since` (float timestamp), `limit` (capped 20000).
+Required scope: `security:audit:export`. SIEM-ready tenant-scoped export.
+Params: `since` (float timestamp), `limit` (capped 20000). Global audit
+exports require a system principal.
 Response: `{audit_logs, exported}`.
 
 ### POST /api/auth/audit/prune
-Body `{"older_than_days": 90}` (must be a number). Audited itself as
+Required scope: `security:audit:prune`. Tenant-scoped retention.
+Body `{"older_than_days": 90}` (must be finite and in range). Global audit
+retention requires a system principal. The operation is itself audited as
 `AUDIT_RETENTION_PRUNE`. Response: `{deleted, older_than_days}`.
 
 ## Security utilities
 
 ### POST /api/security/scrub (alias: /api/security/scrub-pii)
-Scope: `memories:read`. Body `{"text": "..."}` (400 when missing). Returns
+Scope: `memories:read`. Body `{"text": "..." }` (400 when missing). Returns
 `{detectedPII, scrubbedText, redactionCount, encryptionCMEK}` without echoing
-raw sensitive input. Redacts emails, phones, cloud API keys, SSNs, cards,
-Aadhaar groups, and India PANs.
+raw sensitive input. Uses best-effort regex-v2 pattern masking for emails,
+phones, cloud API keys, SSNs, cards, Aadhaar groups, and India PANs. This is
+not full data-loss prevention (DLP); patterns can miss or over-mask content
+and must not be treated as a complete sensitive-data detector.
 
 ### POST /api/security/gdpr-delete
 Scope: `memories:delete`. Body `{"tenant_id" | "tenantId": ...}`. Deletes
@@ -288,12 +347,17 @@ audit_logged: true}`.
   Redis sorted-set window when `REDIS_URL` is set, per-process otherwise.
   429 envelope: `{"success": false, "error": "Rate limit exceeded. Retry after
   60s.", "request_id": "..."}`.
-- **Idempotency** — safe to retry: `DELETE` is idempotent; bulk ingest skips
-  blanks; feedback recomputes from stored confidence; only key rotation is
-  non-idempotent (rotate once, then distribute).
-- **Retry guidance** — retry 429 (after 60s) and 503 (backoff); do NOT
-  blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to trace
-  gateway → engine.
+- **Idempotency** — `DELETE` is idempotent; bulk ingest skips blanks; feedback
+  recomputes from stored confidence. API-key create, revoke and rotation
+  preparation require an `Idempotency-Key`; reuse the same value and request
+  after uncertain outcomes. Rotation confirmation is keyed by operation ID
+  and authenticated by the exact replacement credential.
+- **Retry guidance** — retry 429 (after 60s) and infrastructure 503
+  responses with backoff. A fail-closed audit write can return 503 after an
+  earlier memory mutation has already committed; its response states that the
+  outcome may be unknown. Inspect current state before retrying that operation.
+  Do NOT blind-retry 400/403/404/413/422 (permanent). Pass `X-Request-ID` to
+  trace gateway → engine.
 - **Error taxonomy** — 400 bad request · 401/403 auth (generic message) ·
   404 unknown id · 413 bulk oversize · 422 schema violation · 429 rate limit ·
   503 DB unavailable. No stack traces or credentials in error payloads.

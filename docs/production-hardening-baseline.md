@@ -1,6 +1,6 @@
 # Production-Hardening Baseline Report
 
-> **Current-status correction — 2026-10-27:** the Python SDK `synapse-memory-engine==1.3.1` is published on PyPI after its release workflow passed package build, metadata/version checks, a fresh-environment install, and trusted publishing. This is not a production sign-off: workload-specific validation, independent security review, and real customer usage remain outstanding. The sections below retain historical hardening evidence and should not be read as proof that every current deployment topology is production-ready.
+> **Current source-status correction — 2026-12-27:** the latest published Python SDK is `synapse-memory-engine==1.5.2` (PyPI, 2026-12-07, Apache 2.0). The current `main` source is later than that wheel and includes post-publication audit/gateway changes that are not automatically present in the published artifact. The current schema is v7. The default Compose/Helm engine and gateway image tags remain v1.3.1 (Helm chart 0.3.0 / appVersion 1.3.1). This document's test counts, branch/commit identifiers and hardening steps are a **historical October 2026 baseline**, not a current test report or deployment sign-off. Workload-specific validation, independent security review, and customer usage remain outstanding.
 
 - Branch: `production-hardening`
 - Commits: `576f05b` (base) → `996dfc6` (P0) → `93e44c3` (P1/P2 batch)
@@ -46,7 +46,7 @@
 | Layer | Protection | Notes |
 |---|---|---|
 | Volume / managed Postgres encryption | Protects everything at rest (ciphertext, embeddings, tsvector) | Must be enabled by operator; verify with provider |
-| Field-level (`content` Fernet) | Authoritative content unreadable without `SYNAPSE_ENCRYPTION_KEY` | Key via env/file-mount/KMS; never logged/returned; rotation via re-encryption sweep (see `docs/backup-recovery.md`) |
+| Field-level (`content` Fernet) | Authoritative content unreadable without `SYNAPSE_ENCRYPTION_KEY` | Key via env/file-mount/KMS; never logged/returned. An in-place data-key re-encryption command is not implemented; see `docs/backup-recovery.md`. |
 | Searchable derivatives | `content_plain`, `search_vector` tsvector, `embedding` HNSW remain readable by design | Required for BM25 + vector search; do NOT claim "all stored data encrypted" |
 | Key loss | Reads raise `RuntimeError`, fail safe | Backup must include key custody; unrecoverable without key |
 
@@ -71,5 +71,5 @@
 
 ## Historical CI status
 
-The green results below refer to the historical finalization run from October 2026 and must not be used as a current badge. The latest main run reviewed on 2026-10-27 is recorded in the status correction at the top of this document. Current CI and a fresh-start deployment smoke are release gates.
+The green results below refer to the historical finalization run from October 2026 and must not be used as a current badge. The October 2026 main-run reference belongs to the historical report only. It is not the current CI state. Use the exact GitHub Actions run for the commit under review and require a fresh-start deployment smoke before release.
 

@@ -17,10 +17,13 @@ import os
 import tempfile
 import time
 import unittest
+import secrets
+from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from synapse_memory.api.fastapi_server import app, security_manager
+from synapse_memory.api.fastapi_server import app, security_manager, resolve_tenant
 from synapse_memory.core.auth import (
     APIKeyRecord,
     scope_satisfied,
@@ -35,6 +38,14 @@ def _mint(**kwargs):
 class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.recovery_patch = patch.dict(
+            os.environ,
+            {
+                "SYNAPSE_API_KEY_RECOVERY_KEY": "33" * 32,
+                "SYNAPSE_API_KEY_RECOVERY_KEY_ID": "test-v1",
+            },
+        )
+        cls.recovery_patch.start()
         cls.client = TestClient(app)
         token, _ = _mint(
             name="workspace admin",
@@ -53,6 +64,10 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
         cls.token = token
         cls.headers = {"X-Synapse-API-Key": token, "X-Tenant-ID": "tenant_ws1"}
 
+    @classmethod
+    def tearDownClass(cls):
+        cls.recovery_patch.stop()
+
     def _create(self, **payload):
         body = {
             "name": "child-key",
@@ -61,12 +76,17 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
             "tenant_id": "tenant_ws1",
         }
         body.update(payload)
-        return self.client.post("/api/auth/keys/create", json=body, headers=self.headers)
+        headers = dict(self.headers)
+        headers["Idempotency-Key"] = "test-f01-" + secrets.token_hex(16)
+        return self.client.post("/api/auth/keys/create", json=body, headers=headers)
 
     def test_cannot_mint_legacy_admin_role(self):
         resp = self._create(role="admin")
         self.assertEqual(resp.status_code, 403, resp.text)
-        self.assertIn("not assignable", resp.text)
+        self.assertEqual(
+            resp.json()["error"],
+            "Insufficient authority for this API-key operation.",
+        )
 
     def test_cannot_mint_admin_scope(self):
         resp = self._create(scopes=["admin"])
@@ -78,6 +98,26 @@ class TestWorkspaceAdminCannotEscalate(unittest.TestCase):
 
     def test_cannot_escalate_to_platform_admin(self):
         resp = self._create(role="platform_admin")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_another_organization(self):
+        resp = self._create(organization_id="org_other", tenant_id="tenant_ws1")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_system_organization(self):
+        resp = self._create(
+            organization_id="org_system",
+            project_id="proj_root",
+            tenant_id="tenant_ws1",
+        )
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_wildcard_tenant_binding(self):
+        resp = self._create(tenant_id="*")
+        self.assertEqual(resp.status_code, 403, resp.text)
+
+    def test_cannot_mint_into_another_project(self):
+        resp = self._create(project_id="proj_other")
         self.assertEqual(resp.status_code, 403, resp.text)
 
     def test_legitimate_delegation_still_works(self):
@@ -161,7 +201,7 @@ class TestLegacyRawAdminRoleIsNotPrivileged(unittest.TestCase):
 
 
 class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
-    """A "*" binding is the ONLY way to span tenants without platform_admin."""
+    """Only canonical platform_admin principals may select across tenants."""
 
     def _record(self, tenant, role="developer"):
         return APIKeyRecord(
@@ -179,10 +219,17 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
             last_used_at=None,
         )
 
-    def test_wildcard_binding_may_select_any_tenant(self):
+    def test_wildcard_binding_cannot_select_other_tenants(self):
         wildcard = self._record("*")
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_b"))
-        self.assertTrue(tenant_selection_allowed(wildcard, "tenant_c"))
+        self.assertFalse(tenant_selection_allowed(wildcard, None))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_b"))
+        self.assertFalse(tenant_selection_allowed(wildcard, "tenant_c"))
+
+    def test_wildcard_without_selector_is_forbidden(self):
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 403)
 
     def test_ordinary_binding_stays_inside_its_tenant(self):
         scoped = self._record("tenant_a")
@@ -193,6 +240,66 @@ class TestWildcardTenantIsExplicitOnly(unittest.TestCase):
         wildcard = self._record("*")
         self.assertFalse(scope_satisfied(wildcard, "auth:keys:create"))
         self.assertFalse(scope_satisfied(wildcard, "security:audit"))
+
+    def test_wildcard_request_is_forbidden_for_non_platform_principal(self):
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, "tenant_b")
+        self.assertEqual(caught.exception.status_code, 403)
+
+    def test_platform_admin_must_select_a_concrete_tenant(self):
+        platform = APIKeyRecord(
+            key_id="platform-wildcard-selector",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(platform, "*")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    def test_platform_admin_must_select_a_tenant_when_header_is_missing(self):
+        platform = APIKeyRecord(
+            key_id="platform-missing-tenant",
+            key_hash="",
+            name="platform",
+            organization_id="org_root",
+            project_id="proj_root",
+            tenant_id="*",
+            scopes=["memories:read"],
+            role="platform_admin",
+            is_active=True,
+            expires_at=None,
+            created_at=1.0,
+            last_used_at=None,
+        )
+        for requested_tenant in (None, ""):
+            with self.subTest(requested_tenant=requested_tenant):
+                with self.assertRaises(HTTPException) as caught:
+                    resolve_tenant(platform, requested_tenant)
+                self.assertEqual(caught.exception.status_code, 400)
+
+    def test_wildcard_selector_itself_is_not_a_concrete_tenant(self):
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, "*")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    def test_wildcard_request_requires_an_explicit_tenant(self):
+        from fastapi import HTTPException
+
+        wildcard = self._record("*")
+        with self.assertRaises(HTTPException) as caught:
+            resolve_tenant(wildcard, None)
+        self.assertEqual(caught.exception.status_code, 403)
 
 
 if __name__ == "__main__":

@@ -105,6 +105,17 @@ jobs:
           print(f"fresh install OK: {dist_name}=={installed} (import synapse_memory from {origin})")
           PY
 
+      - name: Verify erasure receipt verifier from the exact release wheel
+        run: |
+          set -euo pipefail
+          VERIFIER="/tmp/fresh-env/bin/synapse-memory-verify-erasure-receipt"
+          test -x "$VERIFIER" || {
+            echo "::error::Erasure receipt verifier console script is missing from the built wheel."
+            exit 1
+          }
+          "$VERIFIER" --help
+          echo "OK: erasure receipt verifier is installed and its CLI starts from the release wheel."
+
       - name: Verify MCP stdio launch from the exact release wheel
         env:
           SYNAPSE_API_KEY: mcp-release-smoke-test

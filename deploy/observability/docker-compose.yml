@@ -3,18 +3,9 @@ version: '3.8'
 # Observability stack (Prometheus + Grafana) for Synapse Memory.
 #
 # Usage:
-#   1. Start the main stack first (creates the `synapse-internal` network):
-#        docker compose -f deploy/docker-compose.yml up -d
-#   2. Then start monitoring:
-#        docker compose -f deploy/observability/docker-compose.yml up -d
-#
-# Grafana is then available at http://localhost:3001 (admin / admin by default)
-# with the "Synapse Memory" dashboard auto-provisioned.
-#
-# NOTE: the main compose file declares its network as `synapse-internal`. Docker
-# Compose prefixes it with the project name by default (e.g. `synapsememory_synapse-internal`).
-# If `synapse-internal` below does not resolve, set the same project name for both
-# compose files (e.g. `docker compose -p synapse ...`) or adjust the external name.
+#   1. Start the main stack using deploy/.env (creates the named shared network).
+#   2. Set GRAFANA_ADMIN_PASSWORD and start this file with the same env file.
+# Ports bind to localhost by default; use an authenticated TLS ingress for remote access.
 
 services:
   prometheus:
@@ -27,9 +18,10 @@ services:
       - "--storage.tsdb.retention.time=15d"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - synapse-prometheus-data:/prometheus
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     networks:
       - synapse-internal
 
@@ -39,7 +31,7 @@ services:
     restart: unless-stopped
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD before starting Grafana}
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_AUTH_ANONYMOUS_ENABLED=false
     volumes:
@@ -47,7 +39,7 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
       - synapse-grafana-data:/var/lib/grafana
     ports:
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     depends_on:
       - prometheus
     networks:
@@ -56,6 +48,7 @@ services:
 networks:
   synapse-internal:
     external: true
+    name: ${SYNAPSE_NETWORK_NAME:-synapse-internal}
 
 volumes:
   synapse-prometheus-data:

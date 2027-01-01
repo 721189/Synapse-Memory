@@ -12,7 +12,8 @@
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:gateway-security": "tsx --test readiness.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -38,5 +39,8 @@
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "vite": "^8.4.6"
+  },
+  "overrides": {
+    "ws": "8.23.4"
   }
 }

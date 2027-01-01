@@ -1,5 +1,6 @@
 import sys
 import os
+import asyncio
 import time
 import datetime
 import hashlib
@@ -12,13 +13,16 @@ from typing import List, Dict, Any, Optional, Tuple, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import uvicorn
 from fastapi import FastAPI, HTTPException, status, Header, Request, Depends, Path
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 # Adjust path to enable absolute imports when running as standalone script
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from synapse_memory.core.sqlite_db import SQLiteMemoryStore
+from synapse_memory.core.exceptions import SubjectErasureRequiredError
 from synapse_memory.core.pgvector_db import PGVectorMemoryStore
+from synapse_memory.core.runtime_config import parse_bool_env, resolve_apply_db_schema
 from synapse_memory.core.embedder import SynapseEmbedder
 from synapse_memory.core.memory_manager import (
     DEFAULT_MAX_RECORD_LIMIT, MemoryManager, estimate_token_cost_upper_bound,
@@ -32,17 +36,96 @@ from synapse_memory.core.observability import log_exception_summary
 from synapse_memory.core.run_trace_store import (
     RunTraceStore, RunTraceError, RunNotFoundError, RunConflictError,
 )
+from synapse_memory.compliance.subject_reference import SubjectReferenceKeyring
+from synapse_memory.compliance.erasure_receipt import ErasureReceiptSigner
+from synapse_memory.compliance.erasure_service import SubjectErasureService, ErasureOperationError
 from synapse_memory.core.auth import (
     SecurityManager,
     APIKeyRecord,
+    AuditPersistenceError,
+    APIKeyOperationConflict,
+    APIKeyOperationRecoveryExpired,
     can_create_api_key,
     can_assign_memory_trust,
+    effective_role,
     is_platform_admin,
     tenant_selection_allowed,
 )
 
 logger = logging.getLogger("SynapseGateway")
 logging.basicConfig(level=logging.INFO)
+
+
+def _validate_subject_identifier(value: str) -> str:
+    """Reject identifiers that cannot be safely and consistently HMAC-derived."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    try:
+        encoded = value.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("subject_id must be valid UTF-8 text") from exc
+    if len(encoded) > 1024 or b"\x00" in encoded:
+        raise ValueError("subject_id must be non-empty UTF-8 text of at most 1024 bytes")
+    return value
+
+
+# Subject-level association is opt-in and requires durable, explicitly managed
+# HMAC key material. A partial/invalid configuration aborts startup rather than
+# silently disabling subject tracking.
+_subject_ref_configured = bool(
+    os.environ.get("SYNAPSE_SUBJECT_REF_KEYS")
+    or os.environ.get("SYNAPSE_SUBJECT_REF_CURRENT_VERSION")
+)
+subject_ref_keyring: Optional[SubjectReferenceKeyring] = None
+if _subject_ref_configured:
+    try:
+        subject_ref_keyring = SubjectReferenceKeyring.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid subject-reference key configuration.") from exc
+
+# Strict attribution is an explicit deployment boundary. Generic Synapse
+# deployments remain backward-compatible; DPDP-covered deployments reject
+# unclassified API ingestion and must have durable subject/tombstone keys.
+REQUIRE_SUBJECT_ATTRIBUTION = parse_bool_env(
+    "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION", default=False
+)
+# Receipt signing is separately configured and uses a distinct Ed25519 key.
+_signing_configured = bool(
+    os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY_ID")
+    or os.environ.get("SYNAPSE_ERASURE_SIGNING_KEY")
+)
+erasure_receipt_signer: Optional[ErasureReceiptSigner] = None
+if _signing_configured:
+    try:
+        erasure_receipt_signer = ErasureReceiptSigner.from_env()
+    except Exception as exc:
+        raise RuntimeError("Invalid erasure receipt signing-key configuration.") from exc
+
+
+def _validate_subject_attribution_configuration(
+    required: bool,
+    keyring: Optional[SubjectReferenceKeyring],
+    signer: Optional[ErasureReceiptSigner],
+) -> None:
+    """Fail startup rather than run a strict-attribution deployment incompletely."""
+    if not required:
+        return
+    if keyring is None:
+        raise RuntimeError(
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+            "SYNAPSE_SUBJECT_REF_KEYS, SYNAPSE_SUBJECT_REF_CURRENT_VERSION, "
+            "and SYNAPSE_SUBJECT_TOMBSTONE_KEY."
+        )
+    if signer is None:
+        raise RuntimeError(
+            "SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=true requires "
+            "SYNAPSE_ERASURE_SIGNING_KEY_ID and SYNAPSE_ERASURE_SIGNING_KEY."
+        )
+
+
+_validate_subject_attribution_configuration(
+    REQUIRE_SUBJECT_ATTRIBUTION, subject_ref_keyring, erasure_receipt_signer
+)
 
 # Detect Canonical Database Storage Backend
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
@@ -59,13 +142,15 @@ FAIL_CLOSED_DB = bool(DATABASE_URL) and not ALLOW_DB_FALLBACK
 # Gate demo/simulated routes (infrastructure fantasy metrics, licensing toy).
 # Production deployments MUST set ENABLE_DEMO_ROUTES=false.
 ENABLE_DEMO_ROUTES = os.environ.get("ENABLE_DEMO_ROUTES", "false" if IS_PRODUCTION else "true").lower() == "true"
-# Schema ownership topology. true (default) = the engine creates/upgrades its own
-# schema (single-role local/dev). false = "migrate-then-run": DDL + migrations are
-# performed ahead of start-up by the migration role, and the engine connects as a
-# least-privilege DML-only runtime role (scripts/provision_db_roles.py). Required
-# when the runtime role is a NON-owner without BYPASSRLS, because such a role
-# cannot execute DDL.
-APPLY_DB_SCHEMA = os.environ.get("SYNAPSE_APPLY_DB_SCHEMA", "true").lower() == "true"
+# Schema ownership topology. Local development defaults to single-role
+# bootstrap; production PostgreSQL always defaults to migrate-then-run and rejects
+# an explicit in-process schema bootstrap to keep the API away from the admin DSN.
+APPLY_DB_SCHEMA = resolve_apply_db_schema(
+    os.environ.get("SYNAPSE_APPLY_DB_SCHEMA"),
+    is_production=IS_PRODUCTION,
+    has_database_url=bool(DATABASE_URL),
+    storage_backend=STORAGE_BACKEND,
+)
 
 # Security & Distributed Identity Engine
 # When SYNAPSE_APPLY_DB_SCHEMA=false (least-privilege production topology), the
@@ -74,7 +159,7 @@ APPLY_DB_SCHEMA = os.environ.get("SYNAPSE_APPLY_DB_SCHEMA", "true").lower() == "
 security_manager = SecurityManager(
     db_path=SQLITE_DB_PATH,
     connection_string=DATABASE_URL if (DATABASE_URL and STORAGE_BACKEND in ["pgvector", "auto"]) else None,
-    fail_closed=FAIL_CLOSED_DB or (IS_PRODUCTION and bool(DATABASE_URL)),
+    fail_closed=FAIL_CLOSED_DB or IS_PRODUCTION,
     validate_schema_only=not APPLY_DB_SCHEMA,
 )
 
@@ -117,8 +202,47 @@ else:
     store = SQLiteMemoryStore(SQLITE_DB_PATH)
     ACTIVE_BACKEND = "sqlite"
 
-manager = MemoryManager(store=store, embedder=embedder, max_record_limit=DEFAULT_MAX_RECORD_LIMIT)
-run_trace_store = RunTraceStore(store)
+erasure_service = (
+    SubjectErasureService(store, subject_ref_keyring, erasure_receipt_signer)
+    if subject_ref_keyring is not None and erasure_receipt_signer is not None
+    else None
+)
+manager = MemoryManager(
+    store=store,
+    embedder=embedder,
+    max_record_limit=DEFAULT_MAX_RECORD_LIMIT,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+    subject_erasure_service=erasure_service,
+)
+
+
+def _verify_subject_erasure_key_binding(tenant_id: str) -> None:
+    """Reject subject-attributed API operations if stable key history changed."""
+    if erasure_service is None:
+        return
+    try:
+        manager.verify_subject_key_binding(tenant_id)
+    except ErasureOperationError as exc:
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before accepting "
+                    "subject-attributed operations."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The durable subject-erasure key check is unavailable.",
+        ) from exc
+
+
+run_trace_store = RunTraceStore(
+    store,
+    require_subject_attribution=REQUIRE_SUBJECT_ATTRIBUTION,
+    validate_retrieval_evidence=erasure_service is not None,
+)
 logger.info(
     f"MemoryManager capacity limit: {manager.max_record_limit} records "
     f"(override with SYNAPSE_MAX_RECORD_LIMIT; historical default is 50)"
@@ -169,6 +293,67 @@ _retrieval_errors = 0
 _auth_failures = 0
 _last_candidate_count = 0
 _last_packed_tokens = 0
+# Security-operation counters deliberately use fixed outcome labels only. Never
+# attach tenant, subject, receipt, key, request, or exception identifiers.
+_subject_erasure_outcomes = {"completed": 0, "partial": 0, "failed": 0}
+_subject_erasure_audit_outcomes = {"persisted": 0, "failed": 0}
+_audit_persistence_failures = 0
+_api_key_lifecycle_uncertain_outcomes = {
+    "create": 0, "revoke": 0, "rotate": 0, "confirm": 0,
+}
+_api_key_recovery_purge_batches = {"success": 0, "failure": 0}
+_api_key_recovery_envelopes_purged_total = 0
+_api_key_recovery_purge_batch_cap_reached_total = 0
+_api_key_recovery_purge_last_success_timestamp_seconds = 0.0
+
+
+def _record_subject_erasure_outcome(outcome: str) -> None:
+    label = (
+        outcome
+        if isinstance(outcome, str) and outcome in _subject_erasure_outcomes
+        else "failed"
+    )
+    with _metrics_lock:
+        _subject_erasure_outcomes[label] += 1
+
+
+def _record_subject_erasure_audit_persistence(persisted: bool) -> None:
+    label = "persisted" if persisted else "failed"
+    with _metrics_lock:
+        _subject_erasure_audit_outcomes[label] += 1
+
+
+def _record_audit_persistence_failure() -> None:
+    global _audit_persistence_failures
+    with _metrics_lock:
+        _audit_persistence_failures += 1
+
+
+def _record_api_key_lifecycle_uncertain_outcome(operation: str) -> None:
+    if operation not in _api_key_lifecycle_uncertain_outcomes:
+        raise ValueError("unsupported API-key lifecycle operation metric label")
+    with _metrics_lock:
+        _api_key_lifecycle_uncertain_outcomes[operation] += 1
+
+
+def _record_recovery_purge_success(purged: int) -> None:
+    global _api_key_recovery_envelopes_purged_total
+    global _api_key_recovery_purge_last_success_timestamp_seconds
+    with _metrics_lock:
+        _api_key_recovery_purge_batches["success"] += 1
+        _api_key_recovery_envelopes_purged_total += max(0, int(purged))
+        _api_key_recovery_purge_last_success_timestamp_seconds = time.time()
+
+
+def _record_recovery_purge_failure() -> None:
+    with _metrics_lock:
+        _api_key_recovery_purge_batches["failure"] += 1
+
+
+def _record_recovery_purge_batch_cap_reached() -> None:
+    global _api_key_recovery_purge_batch_cap_reached_total
+    with _metrics_lock:
+        _api_key_recovery_purge_batch_cap_reached_total += 1
 
 
 def _record_request(path: str, status: int, latency_s: float) -> None:
@@ -246,15 +431,27 @@ def _rate_limit_principal(request: Request) -> str:
 app = FastAPI(
     title="SynapseMemory Enterprise Cognitive Gateway",
     description="Sovereign Active Long-Term Memory & Context Budgeting REST API with Multi-Tenancy and Database-Level RLS.",
-    version="1.5.2"
+    version="1.5.3"
 )
+
+
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def _safe_request_id(request: Request) -> str:
+    """Accept only bounded opaque request IDs; never reflect arbitrary headers."""
+    import uuid as _uuid
+
+    candidate = request.headers.get("X-Request-ID", "")
+    if _REQUEST_ID_PATTERN.fullmatch(candidate):
+        return candidate
+    return f"req_{_uuid.uuid4().hex[:12]}"
 
 
 @app.middleware("http")
 async def add_request_id_and_rate_limit(request: Request, call_next):  # type: ignore
-    import uuid as _uuid
-
-    request_id = request.headers.get("X-Request-ID") or f"req_{_uuid.uuid4().hex[:12]}"
+    request_id = _safe_request_id(request)
+    request.state.request_id = request_id
     start = time.time()
     # Rate-limit only mutating + heavy retrieval endpoints
     if request.url.path.startswith(("/ingest", "/api/memories", "/query", "/api/retrieval", "/api/agent-runs")):
@@ -284,13 +481,94 @@ async def add_request_id_and_rate_limit(request: Request, call_next):  # type: i
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):  # type: ignore
     """Shape HTTPException into the canonical error envelope with request_id."""
-    import uuid as _uuid
     from fastapi.responses import JSONResponse
 
-    request_id = request.headers.get("X-Request-ID") or f"req_{_uuid.uuid4().hex[:12]}"
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
     return JSONResponse(
         status_code=exc.status_code,
         content={"success": False, "error": exc.detail, "request_id": request_id},
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(AuditPersistenceError)
+async def audit_persistence_exception_handler(
+    request: Request, exc: AuditPersistenceError
+):  # type: ignore
+    """Translate strict audit-store failures into a safe retryable 503 response."""
+    from fastapi.responses import JSONResponse
+
+    _record_audit_persistence_failure()
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    logger.warning(
+        "Audit persistence unavailable request_id=%s error_type=%s",
+        request_id,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "success": False,
+            "error": "Security audit storage is temporarily unavailable; request outcome may be unknown. Verify current state before retrying.",
+            "request_id": request_id,
+        },
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):  # type: ignore
+    """Return a generic 500 envelope without reflecting internal exception data."""
+    from fastapi.responses import JSONResponse
+
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    logger.error(
+        "Unhandled API exception request_id=%s error_type=%s",
+        request_id,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "success": False,
+            "error": "Internal server error.",
+            "request_id": request_id,
+        },
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(
+    request: Request, exc: RequestValidationError
+):  # type: ignore
+    """Return validation locations/types without echoing rejected input values."""
+    from fastapi.responses import JSONResponse
+
+    request_id = getattr(request.state, "request_id", None) or _safe_request_id(request)
+    safe_errors = []
+    for error in exc.errors():
+        safe_location: list[int | str] = []
+        for part in error.get("loc", ())[:8]:
+            if isinstance(part, int) and not isinstance(part, bool):
+                safe_location.append(part)
+            elif isinstance(part, str) and _REQUEST_ID_PATTERN.fullmatch(part):
+                safe_location.append(part)
+            else:
+                safe_location.append("?")
+        error_type = error.get("type", "validation_error")
+        if not isinstance(error_type, str) or not _REQUEST_ID_PATTERN.fullmatch(error_type):
+            error_type = "validation_error"
+        safe_errors.append({"loc": safe_location, "type": error_type})
+
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "success": False,
+            "error": "Request validation failed.",
+            "details": safe_errors,
+            "request_id": request_id,
+        },
         headers={"X-Request-ID": request_id},
     )
 
@@ -306,15 +584,95 @@ app.add_middleware(
 )
 
 
-@app.on_event("shutdown")
-def _flush_audit_on_shutdown() -> None:
-    """Flush buffered audit rows on graceful shutdown (F-13).
+_RECOVERY_PURGE_INTERVAL_SECONDS = 300
+_RECOVERY_PURGE_BATCH_SIZE = 100
+_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE = 10
+_recovery_purge_task: Optional[asyncio.Task] = None
+_recovery_purge_stop: Optional[asyncio.Event] = None
 
-    Without this, a clean container stop still loses the pending audit batch;
-    abrupt SIGKILL remains a documented residual risk (see SECURITY.md).
+
+async def _run_recovery_envelope_purge() -> None:
+    """Periodically purge expired one-time credential envelopes.
+
+    The bounded database operation is idempotent and safe across replicas.
+    PostgreSQL uses its signed system-scope SECURITY DEFINER function; SQLite
+    uses a single immediate transaction. Failed cycles are logged by exception
+    type only and retried at the next interval.
     """
+    stop = _recovery_purge_stop
+    if stop is None:
+        return
+    while not stop.is_set():
+        for batch_index in range(_RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE):
+            if stop.is_set():
+                break
+            try:
+                purged = await asyncio.to_thread(
+                    security_manager.purge_expired_api_key_recovery_secrets,
+                    batch_size=_RECOVERY_PURGE_BATCH_SIZE,
+                )
+            except Exception as exc:  # pragma: no cover - backend outage path
+                _record_recovery_purge_failure()
+                logger.warning(
+                    "API-key recovery-envelope purge failed (%s).",
+                    type(exc).__name__,
+                )
+                break
+            _record_recovery_purge_success(purged)
+            if purged:
+                logger.info(
+                    "Purged %s expired API-key recovery envelope(s).", purged
+                )
+            if purged < _RECOVERY_PURGE_BATCH_SIZE:
+                break
+            if batch_index + 1 == _RECOVERY_PURGE_MAX_BATCHES_PER_CYCLE:
+                # A full cycle at its cap may indicate cleanup backlog. This is
+                # a signal to investigate, not proof that rows remain.
+                _record_recovery_purge_batch_cap_reached()
+        try:
+            await asyncio.wait_for(
+                stop.wait(), timeout=_RECOVERY_PURGE_INTERVAL_SECONDS
+            )
+        except asyncio.TimeoutError:
+            continue
+
+
+@app.on_event("startup")
+async def _start_recovery_envelope_purge() -> None:
+    """Start the bounded expiry worker once per engine process."""
+    global _recovery_purge_task, _recovery_purge_stop
+    if _recovery_purge_task is not None and not _recovery_purge_task.done():
+        return
+    _recovery_purge_stop = asyncio.Event()
+    _recovery_purge_task = asyncio.create_task(
+        _run_recovery_envelope_purge(),
+        name="synapse-api-key-recovery-envelope-purge",
+    )
+
+
+@app.on_event("shutdown")
+async def _flush_audit_on_shutdown() -> None:
+    """Stop maintenance and flush buffered audit rows on graceful shutdown.
+
+    Abrupt SIGKILL remains a documented residual risk (see SECURITY.md).
+    """
+    global _recovery_purge_task, _recovery_purge_stop
+    if _recovery_purge_stop is not None:
+        _recovery_purge_stop.set()
+    if _recovery_purge_task is not None:
+        try:
+            await _recovery_purge_task
+        except asyncio.CancelledError:  # pragma: no cover - shutdown race
+            pass
+        except Exception as exc:  # pragma: no cover - shutdown must continue
+            logger.warning(
+                "API-key recovery-envelope worker stopped with error (%s).",
+                type(exc).__name__,
+            )
+        _recovery_purge_task = None
+        _recovery_purge_stop = None
     try:
-        security_manager.close()
+        await asyncio.to_thread(security_manager.close)
     except Exception:  # pragma: no cover - shutdown must never raise
         pass
 
@@ -341,7 +699,7 @@ def require_scope(scope: str):
         # The moment any auth is configured, anonymous requests are denied (403).
         # Short-circuited so authenticated requests never hit the keys table.
         if not token:
-            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or len(security_manager.list_api_keys()) > 0
+            auth_configured = bool(os.environ.get("SYNAPSE_API_KEY")) or security_manager.has_api_keys()
             if not IS_PRODUCTION and not auth_configured:
                 return APIKeyRecord(
                     key_id="key_dev_open",
@@ -395,6 +753,11 @@ def resolve_tenant(
     delegated workspace key can never operate on another tenant by asking.
     """
     if is_platform_admin(principal):
+        if requested_tenant == "*":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Platform administrators must select a concrete tenant ID."
+            )
         if requested_tenant:
             return requested_tenant
         if principal.tenant_id not in ("*", ""):
@@ -402,6 +765,12 @@ def resolve_tenant(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit tenant_id is required for admin cross-tenant operations."
+        )
+
+    if requested_tenant == "*":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A wildcard is not a concrete tenant ID."
         )
 
     if not tenant_selection_allowed(principal, requested_tenant):
@@ -424,7 +793,9 @@ def envelope(data: Any, request: Optional[Request] = None) -> Dict[str, Any]:
     """
     rid = ""
     if request is not None:
-        rid = request.headers.get("X-Request-ID", "")
+        # Use the middleware-validated ID for both success and error envelopes.
+        # Never reflect the raw caller header from a successful endpoint.
+        rid = getattr(request.state, "request_id", None) or _safe_request_id(request)
     return {"success": True, "data": data, "request_id": rid}
 
 
@@ -452,12 +823,35 @@ class IngestRequest(SynapseAPIModel):
     valid_from: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     valid_until: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     trust_level: Literal["unverified", "low", "medium", "high", "authoritative"] = "unverified"
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier; never persisted")
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
 
     @model_validator(mode="after")
     def validate_provenance_window(self):
         if self.valid_from is not None and self.valid_until is not None and self.valid_until <= self.valid_from:
             raise ValueError("valid_until must be later than valid_from")
         return self
+
+
+class SubjectErasureRequest(SynapseAPIModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    subject_id: str = Field(
+        ..., min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; processed transiently and never persisted",
+    )
+    tenant_id: Optional[str] = Field(
+        None, alias="tenantId", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_\-\.]+$",
+    )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: str) -> str:
+        return _validate_subject_identifier(value)
 
 
 class IngestResponse(SynapseAPIModel):
@@ -490,6 +884,13 @@ class QueryRequest(SynapseAPIModel):
     max_token_budget: int = Field(1500, ge=50, le=8000, description="Max token window allowed for context packing", alias="maxTokens")
     category: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$", description="Optional category filter")
     tenant_id: Optional[str] = Field(None, alias="tenantId", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$", description="Target tenant ID")
+    subject_id: Optional[str] = Field(None, min_length=1, max_length=1024, description="Opaque external data-subject identifier for retrieval isolation")
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
+
     as_of: Optional[float] = Field(None, ge=0, allow_inf_nan=False, alias="asOf", description="Evaluate temporal validity at this Unix timestamp")
     run_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$", description="Optionally attach this retrieval to an active tenant-scoped agent run")
     protected_constraints: List[ProtectedConstraint] = Field(
@@ -625,9 +1026,11 @@ class FeedbackRequest(SynapseAPIModel):
 
 class CreateKeyRequest(SynapseAPIModel):
     name: str = Field(..., min_length=1, max_length=128)
-    organization_id: str = Field("org_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    project_id: str = Field("proj_default", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
-    tenant_id: str = Field("default", min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
+    # Omitted bindings inherit the caller's own boundary in the endpoint.
+    # Hard-coded global defaults silently misroute non-default organizations.
+    organization_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    project_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-\.]+$")
+    tenant_id: Optional[str] = Field(None, min_length=1, max_length=128, pattern=r"^([A-Za-z0-9_\-\.]+|\*)$")
     scopes: List[str] = Field(["memories:read", "memories:write"], min_length=1, max_length=16)
     # Accepts the canonical roles plus the legacy "admin" string. The legacy
     # string stays schema-valid so can_create_api_key() can reject it with a
@@ -644,7 +1047,121 @@ class RevokeKeyRequest(SynapseAPIModel):
     key_id: str = Field(..., min_length=1, max_length=128)
 
 
+AUTH_KEYS_LIST_SCOPE = "auth:keys:list"
 AUTH_KEYS_CREATE_SCOPE = "auth:keys:create"
+AUTH_KEYS_REVOKE_SCOPE = "auth:keys:revoke"
+AUTH_KEYS_ROTATE_SCOPE = "auth:keys:rotate"
+AUDIT_READ_SCOPE = "security:audit:read"
+AUDIT_EXPORT_SCOPE = "security:audit:export"
+AUDIT_PRUNE_SCOPE = "security:audit:prune"
+
+
+def _list_authorized_api_keys(principal: APIKeyRecord) -> List[Dict[str, Any]]:
+    """Return only keys visible inside the caller's authorization boundary."""
+    global_scope = security_manager.can_manage_global_api_keys(principal)
+    organization_id = None if global_scope else principal.organization_id
+    keys = security_manager.list_api_keys(
+        organization_id=organization_id, system_scope=global_scope
+    )
+    # Only organization/platform administrators may enumerate across
+    # workspaces. Any lower-level principal with an explicitly granted list
+    # capability remains confined to its own tenant.
+    if effective_role(principal) not in {"organization_admin", "platform_admin"}:
+        tenant_id = (principal.tenant_id or "").strip()
+        project_id = (principal.project_id or "").strip()
+        # A workspace binding is the full project + tenant pair. Filtering only
+        # by tenant_id can disclose key metadata when tenant identifiers are
+        # reused across projects in the same organization.
+        return [
+            key for key in keys
+            if (key.get("tenant_id") or "").strip() == tenant_id
+            and (key.get("project_id") or "").strip() == project_id
+        ]
+    return keys
+
+
+def _authorize_api_key_target(
+    principal: APIKeyRecord, target: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Ensure the caller could legitimately delegate the target key's authority."""
+    if effective_role(principal) != "platform_admin":
+        # Never replace missing target bindings with the caller's own values.
+        # Doing so turns malformed legacy rows into apparently in-scope targets
+        # and can let a workspace/org administrator revoke or rotate an
+        # unbound key. Platform administrators retain the explicit global
+        # recovery path for legacy rows.
+        for field, label in (
+            ("organization_id", "organization"),
+            ("project_id", "project"),
+            ("tenant_id", "tenant"),
+        ):
+            value = target.get(field)
+            if not isinstance(value, str) or not value.strip() or value.strip() == "*":
+                return False, f"Target key has a non-concrete {label} binding."
+
+    target_record = APIKeyRecord(
+        key_id=str(target.get("key_id") or ""),
+        key_hash="",
+        name=str(target.get("name") or "target"),
+        organization_id=str(target.get("organization_id") or ""),
+        project_id=str(target.get("project_id") or ""),
+        tenant_id=str(target.get("tenant_id") or ""),
+        scopes=list(target.get("scopes") or []),
+        role=str(target.get("role") or "developer"),
+        is_active=bool(target.get("is_active", True)),
+        expires_at=target.get("expires_at"),
+        created_at=float(target.get("created_at") or 0.0),
+        last_used_at=target.get("last_used_at"),
+        owner_id=target.get("owner_id"),
+    )
+    return can_create_api_key(
+        principal,
+        target_org=target_record.organization_id,
+        target_workspace=target_record.tenant_id,
+        requested_role=effective_role(target_record),
+        requested_scopes=target_record.scopes,
+    )
+
+
+def _record_api_key_lifecycle_event(
+    principal: APIKeyRecord,
+    request: Request,
+    action: str,
+    outcome: str,
+    resource: str,
+    *,
+    tenant_id: Optional[str] = None,
+) -> bool:
+    """Durably record denied/not-found key lifecycle attempts.
+
+    The audit tenant is taken from a validated explicit argument or the
+    authenticated principal. Never trust X-Tenant-ID for audit attribution.
+    Production fails closed if the event cannot be committed.
+    """
+    resource_limit = max(0, 64 - len(action) - len(outcome) - 2)
+    audit_tenant = tenant_id or principal.tenant_id or "default"
+    if audit_tenant == "*" and not security_manager.is_system_principal(principal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unscoped API-key lifecycle audit attribution is restricted to system principals.",
+        )
+    recorded = security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=audit_tenant,
+        action=action,
+        resource=resource[:resource_limit],
+        status=outcome,
+        route=request.url.path,
+        client_ip=request.client.host if request.client else None,
+        force_flush=True,
+    )
+    if not recorded and security_manager.fail_closed:
+        _record_audit_persistence_failure()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API-key lifecycle audit could not be durably recorded.",
+        )
+    return bool(recorded)
 
 
 # --- Telemetry (no auth) ---
@@ -773,7 +1290,10 @@ def list_memories(
         if total is None:
             total = len(mems)
 
-    page = mems[offset : offset + limit]
+    page = [
+        {key: value for key, value in memory.items() if key not in {"subject_ref", "tombstone_ref"}}
+        for memory in mems[offset : offset + limit]
+    ]
 
     return envelope(
         {
@@ -804,11 +1324,32 @@ def ingest_memory(
         raise HTTPException(status_code=400, detail="Content string cannot be empty.")
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if payload.subject_id is not None:
+        _verify_subject_erasure_key_binding(effective_tenant)
+    if REQUIRE_SUBJECT_ATTRIBUTION and payload.subject_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "subject_id is required because subject attribution is enforced "
+                "for this deployment."
+            ),
+        )
     if not can_assign_memory_trust(principal, payload.trust_level):
         raise HTTPException(
             status_code=403,
             detail="Elevated memory trust requires the explicit memories:trust scope.",
         )
+
+    subject_ref = None
+    tombstone_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level association is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive(effective_tenant, payload.subject_id)
+        tombstone_ref = subject_ref_keyring.derive_tombstone_ref(effective_tenant, payload.subject_id)
 
     global _ingest_success, _ingest_errors
     try:
@@ -823,7 +1364,23 @@ def ingest_memory(
             valid_from=payload.valid_from,
             valid_until=payload.valid_until,
             trust_level=payload.trust_level,
+            subject_ref=subject_ref,
+            tombstone_ref=tombstone_ref,
         )
+    except RuntimeError as exc:
+        with _metrics_lock:
+            _ingest_errors += 1
+        if str(exc) == "subject_erased":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This subject has an active erasure block; ingestion is not permitted.",
+            ) from exc
+        if str(exc) == "subject_erasure_check_unavailable":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The durable subject-erasure check is unavailable; ingestion was rejected.",
+            ) from exc
+        raise
     except Exception:
         with _metrics_lock:
             _ingest_errors += 1
@@ -840,6 +1397,75 @@ def ingest_memory(
         },
         request,
     )
+
+
+@app.post("/api/memories/erase-subject", tags=["Compliance"])
+def erase_subject_memories(
+    request: Request,
+    payload: SubjectErasureRequest,
+    principal: APIKeyRecord = Depends(require_scope("memories:delete")),
+):
+    """Delete one authenticated-tenant subject and return its signed evidence receipt."""
+    effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    if erasure_service is None:
+        _record_subject_erasure_outcome("failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure is not configured with durable HMAC and signing keys.",
+        )
+    try:
+        result = erasure_service.erase_subject(effective_tenant, payload.subject_id)
+    except ErasureOperationError as exc:
+        _record_subject_erasure_outcome("failed")
+        if exc.code == "tombstone_key_mismatch":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The configured stable tombstone key does not match this tenant's "
+                    "stored erasure history. Restore the original key before retrying."
+                ),
+            ) from exc
+        if exc.code == "receipt_persistence_failed":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Erasure outcome could not be durably recorded.",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject erasure could not be completed or verified.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The request could not be processed.") from exc
+    except Exception:
+        _record_subject_erasure_outcome("failed")
+        raise
+    erasure_status = result.get("status")
+    _record_subject_erasure_outcome(
+        erasure_status.lower()
+        if isinstance(erasure_status, str)
+        and erasure_status in {"COMPLETED", "PARTIAL"}
+        else "failed"
+    )
+    # Record the durable operation outcome separately from the authentication
+    # audit entry. Do not include the caller's raw subject identifier.
+    receipt_payload = result.get("receipt", {}).get("payload", {})
+    audit_persisted = security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id=effective_tenant,
+        action="SUBJECT_ERASURE",
+        resource=receipt_payload.get("receipt_id", "receipt_unavailable"),
+        status=result["status"],
+        route=request.url.path if request is not None else "/api/memories/erase-subject",
+        client_ip=request.client.host if request is not None and request.client else None,
+        metadata={"receipt_hash": result.get("receipt_hash")},
+        force_flush=True,
+    )
+    # This is supplementary audit logging, not part of the signed erasure
+    # transaction. Expose its commit outcome without changing a verified
+    # erasure result if the independent auth-audit store is unavailable.
+    _record_subject_erasure_audit_persistence(bool(audit_persisted))
+    result["operation_audit_persisted"] = bool(audit_persisted)
+    return envelope(result, request)
 
 
 @app.post("/query", tags=["Retrieval"])
@@ -871,9 +1497,20 @@ def query_memory(
             reserved_token_cost=protected_constraints_token_cost,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
+    subject_ref = None
+    if payload.subject_id is not None:
+        if subject_ref_keyring is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Subject-level retrieval is not configured.",
+            )
+        subject_ref = subject_ref_keyring.derive_candidates(effective_tenant, payload.subject_id)
+    # API retrieval never mixes subject-associated rows. Without a subject_id,
+    # only unclassified legacy/shared rows are eligible.
+    subject_scoped = True
     retrieval_id: Optional[str] = None
     if payload.run_id and "agent-runs:write" not in principal.scopes:
         raise HTTPException(
@@ -916,7 +1553,7 @@ def query_memory(
                     detail="Retrieval trace storage unavailable.",
                 ) from exc
             except (ValueError, TypeError) as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
         return envelope(QueryResponse(
             fused_context=protected_context_block, injected_nodes_count=0, injected_nodes=[],
@@ -939,6 +1576,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
     if not candidates:
@@ -949,6 +1588,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
         lexical_candidates = store.lexical_search(
             query=query_text,
@@ -956,6 +1597,8 @@ def query_memory(
             category=payload.category,
             tenant_id=effective_tenant,
             temporal_as_of=retrieval_as_of,
+            subject_ref=subject_ref,
+            subject_scoped=subject_scoped,
         )
 
         candidate_map = {m["id"]: m for m in dense_candidates}
@@ -969,6 +1612,7 @@ def query_memory(
         candidate_docs = [
             memory for memory in candidate_docs
             if is_retrieval_eligible(memory, retrieval_as_of)
+            and memory.get("subject_ref") in (set(subject_ref) if subject_ref is not None else {None})
         ]
 
         # Empty candidate sets still pass through packing and trace correlation.
@@ -1012,7 +1656,7 @@ def query_memory(
             reserved_token_cost=protected_constraints_token_cost,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     if payload.run_id:
         import uuid as _uuid
 
@@ -1039,6 +1683,7 @@ def query_memory(
                     scores[key] = float(value)
             item: Dict[str, Any] = {
                 "memory_id": node["id"],
+                "subject_ref": node.get("subject_ref"),
                 "rank": rank,
                 "score_components": scores,
                 "token_cost": max(0, int(node.get("token_cost", 0) or 0)),
@@ -1102,7 +1747,7 @@ def query_memory(
         except RunTraceError as exc:
             raise HTTPException(status_code=503, detail="Retrieval trace storage unavailable.") from exc
         except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
 
     global _retrieval_success, _last_candidate_count, _last_packed_tokens
     with _metrics_lock:
@@ -1127,11 +1772,16 @@ def query_memory(
     ]
     fused_context_block = "\n\n---\n\n".join(context_sections)
 
+    public_packed_nodes = [
+        {key: value for key, value in node.items() if key not in {"subject_ref", "tombstone_ref"}}
+        for node in packed_nodes
+    ]
+
     return envelope(
         {
             "fused_context": fused_context_block,
             "injected_nodes_count": len(packed_nodes),
-            "injected_nodes": packed_nodes,
+            "injected_nodes": public_packed_nodes,
             "active_storage_backend": ACTIVE_BACKEND,
             "retrieval_as_of": retrieval_as_of,
             "retrieval_id": retrieval_id,
@@ -1157,7 +1807,7 @@ def create_agent_run(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1184,11 +1834,11 @@ def append_agent_run_event(
     except RunNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Run not found for the authenticated tenant.") from exc
     except RunConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail="The request could not be processed.") from exc
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1207,7 +1857,7 @@ def list_agent_runs(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope({"runs": runs, "limit": limit, "offset": offset}, request)
 
 
@@ -1227,7 +1877,7 @@ def get_agent_run(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope(result, request)
 
 
@@ -1251,8 +1901,66 @@ def list_agent_run_events(
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
     return envelope({"run_id": run_id, "events": events, "limit": limit, "offset": offset}, request)
+
+
+def _transactional_action_audit_callback(
+    request: Request,
+    principal: APIKeyRecord,
+    tenant_id: Optional[str],
+    action: str,
+    resource: str,
+    audit_status: Any,
+):
+    """Build an action-audit writer bound to the storage mutation transaction."""
+    def _write(connection: Any, outcome: Any) -> None:
+        if ACTIVE_BACKEND == "pgvector":
+            if (
+                not getattr(security_manager, "_is_postgres", False)
+                or security_manager.connection_string != getattr(store, "connection_string", None)
+            ):
+                raise AuditPersistenceError(
+                    "Storage and action-audit database configuration does not match."
+                )
+        else:
+            if (
+                getattr(security_manager, "_is_postgres", False)
+                or getattr(store, "db_path", None) != security_manager.db_path
+                or getattr(store, "db_path", None) == ":memory:"
+            ):
+                raise AuditPersistenceError(
+                    "Storage and action-audit database configuration does not match."
+                )
+
+        status_value = audit_status(outcome) if callable(audit_status) else audit_status
+        try:
+            persisted = security_manager.log_audit_action(
+                actor_key_id=principal.key_id,
+                tenant_id=tenant_id,
+                action=action,
+                resource=resource,
+                status=status_value,
+                # Persist FastAPI's route template, not the concrete request URL,
+                # which may contain a memory or run identifier.
+                route=getattr(request.scope.get("route"), "path", "/") if request is not None else "/",
+                client_ip=request.client.host if request is not None and request.client else None,
+                force_flush=True,
+                connection=connection,
+                transaction_managed=True,
+            )
+        except AuditPersistenceError:
+            raise
+        except Exception:
+            raise AuditPersistenceError(
+                "Destructive operation audit could not be written in its storage transaction."
+            ) from None
+        if not persisted:
+            raise AuditPersistenceError(
+                "Destructive operation audit could not be written in its storage transaction."
+            )
+
+    return _write
 
 
 @app.delete("/api/agent-runs/{run_id}", tags=["Agent Reliability"])
@@ -1265,12 +1973,25 @@ def delete_agent_run(
     """Delete a run and its events for data lifecycle/retention workflows."""
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
-        deleted = run_trace_store.delete_run(effective_tenant, run_id)
+        deleted = run_trace_store.delete_run(
+            effective_tenant,
+            run_id,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "AGENT_RUN_DELETE", "agent_run",
+                lambda was_deleted: "DELETED" if was_deleted else "NOT_FOUND",
+            ),
+        )
     except RunTraceError as exc:
         raise HTTPException(status_code=503, detail="Agent trace storage unavailable.") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return envelope({"run_id": run_id, "status": "DELETED" if deleted else "NOT_FOUND"}, request)
+        raise HTTPException(status_code=422, detail="The request could not be processed.") from exc
+    return envelope({
+        "run_id": run_id,
+        "status": "DELETED" if deleted else "NOT_FOUND",
+        "scope": "agent_run_trace_only",
+        "subject_erasure_completed": False,
+        "signed_receipt_issued": False,
+    }, request)
 
 
 @app.post("/feedback", tags=["Reinforcement"])
@@ -1304,14 +2025,48 @@ def submit_feedback(
 @app.delete("/api/memories/{memory_id}", tags=["Memory Operations"])
 def delete_memory(
     request: Request,
-    memory_id: str,
+    memory_id: str = Path(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"),
     tenant_id: Optional[str] = None,
     principal: APIKeyRecord = Depends(require_scope("memories:delete"))
 ):
     """Deletes memory node by ID with tenant isolation."""
     effective_tenant = resolve_tenant(principal, tenant_id)
-    store.delete_memory(memory_id, tenant_id=effective_tenant)
-    return envelope({"status": "DELETED", "id": memory_id}, request)
+    try:
+        deleted = store.delete_memory(
+            memory_id,
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "MEMORY_ROW_DELETE", "memory",
+                lambda was_deleted: "SUCCESS" if was_deleted else "NOT_FOUND",
+            ),
+        )
+    except AuditPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory deletion could not be durably committed with its security audit.",
+        ) from exc
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Subject-attributed memories must be removed through the subject-erasure endpoint.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory deletion could not be committed.",
+        ) from exc
+    return envelope(
+        {
+            "status": "DELETED" if deleted else "NOT_FOUND",
+            "id": memory_id,
+            "scope": "memory_row_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
+        },
+        request,
+    )
 
 
 @app.post("/api/memories/{memory_id}/retract", tags=["Memory Operations"])
@@ -1326,7 +2081,12 @@ def retract_memory(
     effective_tenant = resolve_tenant(principal, tenant_id)
     try:
         changed = store.retract_memory(
-            memory_id, tenant_id=effective_tenant, reason=payload.reason,
+            memory_id,
+            tenant_id=effective_tenant,
+            reason=payload.reason,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant, "MEMORY_RETRACT", "memory", "SUCCESS",
+            ),
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Memory retraction unavailable.") from exc
@@ -1342,14 +2102,6 @@ def retract_memory(
         }, request)
 
     existing = store.get_memory_by_id(memory_id, tenant_id=effective_tenant)
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant,
-        action="MEMORY_RETRACT",
-        resource=memory_id,
-        status="SUCCESS",
-        metadata={"reason": payload.reason},
-    )
     return envelope({
         "id": memory_id,
         "status": "RETRACTED",
@@ -1367,20 +2119,39 @@ def clear_memories(
     """Flushes memory corpus for the authenticated tenant."""
     requested_tenant = payload.get("tenant_id") if payload else None
     effective_tenant = resolve_tenant(principal, requested_tenant)
-    deleted_count = store.clear_memories(tenant_id=effective_tenant)
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant or "all",
-        action="MEMORIES_CLEAR",
-        resource="memories",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted_count}
-    )
+    try:
+        deleted_count = store.clear_memories(
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant or "all", "MEMORIES_CLEAR",
+                "memories", "MEMORY_STORE_ONLY",
+            ),
+        )
+    except AuditPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be durably committed with its security audit.",
+        ) from exc
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be committed.",
+        ) from exc
     return envelope(
         {
             "status": "CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
+            "scope": "tenant_memory_store_only",
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
@@ -1393,33 +2164,63 @@ def gdpr_delete(
     principal: APIKeyRecord = Depends(require_scope("memories:delete"))
 ):
     """
-    Executes an authenticated GDPR Right to be Forgotten deletion path.
-    Performs PostgreSQL transaction DELETE on tenant memories and returns actual deleted row count.
+    Legacy tenant-wide memory-store clear retained for compatibility.
+
+    This operation is NOT subject-scoped erasure: it does not scrub trace
+    evidence, create per-subject tombstones, block re-ingestion, or issue a
+    signed subject-erasure receipt. New subject-erasure integrations must use
+    POST /api/memories/erase-subject.
     """
     requested_tenant = payload.get("tenant_id") or payload.get("tenantId")
     effective_tenant = resolve_tenant(principal, requested_tenant)
-    deleted_count = store.clear_memories(tenant_id=effective_tenant)
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=effective_tenant or "all",
-        action="GDPR_RIGHT_TO_BE_FORGOTTEN_DELETE",
-        resource="memories",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted_count}
-    )
+    try:
+        deleted_count = store.clear_memories(
+            tenant_id=effective_tenant,
+            audit_callback=_transactional_action_audit_callback(
+                request, principal, effective_tenant or "all",
+                "LEGACY_TENANT_MEMORY_CLEAR", "memories",
+                "COMPLETED_MEMORY_STORE_ONLY",
+            ),
+        )
+    except SubjectErasureRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bulk memory clearing cannot remove subject-attributed records; complete subject erasure first.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Destructive memory operation could not be committed.",
+        ) from exc
     return envelope(
         {
-            "status": "SUCCESS",
+            "status": "MEMORIES_CLEARED",
             "tenant_id": effective_tenant or "all",
             "deleted_count": deleted_count,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "audit_logged": True,
+            "subject_erasure_completed": False,
+            "trace_evidence_scrubbed": False,
+            "reingestion_blocked": False,
+            "signed_receipt_issued": False,
         },
         request,
     )
 
 
 # --- ENTERPRISE SECURITY & API KEY ENDPOINTS ---
+
+def _require_key_idempotency_key(request: Request) -> str:
+    """Require a caller-stable idempotency token for key lifecycle mutations."""
+    value = request.headers.get("Idempotency-Key")
+    try:
+        security_manager._idempotency_digest(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="A 16–200 character Idempotency-Key header is required.",
+        ) from None
+    return value
+
 
 @app.post("/api/auth/keys/create", tags=["Enterprise Security"])
 def create_api_key(
@@ -1443,7 +2244,25 @@ def create_api_key(
     # binding so a caller cannot mint a key for an org/workspace they do not own.
     target_org = (payload.organization_id or caller_org).strip() or caller_org
     target_workspace = payload.tenant_id or caller_tenant
+    target_project = payload.project_id or principal.project_id or "proj_default"
     requested_role = payload.role or "developer"
+
+    # org_root/proj_root bindings deliberately normalize to platform_admin,
+    # while other org_root projects normalize to organization_admin. Do not
+    # silently upcast a lower requested role when creating a key in this
+    # reserved namespace; the persisted role must match its effective binding.
+    if target_org == "org_root":
+        expected_root_role = (
+            "platform_admin" if target_project == "proj_root" else "organization_admin"
+        )
+        if requested_role != expected_root_role:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_CREATE", "DENIED", "request"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Requested role does not match the reserved root binding.",
+            )
 
     allowed, reason = can_create_api_key(
         principal,
@@ -1456,39 +2275,72 @@ def create_api_key(
         requested_scopes=payload.scopes,
     )
     if not allowed:
-        raise HTTPException(status_code=403, detail=reason)
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_CREATE", "DENIED", "request"
+        )
+        raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
 
-    # Defense-in-depth: still re-validate the org/project/tenant bounding via the
-    # generic hierarchy check (system principals bypass it).
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target_org,
-        requested_project=payload.project_id,
-        requested_tenant=target_workspace,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
+    # Organization admins may create keys across projects/workspaces inside
+    # their own organization. can_create_api_key has already enforced that
+    # organization boundary and the role/scope delegation ceiling. Other roles
+    # retain the full org/project/tenant hierarchy check.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target_org,
+            requested_project=target_project,
+            requested_tenant=target_workspace,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_CREATE", "DENIED", "request"
+            )
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
 
-    token, record = security_manager.generate_api_key(
-        name=payload.name,
-        organization_id=target_org,
-        project_id=payload.project_id,
-        tenant_id=target_workspace,
-        scopes=payload.scopes,
-        role=requested_role,
-        ttl_days=payload.ttl_days,
-        owner_id=principal.key_id,
-    )
+    idempotency_key = _require_key_idempotency_key(request)
+    try:
+        operation = security_manager.create_api_key_operation(
+            name=payload.name,
+            organization_id=target_org,
+            project_id=target_project,
+            tenant_id=target_workspace,
+            scopes=payload.scopes,
+            role=requested_role,
+            ttl_days=payload.ttl_days,
+            owner_id=principal.key_id,
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except APIKeyOperationRecoveryExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="Database authorization rejected the API-key operation.",
+        ) from None
+    except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("create")
+        raise HTTPException(
+            status_code=503,
+            detail="API-key creation outcome may be unknown; retry with the same Idempotency-Key to recover the original result.",
+        ) from None
 
+    result = operation["result"]
     return envelope(
         {
-            "status": "CREATED",
-            "api_key": token,
-            "key_id": record.key_id,
-            "name": record.name,
-            "scopes": record.scopes,
-            "tenant_id": record.tenant_id,
-            "expires_at": record.expires_at,
+            "status": operation["status"],
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "api_key": operation["api_key"],
+            "key_id": result["key_id"],
+            "name": result["name"],
+            "scopes": result["scopes"],
+            "tenant_id": result["tenant_id"],
+            "expires_at": result["expires_at"],
         },
         request,
     )
@@ -1497,64 +2349,141 @@ def create_api_key(
 @app.get("/api/auth/keys", tags=["Enterprise Security"])
 def list_api_keys(
     request: Request,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_LIST_SCOPE))
 ):
     """Lists registered API keys without exposing secrets."""
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
-    )
-    return envelope(
-        {"keys": security_manager.list_api_keys(organization_id=scoped_org)},
-        request,
-    )
+    return envelope({"keys": _list_authorized_api_keys(principal)}, request)
 
 
 @app.post("/api/auth/keys/revoke", tags=["Enterprise Security"])
 def revoke_api_key(
     request: Request,
     payload: RevokeKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_REVOKE_SCOPE))
 ):
     """Revokes an API key immediately.
 
     P1.1: an admin can only revoke keys it could have listed — i.e. keys inside
     its own org boundary (system principals see and manage everything).
     """
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
-    )
+    # Validate the request contract before target lookup so even a not-found
+    # revocation attempt cannot bypass the documented idempotency header.
+    idempotency_key = _require_key_idempotency_key(request)
     target = next(
-        (k for k in security_manager.list_api_keys(organization_id=scoped_org)
-         if k.get("key_id") == payload.key_id),
+        (key for key in _list_authorized_api_keys(principal)
+         if key.get("key_id") == payload.key_id),
         None,
     )
     if target is None:
         # Never leak whether a key exists outside the caller's boundary.
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "NOT_FOUND", "not_found"
+        )
         return envelope({"status": "NOT_FOUND", "key_id": payload.key_id}, request)
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=target.get("organization_id") or None,
-        requested_project=target.get("project_id") or None,
-        requested_tenant=target.get("tenant_id") or None,
+    allowed, reason = _authorize_api_key_target(principal, target)
+    if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_REVOKE", "DENIED", str(target.get("key_id") or "unknown")
+        )
+        raise HTTPException(status_code=403, detail="Insufficient authority to revoke this key.")
+    # Organization admins are bounded by _authorize_api_key_target to their
+    # own organization and may manage keys across its projects/workspaces.
+    if effective_role(principal) != "organization_admin":
+        ok, reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=target.get("organization_id") or None,
+            requested_project=target.get("project_id") or None,
+            requested_tenant=target.get("tenant_id") or None,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_REVOKE", "DENIED", payload.key_id
+            )
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
+    try:
+        operation = security_manager.revoke_api_key_operation(
+            key_id=payload.key_id,
+            organization_id=str(target.get("organization_id") or ""),
+            tenant_id=str(target.get("tenant_id") or ""),
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (RuntimeError, ValueError, PermissionError):
+        _record_api_key_lifecycle_uncertain_outcome("revoke")
+        raise HTTPException(
+            status_code=503,
+            detail="API-key revocation outcome may be unknown; retry with the same Idempotency-Key to resolve it.",
+        ) from None
+    result = operation["result"]
+    return envelope(
+        {
+            "status": result.get("status", operation["status"]),
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "key_id": payload.key_id,
+        },
+        request,
     )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
-    success = security_manager.revoke_api_key(payload.key_id)
-    return envelope({"status": "REVOKED" if success else "NOT_FOUND", "key_id": payload.key_id}, request)
+
+
+def _record_audit_access_event(
+    request: Request,
+    principal: APIKeyRecord,
+    *,
+    action: str,
+    system_scope: bool,
+) -> None:
+    """Durably attribute audit-log reads/exports before returning their contents.
+
+    The event is written after the snapshot is read, so it is intentionally not
+    part of the response that it describes. If the event cannot be committed,
+    fail closed rather than disclose audit evidence without accountability.
+    """
+    recorded = security_manager.log_audit_action(
+        actor_key_id=principal.key_id,
+        tenant_id="*" if system_scope else principal.tenant_id,
+        action=action,
+        resource="auth_audit_logs",
+        status="SUCCESS",
+        route=request.url.path,
+        client_ip=request.client.host if request.client else None,
+        force_flush=True,
+    )
+    if not recorded:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit access could not be recorded; the requested evidence was not served.",
+        )
 
 
 @app.get("/api/auth/audit", tags=["Enterprise Security"])
 def get_audit_trail(
     request: Request,
     limit: int = 50,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_READ_SCOPE))
 ):
     """Retrieves authorization audit logs."""
-    logs = security_manager.get_audit_logs(limit=min(limit, 200), tenant_id=principal.tenant_id if principal.tenant_id != "*" else None)
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit access is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
+    logs = security_manager.get_audit_logs(
+        limit=min(limit, 200),
+        tenant_id=scoped_tenant,
+        system_scope=system_scope,
+    )
+    _record_audit_access_event(
+        request, principal, action="AUDIT_READ", system_scope=system_scope
+    )
     return envelope({"audit_logs": logs}, request)
 
 
@@ -1563,18 +2492,30 @@ def export_audit_trail(
     request: Request,
     since: Optional[float] = None,
     limit: int = 5000,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_EXPORT_SCOPE))
 ):
     """Compliance export of audit records (tenant-scoped, bounded, time-ordered).
 
     Intended for archival into SIEM/object storage. Non-admins export only
     their own tenant; admins export everything via tenant wildcard.
     """
-    scoped_tenant = None if principal.tenant_id in ("*", "") else principal.tenant_id
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be a positive integer.")
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit export is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
     logs = security_manager.export_audit_logs(
         tenant_id=scoped_tenant,
         since=since,
         limit=min(limit, 20000),
+        system_scope=system_scope,
+    )
+    _record_audit_access_event(
+        request, principal, action="AUDIT_EXPORT", system_scope=system_scope
     )
     return envelope({"audit_logs": logs, "exported": len(logs)}, request)
 
@@ -1583,7 +2524,7 @@ def export_audit_trail(
 def prune_audit_trail(
     request: Request,
     payload: Optional[Dict[str, Any]] = None,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUDIT_PRUNE_SCOPE))
 ):
     """Delete audit records older than the retention window (default 90 days).
 
@@ -1591,28 +2532,46 @@ def prune_audit_trail(
     """
     days = 90.0
     if payload and payload.get("older_than_days") is not None:
+        raw_days = payload["older_than_days"]
+        if isinstance(raw_days, bool):
+            raise HTTPException(status_code=400, detail="older_than_days must be a number, not a boolean.")
         try:
-            days = float(payload["older_than_days"])
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="older_than_days must be a number.")
+            days = float(raw_days)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail="older_than_days must be a finite number.")
+    retention_seconds = days * 86400.0
+    if (
+        not math.isfinite(days)
+        or not math.isfinite(retention_seconds)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="older_than_days must be finite and within range.",
+        )
+    retention_seconds = max(0.0, retention_seconds)
     # P1.1: tenant-bound admins prune ONLY their own audit trail; only system
     # principals (env master / org_system) run a global retention pass.
-    scoped_tenant = (
-        None
-        if security_manager.is_system_principal(principal) or principal.tenant_id in ("*", "")
-        else principal.tenant_id
-    )
-    deleted = security_manager.prune_audit_logs(
-        older_than_seconds=max(0.0, days) * 86400, tenant_id=scoped_tenant
-    )
-    security_manager.log_audit_action(
-        actor_key_id=principal.key_id,
-        tenant_id=principal.tenant_id,
-        action="AUDIT_RETENTION_PRUNE",
-        resource="auth_audit_logs",
-        status="SUCCESS",
-        metadata={"deleted_count": deleted, "older_than_days": days},
-    )
+    system_scope = security_manager.is_system_principal(principal)
+    if principal.tenant_id in ("*", "") and not system_scope:
+        raise HTTPException(
+            status_code=403,
+            detail="Unscoped audit retention is restricted to system principals.",
+        )
+    scoped_tenant = None if system_scope else principal.tenant_id
+    try:
+        deleted = security_manager.prune_audit_logs(
+            older_than_seconds=retention_seconds,
+            tenant_id=scoped_tenant,
+            system_scope=system_scope,
+            actor_key_id=principal.key_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit retention could not be durably recorded; no pruning was committed.",
+        ) from None
     return envelope({"deleted": deleted, "older_than_days": days}, request)
 
 
@@ -1624,49 +2583,149 @@ class RotateKeyRequest(SynapseAPIModel):
 def rotate_api_key(
     request: Request,
     payload: RotateKeyRequest,
-    principal: APIKeyRecord = Depends(require_scope("admin"))
+    principal: APIKeyRecord = Depends(require_scope(AUTH_KEYS_ROTATE_SCOPE))
 ):
-    """Rotates an API key: revokes old, issues new with same metadata. Zero-downtime rotation.
-
-    P1.1: the target must live inside the caller's org boundary (system
-    principals manage everything) and inherit only hierarchy-compatible
-    metadata.
-    """
-    scoped_org = (
-        principal.organization_id
-        if principal.organization_id not in ("org_root", "org_system")
-        else None
-    )
-    keys = security_manager.list_api_keys(organization_id=scoped_org)
-    old = next((k for k in keys if k.get("key_id") == payload.key_id), None)
-    if not old:
-        # 404 both for missing keys and keys outside the caller's boundary.
+    """Atomically rotates a key with durable, idempotent audit evidence."""
+    idempotency_key = _require_key_idempotency_key(request)
+    keys = _list_authorized_api_keys(principal)
+    old = next((key for key in keys if key.get("key_id") == payload.key_id), None)
+    if old is None:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "NOT_FOUND", "not_found"
+        )
         raise HTTPException(status_code=404, detail="Key not found.")
-    ok, reason = security_manager.check_hierarchy(
-        principal,
-        requested_org=old.get("organization_id") or None,
-        requested_project=old.get("project_id") or None,
-        requested_tenant=old.get("tenant_id") or None,
-    )
-    if not ok:
-        raise HTTPException(status_code=403, detail=reason)
-    token, record = security_manager.generate_api_key(
-        name=old.get("name", "rotated"),
-        organization_id=old.get("organization_id", principal.organization_id),
-        project_id=old.get("project_id", "proj_default"),
-        tenant_id=old.get("tenant_id", principal.tenant_id),
-        scopes=old.get("scopes", ["memories:read", "memories:write"]),
-        role=old.get("role", "developer"),
-        ttl_days=365,
-    )
-    security_manager.revoke_api_key(payload.key_id)
+    allowed, _reason = _authorize_api_key_target(principal, old)
+    if not allowed:
+        _record_api_key_lifecycle_event(
+            principal, request, "API_KEY_ROTATE", "DENIED",
+            str(old.get("key_id") or "unknown"),
+        )
+        raise HTTPException(status_code=403, detail="Insufficient authority to rotate this key.")
+    if effective_role(principal) != "organization_admin":
+        ok, _reason = security_manager.check_hierarchy(
+            principal,
+            requested_org=old.get("organization_id") or None,
+            requested_project=old.get("project_id") or None,
+            requested_tenant=old.get("tenant_id") or None,
+        )
+        if not ok:
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "DENIED", payload.key_id
+            )
+            raise HTTPException(status_code=403, detail="Insufficient authority for this API-key operation.")
+    original_expiry = old.get("expires_at")
+    if original_expiry is not None:
+        try:
+            expiry_timestamp = float(original_expiry)
+            if not math.isfinite(expiry_timestamp):
+                raise ValueError("expiry must be finite")
+        except (TypeError, ValueError, OverflowError):
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "INVALID_EXPIRY",
+                payload.key_id, tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="The target key has an invalid expiry and cannot be rotated.",
+            ) from None
+        if expiry_timestamp <= time.time():
+            _record_api_key_lifecycle_event(
+                principal, request, "API_KEY_ROTATE", "EXPIRED",
+                payload.key_id, tenant_id=old.get("tenant_id"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="An expired API key cannot be rotated.",
+            )
+
+    try:
+        operation = security_manager.rotate_api_key_operation(
+            old=old,
+            actor_key_id=principal.key_id,
+            idempotency_key=idempotency_key,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except APIKeyOperationRecoveryExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="Database authorization rejected the API-key rotation.",
+        ) from None
+    except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("rotate")
+        raise HTTPException(
+            status_code=503,
+            detail="API-key rotation outcome may be unknown; retry with the same Idempotency-Key to recover the same replacement credential.",
+        ) from None
+    result = operation["result"]
     return envelope(
         {
-            "status": "ROTATED",
-            "old_key_id": payload.key_id,
-            "api_key": token,
-            "key_id": record.key_id,
-            "expires_at": record.expires_at,
+            "status": operation["status"],
+            "operation_id": operation["operation_id"],
+            "replayed": operation["replayed"],
+            "old_key_id": result["old_key_id"],
+            "api_key": operation["api_key"],
+            "key_id": result["key_id"],
+            "expires_at": result["expires_at"],
+        },
+        request,
+    )
+
+
+@app.post("/api/auth/keys/operations/{operation_id}/confirm", tags=["Enterprise Security"])
+def confirm_api_key_rotation(
+    request: Request,
+    operation_id: str = Path(
+        ..., min_length=35, max_length=35, pattern=r"^op_[0-9a-f]{32}$"
+    ),
+    principal: APIKeyRecord = Depends(require_scope("")),
+):
+    """Confirm rotation using the replacement key itself as proof of possession.
+
+    No extra scope is required: confirmation is bound to the exact replacement
+    key ID and hash, organization and tenant stored in the pending operation.
+    """
+    try:
+        result = security_manager.confirm_api_key_rotation_operation(
+            operation_id=operation_id,
+            replacement_key_id=principal.key_id,
+            replacement_key_hash=principal.key_hash,
+            organization_id=principal.organization_id,
+            tenant_id=principal.tenant_id,
+            route=request.url.path,
+            client_ip=request.client.host if request.client else None,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Rotation operation not found.") from None
+    except PermissionError:
+        raise HTTPException(
+            status_code=403,
+            detail="The authenticated key is not the pending replacement credential.",
+        ) from None
+    except APIKeyOperationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (RuntimeError, ValueError):
+        _record_api_key_lifecycle_uncertain_outcome("confirm")
+        raise HTTPException(
+            status_code=503,
+            detail="Rotation confirmation is unavailable; retry the same operation.",
+        ) from None
+
+    if result.get("status") == "EXPIRED":
+        raise HTTPException(
+            status_code=410,
+            detail="The replacement recovery window expired; the original key remains active.",
+        )
+    return envelope(
+        {
+            "status": result["status"],
+            "operation_id": result["operation_id"],
+            "old_key_id": result["old_key_id"],
+            "key_id": result["replacement_key_id"],
         },
         request,
     )
@@ -1676,6 +2735,15 @@ class BulkIngestItem(SynapseAPIModel):
     content: str = Field(..., min_length=1, max_length=32000)
     category: str = Field("interaction", min_length=1, max_length=64, pattern=r"^[a-z0-9_\-]+$")
     confidence: float = Field(0.95, ge=0.0, le=1.0)
+    subject_id: Optional[str] = Field(
+        None, min_length=1, max_length=1024,
+        description="Opaque external data-subject identifier; never persisted",
+    )
+
+    @field_validator("subject_id")
+    @classmethod
+    def validate_subject_identifier(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_subject_identifier(value) if value is not None else None
 
 
 class BulkIngestRequest(SynapseAPIModel):
@@ -1694,16 +2762,54 @@ def bulk_ingest(
     if total_chars > 500_000:
         raise HTTPException(status_code=413, detail="Bulk payload too large (500KB text limit).")
     effective_tenant = resolve_tenant(principal, payload.tenant_id)
-    results = []
-    for item in payload.items:
-        if not item.content.strip():
-            continue
-        mid, action, cost = manager.ingest_with_deduplication(
-            content=item.content,
-            category=item.category,
-            confidence=max(0.0, min(1.0, item.confidence)),
-            tenant_id=effective_tenant,
+    nonempty_items = [item for item in payload.items if item.content.strip()]
+    # Validate the complete batch before writing any item. Otherwise a missing
+    # subject_id late in the request could leave earlier items partially ingested
+    # while the caller receives only a 422 response.
+    if REQUIRE_SUBJECT_ATTRIBUTION and any(item.subject_id is None for item in nonempty_items):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="subject_id is required for every bulk item because subject attribution is enforced.",
         )
+    keyring = subject_ref_keyring
+    if any(item.subject_id is not None for item in nonempty_items) and keyring is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subject-level association is not configured.",
+        )
+    if any(item.subject_id is not None for item in nonempty_items):
+        _verify_subject_erasure_key_binding(effective_tenant)
+    results = []
+    for item in nonempty_items:
+        subject_ref = None
+        tombstone_ref = None
+        if item.subject_id is not None:
+            assert keyring is not None  # narrowed by the complete-batch preflight above
+            subject_ref = keyring.derive(effective_tenant, item.subject_id)
+            tombstone_ref = keyring.derive_tombstone_ref(
+                effective_tenant, item.subject_id
+            )
+        try:
+            mid, action, cost = manager.ingest_with_deduplication(
+                content=item.content,
+                category=item.category,
+                confidence=max(0.0, min(1.0, item.confidence)),
+                tenant_id=effective_tenant,
+                subject_ref=subject_ref,
+                tombstone_ref=tombstone_ref,
+            )
+        except RuntimeError as exc:
+            if str(exc) == "subject_erased":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A bulk item belongs to a subject with an active erasure block.",
+                ) from exc
+            if str(exc) == "subject_erasure_check_unavailable":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="The durable subject-erasure check is unavailable; bulk ingestion was rejected.",
+                ) from exc
+            raise
         results.append({"id": mid, "status": action, "token_cost": cost})
     return envelope({"tenant_id": effective_tenant, "ingested": len(results), "results": results}, request)
 
@@ -1754,6 +2860,37 @@ def prometheus_metrics():
             "# HELP synapse_auth_failures_total Authentication/authorization failures",
             "# TYPE synapse_auth_failures_total counter",
             f"synapse_auth_failures_total {_auth_failures}",
+            "# HELP synapse_audit_persistence_failures_total Fail-closed audit persistence failures",
+            "# TYPE synapse_audit_persistence_failures_total counter",
+            f"synapse_audit_persistence_failures_total {_audit_persistence_failures}",
+            "# HELP synapse_api_key_lifecycle_uncertain_outcomes_total API-key lifecycle requests returned an uncertain-outcome response",
+            "# TYPE synapse_api_key_lifecycle_uncertain_outcomes_total counter",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"create\"}} {_api_key_lifecycle_uncertain_outcomes['create']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"revoke\"}} {_api_key_lifecycle_uncertain_outcomes['revoke']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"rotate\"}} {_api_key_lifecycle_uncertain_outcomes['rotate']}",
+            f"synapse_api_key_lifecycle_uncertain_outcomes_total{{operation=\"confirm\"}} {_api_key_lifecycle_uncertain_outcomes['confirm']}",
+            "# HELP synapse_subject_erasure_total Subject-erasure operations by durable outcome",
+            "# TYPE synapse_subject_erasure_total counter",
+            f"synapse_subject_erasure_total{{outcome=\"completed\"}} {_subject_erasure_outcomes['completed']}",
+            f"synapse_subject_erasure_total{{outcome=\"partial\"}} {_subject_erasure_outcomes['partial']}",
+            f"synapse_subject_erasure_total{{outcome=\"failed\"}} {_subject_erasure_outcomes['failed']}",
+            "# HELP synapse_subject_erasure_audit_persistence_total Supplementary subject-erasure audit persistence outcomes",
+            "# TYPE synapse_subject_erasure_audit_persistence_total counter",
+            f"synapse_subject_erasure_audit_persistence_total{{outcome=\"persisted\"}} {_subject_erasure_audit_outcomes['persisted']}",
+            f"synapse_subject_erasure_audit_persistence_total{{outcome=\"failed\"}} {_subject_erasure_audit_outcomes['failed']}",
+            "# HELP synapse_api_key_recovery_purge_batches_total API-key recovery-envelope purge batches",
+            "# TYPE synapse_api_key_recovery_purge_batches_total counter",
+            f"synapse_api_key_recovery_purge_batches_total{{outcome=\"success\"}} {_api_key_recovery_purge_batches['success']}",
+            f"synapse_api_key_recovery_purge_batches_total{{outcome=\"failure\"}} {_api_key_recovery_purge_batches['failure']}",
+            "# HELP synapse_api_key_recovery_envelopes_purged_total Expired API-key recovery envelopes cleared",
+            "# TYPE synapse_api_key_recovery_envelopes_purged_total counter",
+            f"synapse_api_key_recovery_envelopes_purged_total {_api_key_recovery_envelopes_purged_total}",
+            "# HELP synapse_api_key_recovery_purge_batch_cap_reached_total Purge cycles that exhausted the configured batch cap",
+            "# TYPE synapse_api_key_recovery_purge_batch_cap_reached_total counter",
+            f"synapse_api_key_recovery_purge_batch_cap_reached_total {_api_key_recovery_purge_batch_cap_reached_total}",
+            "# HELP synapse_api_key_recovery_purge_last_success_timestamp_seconds Unix timestamp of the last successful purge batch",
+            "# TYPE synapse_api_key_recovery_purge_last_success_timestamp_seconds gauge",
+            f"synapse_api_key_recovery_purge_last_success_timestamp_seconds {_api_key_recovery_purge_last_success_timestamp_seconds:.3f}",
             "# HELP synapse_rate_limit_rejections_total Rate-limit 429 rejections",
             "# TYPE synapse_rate_limit_rejections_total counter",
             f"synapse_rate_limit_rejections_total {_rate_limit_rejections}",

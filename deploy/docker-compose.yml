@@ -15,12 +15,44 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
+      # Local single-host Compose PostgreSQL is on a private bridge network.
+      # Set true only when both DB endpoints are configured for verified TLS.
+      - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
+      # Bundled Redis is isolated on the private Compose bridge network.
+      - SYNAPSE_REQUIRE_REDIS_TLS=${SYNAPSE_REQUIRE_REDIS_TLS:-false}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
-      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
+      # Ordered keyring: first key encrypts; later keys decrypt during rotation.
+      # Keep the legacy single-key variable as a backward-compatible fallback.
+      - SYNAPSE_ENCRYPTION_KEYS=${SYNAPSE_ENCRYPTION_KEYS:-}
+      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:-}
+      - SYNAPSE_ENCRYPTION_KEY_B64_FILE=${SYNAPSE_ENCRYPTION_KEY_B64_FILE:-}
+      - SYNAPSE_KMS_PROVIDER=${SYNAPSE_KMS_PROVIDER:-}
+      - SYNAPSE_KMS_KEY_REF=${SYNAPSE_KMS_KEY_REF:-}
+      - SYNAPSE_KMS_REGION=${SYNAPSE_KMS_REGION:-}
+      - SYNAPSE_KMS_FIELD=${SYNAPSE_KMS_FIELD:-key}
+      - VAULT_ADDR=${VAULT_ADDR:-}
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
+      # Ordered versioned key ring: first encrypts; retained later versions
+      # decrypt unexpired operation envelopes during recovery-key rotation.
+      - SYNAPSE_API_KEY_RECOVERY_KEYS=${SYNAPSE_API_KEY_RECOVERY_KEYS:-}
+      # Legacy single-key fallback for deployments not yet using the key ring.
+      - SYNAPSE_API_KEY_RECOVERY_KEY=${SYNAPSE_API_KEY_RECOVERY_KEY:-}
+      - SYNAPSE_API_KEY_RECOVERY_KEY_ID=${SYNAPSE_API_KEY_RECOVERY_KEY_ID:-v1}
+      - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
+      # Optional subject-erasure controls. The signing private key remains in
+      # the engine process; verification keys are public and keyed by signing ID.
+      - SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=${SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION:-false}
+      - SYNAPSE_SUBJECT_REF_KEYS=${SYNAPSE_SUBJECT_REF_KEYS:-}
+      - SYNAPSE_SUBJECT_REF_CURRENT_VERSION=${SYNAPSE_SUBJECT_REF_CURRENT_VERSION:-}
+      - SYNAPSE_SUBJECT_TOMBSTONE_KEY=${SYNAPSE_SUBJECT_TOMBSTONE_KEY:-}
+      - SYNAPSE_ERASURE_SIGNING_KEY_ID=${SYNAPSE_ERASURE_SIGNING_KEY_ID:-}
+      - SYNAPSE_ERASURE_SIGNING_KEY=${SYNAPSE_ERASURE_SIGNING_KEY:-}
+      - SYNAPSE_ERASURE_VERIFY_KEYS=${SYNAPSE_ERASURE_VERIFY_KEYS:-}
       # Production topology: runtime role (DML-only, NOBYPASSRLS) for the engine.
       # Migrations run separately as SYNAPSE_DB_ADMIN_ROLE; POSTGRES_USER is only
       # the bootstrap account and must remain distinct from that migration role.
       - SYNAPSE_DB_ADMIN_ROLE=${SYNAPSE_DB_ADMIN_ROLE:-synapse_admin}
+      - SYNAPSE_DB_RUNTIME_ROLE=${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}
       - DATABASE_URL=postgresql://${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}:${SYNAPSE_APP_DB_PASSWORD:?SYNAPSE_APP_DB_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_APP_DATABASE_URL=postgresql://${SYNAPSE_DB_RUNTIME_ROLE:-synapse_app}:${SYNAPSE_APP_DB_PASSWORD:?SYNAPSE_APP_DB_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_STORAGE_BACKEND=${SYNAPSE_STORAGE_BACKEND:-pgvector}
@@ -71,12 +103,25 @@ services:
     container_name: synapse-db-provision
     restart: "no"
     environment:
+      - SYNAPSE_REQUIRE_DB_TLS=${SYNAPSE_REQUIRE_DB_TLS:-false}
+      # The strict subject-attribution policy must match the runtime engine.
+      - SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION=${SYNAPSE_REQUIRE_SUBJECT_ATTRIBUTION:-false}
       # Bootstrap DSN must remain a true superuser so it can install extensions
       # and provision roles; schema DDL then runs using the distinct migration DSN.
       - SYNAPSE_BOOTSTRAP_DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_MIGRATION_DATABASE_URL=postgresql://${SYNAPSE_DB_ADMIN_ROLE:-synapse_admin}:${SYNAPSE_ADMIN_DB_PASSWORD:?SYNAPSE_ADMIN_DB_PASSWORD is required}@postgres-pgvector:5432/${POSTGRES_DB:-synapse_cognitive}
       - SYNAPSE_API_KEY=${SYNAPSE_API_KEY:?SYNAPSE_API_KEY is required}
-      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:?SYNAPSE_ENCRYPTION_KEY is required}
+      # Use the ordered keyring for staged rotation; legacy single-key remains supported.
+      - SYNAPSE_ENCRYPTION_KEYS=${SYNAPSE_ENCRYPTION_KEYS:-}
+      - SYNAPSE_ENCRYPTION_KEY=${SYNAPSE_ENCRYPTION_KEY:-}
+      - SYNAPSE_ENCRYPTION_KEY_B64_FILE=${SYNAPSE_ENCRYPTION_KEY_B64_FILE:-}
+      - SYNAPSE_KMS_PROVIDER=${SYNAPSE_KMS_PROVIDER:-}
+      - SYNAPSE_KMS_KEY_REF=${SYNAPSE_KMS_KEY_REF:-}
+      - SYNAPSE_KMS_REGION=${SYNAPSE_KMS_REGION:-}
+      - SYNAPSE_KMS_FIELD=${SYNAPSE_KMS_FIELD:-key}
+      - VAULT_ADDR=${VAULT_ADDR:-}
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
+      - SYNAPSE_TENANT_CONTEXT_HMAC_KEY=${SYNAPSE_TENANT_CONTEXT_HMAC_KEY:?SYNAPSE_TENANT_CONTEXT_HMAC_KEY is required}
       - SYNAPSE_EMBEDDING_PROVIDER=${SYNAPSE_EMBEDDING_PROVIDER:?set a semantic provider (gemini|openai|sentence-transformers); deterministic is refused in production}
       - SYNAPSE_EMBEDDING_DIMENSION=${SYNAPSE_EMBEDDING_DIMENSION:-}
       - SYNAPSE_EMBEDDING_MODEL=${SYNAPSE_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
@@ -168,6 +213,7 @@ services:
 
 networks:
   synapse-internal:
+    name: ${SYNAPSE_NETWORK_NAME:-synapse-internal}
     driver: bridge
 
 volumes:
