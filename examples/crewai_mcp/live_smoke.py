@@ -17,8 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-
-import requests
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from crewai import Agent
 
@@ -46,15 +46,22 @@ def _request_json(
     headers: dict[str, str] | None = None,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    response = requests.request(
-        method,
+    request_headers = dict(headers or {})
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        request_headers.setdefault("Content-Type", "application/json")
+    request = Request(
         url,
-        headers=headers,
-        json=payload,
-        timeout=10,
+        data=data,
+        headers=request_headers,
+        method=method,
     )
-    response.raise_for_status()
-    body = response.json()
+    try:
+        with urlopen(request, timeout=10) as response:
+            body = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Synapse API request failed: {method} {url}: {exc}") from exc
     if not isinstance(body, dict) or body.get("success") is not True:
         raise RuntimeError("Synapse returned an unsuccessful API response")
     data = body.get("data")
@@ -198,10 +205,11 @@ def _wait_until_ready(process: subprocess.Popen[str], base_url: str) -> None:
                 f"Process output: {output[-4000:]}"
             )
         try:
-            response = requests.get(f"{base_url}/readiness", timeout=2)
-            if response.ok:
-                return
-        except requests.RequestException:
+            request = Request(f"{base_url}/readiness", method="GET")
+            with urlopen(request, timeout=2) as response:
+                if 200 <= response.status < 300:
+                    return
+        except (HTTPError, URLError, TimeoutError):
             pass
         time.sleep(0.5)
     raise TimeoutError("Disposable Synapse engine did not become ready in 45 seconds")
