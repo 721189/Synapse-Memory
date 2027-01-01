@@ -123,6 +123,8 @@ class TestBuildSynapseMcpConfig(unittest.TestCase):
             "https://memory.example.test?",
             "https://memory.example.test#",
             "https://memory.example.test/path with space",
+            " https://memory.example.test",
+            "https://memory.example.test ",
             "https://memory." + chr(10) + "example.test",
         ):
             with self.subTest(url=url):
