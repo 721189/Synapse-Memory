@@ -4,12 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from live_smoke import _build_engine_environment
-from crew import build_synapse_mcp_config
 from crewai.mcp import MCPServerStdio
 
+from crew import build_synapse_mcp_config
+from live_smoke import _build_engine_environment
 
-class TestBuildSynapseServerParams(unittest.TestCase):
+
+class TestBuildSynapseMcpConfig(unittest.TestCase):
     def setUp(self) -> None:
         self.environ = {
             "PATH": "/usr/bin",
