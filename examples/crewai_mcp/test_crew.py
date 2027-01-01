@@ -116,7 +116,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
             "https://memory.example.test?",
             "https://memory.example.test#",
             "https://memory.example.test/path with space",
-            "https://memory.\\nexample.test",
+            "https://memory." + chr(10) + "example.test",
         ):
             with self.subTest(url=url):
                 with self.assertRaises(ValueError):
