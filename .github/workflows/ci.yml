@@ -807,7 +807,9 @@ jobs:
         run: |
           python -m pip install "uv>=0.9,<1"
           cd examples/crewai_mcp
-          uv lock --python 3.11
+          if [ ! -f uv.lock ]; then
+            uv lock --python 3.11
+          fi
           uv sync --locked --python 3.11
 
       - name: Run offline configuration tests
