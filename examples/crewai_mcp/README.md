@@ -22,14 +22,24 @@ included in the result, so it is not a side-effect-free database read.
 The example pins CrewAI to `1.15.56`, the MCP Python SDK to `1.30.0`,
 and `python-dotenv` to `1.2.5`. It launches the Synapse MCP server from the
 published `1.5.2` release.
+
+A checked-in `uv.lock` freezes the complete transitive dependency graph.
+Install the exact locked environment from this directory with:
+
+```bash
+uv sync --locked
+```
+
+Use `uv run --locked python crew.py` to run the example and
+`uv run --locked python -m unittest -v` to run its offline configuration
+tests. The `--locked` flag makes uv fail rather than silently re-resolve or
+rewrite the committed lockfile when the manifest and lock drift.
+
 The dependency-license workflow inventories this example's resolved Python
 dependencies separately from the SDK and Node dependencies. The native CrewAI
 integration avoids installing the unrelated `crewai-tools` package and its
-PyMuPDF document-processing dependency tree. The current repository does not
-check in an `uv.lock`; the first `uv sync` resolves the allowed ranges and
-creates one locally. Commit that generated lockfile with any deployment or
-shared reproducible setup. The CI workflow also uploads its generated lock as
-a run artifact. See the [dependency-license review](../../docs/crewai-mcp-dependency-license-review.md)
+PyMuPDF document-processing dependency tree. See the
+[dependency-license review](../../docs/crewai-mcp-dependency-license-review.md)
 for the current scanner findings and unresolved package metadata.
 
 ## Configure
