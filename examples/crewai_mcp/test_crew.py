@@ -113,6 +113,10 @@ class TestBuildSynapseServerParams(unittest.TestCase):
             "https://user:password@memory.example.test",
             "https://memory.example.test?api_key=secret",
             "https://memory.example.test/#fragment",
+            "https://memory.example.test?",
+            "https://memory.example.test#",
+            "https://memory.example.test/path with space",
+            "https://memory.\\nexample.test",
         ):
             with self.subTest(url=url):
                 with self.assertRaises(ValueError):
