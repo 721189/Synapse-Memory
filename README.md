@@ -785,10 +785,12 @@ included in the published `1.5.2` package and registered as
 
 ### 10.5 CrewAI (via MCP)
 
-CrewAI can consume Synapse through its existing `MCPServerAdapter`; a
-CrewAI-specific Synapse adapter is unnecessary. The runnable example exposes
-only `synapse_retrieve_memory`, uses a tenant-bound `memories:read` key, and
-keeps model-provider credentials out of the MCP subprocess:
+CrewAI can consume Synapse through its native `Agent.mcps` API and
+`MCPServerStdio` configuration; a CrewAI-specific Synapse adapter is
+unnecessary. The runnable example uses a static tool allowlist to expose only
+`synapse_retrieve_memory`, uses a tenant-bound `memories:read` key, and
+keeps model-provider credentials out of the MCP subprocess. It does not
+install the unrelated `crewai-tools` dependency tree:
 
 - [CrewAI + Synapse MCP example](examples/crewai_mcp/README.md)
 - [Example source](examples/crewai_mcp/crew.py)
