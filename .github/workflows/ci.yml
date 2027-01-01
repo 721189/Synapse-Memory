@@ -816,10 +816,13 @@ jobs:
         working-directory: examples/crewai_mcp
         run: python -m unittest -v
 
-      - name: Install the Synapse engine and uv launcher
+      - name: Install uv and create isolated Synapse engine environment
         run: |
           python -m pip install "uv>=0.9,<1"
-          python -m pip install -e sdk/python
+          python -m venv .venv-synapse
+          .venv-synapse/bin/python -m pip install --upgrade pip
+          .venv-synapse/bin/python -m pip install -e sdk/python
+          echo "SYNAPSE_ENGINE_PYTHON=$GITHUB_WORKSPACE/.venv-synapse/bin/python" >> "$GITHUB_ENV"
 
       - name: Run live CrewAI-to-Synapse MCP bridge smoke
         run: python examples/crewai_mcp/live_smoke.py
