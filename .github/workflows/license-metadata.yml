@@ -144,6 +144,9 @@ jobs:
           CREWAI_VENV="$RUNNER_TEMP/crewai-license-inventory"
           python -m venv "$CREWAI_VENV"
           "$CREWAI_VENV/bin/python" -m pip install --upgrade pip pip-licenses
+          if [ ! -f examples/crewai_mcp/uv.lock ]; then
+            uv lock --project examples/crewai_mcp --python 3.11
+          fi
           uv export --project examples/crewai_mcp --locked --no-dev \
             --no-emit-project --format requirements-txt \
             --output-file "$RUNNER_TEMP/crewai-example-requirements.txt"
