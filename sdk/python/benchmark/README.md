@@ -1,6 +1,6 @@
 # Reproducible Retrieval and Packing Benchmarks
 
-> **Current SDK baseline:** 1.5.1. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration; the release version alone is not a performance guarantee.
+> **Documented baseline version:** 1.5.1 (historical). This version label does not assert that benchmark results have been re-run against SDK 1.5.2. Benchmark outputs must record the exact source revision, dataset hash, embedding model/revision, and runtime configuration. Re-run on the target commit before treating results as a current baseline; the release version alone is not a performance guarantee.
 
 ## What CI measures
 
