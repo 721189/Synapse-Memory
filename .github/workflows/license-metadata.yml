@@ -12,6 +12,7 @@ on:
       - "requirements*.txt"
       - "pyproject.toml"
       - "README.md"
+      - "examples/crewai_mcp/**"
       - "CONTRIBUTING.md"
       - "CHANGELOG.md"
       - "TRADEMARKS.md"
@@ -24,6 +25,7 @@ on:
       - "LICENSE"
       - "sdk/python/LICENSE"
       - "sdk/python/**"
+      - "examples/crewai_mcp/**"
       - ".github/workflows/license-metadata.yml"
 
 permissions:
@@ -135,6 +137,29 @@ jobs:
           mkdir -p reports
           pip-licenses --format=json --with-urls --from=mixed \
             > reports/python-third-party-licenses.json
+
+      - name: Resolve CrewAI example dependencies and generate license inventory
+        run: |
+          CREWAI_VENV="$RUNNER_TEMP/crewai-license-inventory"
+          python -m venv "$CREWAI_VENV"
+          "$CREWAI_VENV/bin/python" -m pip install --upgrade pip pip-licenses
+          "$CREWAI_VENV/bin/python" - <<'PY'
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          project = tomllib.loads(
+              Path("examples/crewai_mcp/pyproject.toml").read_text()
+          )
+          dependencies = project["project"]["dependencies"]
+          subprocess.run(
+              [sys.executable, "-m", "pip", "install", *dependencies],
+              check=True,
+          )
+          PY
+          "$CREWAI_VENV/bin/pip-licenses" --format=json --with-urls --from=mixed \
+            > reports/crewai-example-third-party-licenses.json
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
