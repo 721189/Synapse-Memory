@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from ipaddress import ip_address
 from urllib.parse import urlsplit
-from collections.abc import Mapping
 
 from crewai import Agent, Crew, LLM, Process, Task
 from crewai.mcp import MCPServerStdio, create_static_tool_filter
@@ -34,7 +34,6 @@ _SYNAPSE_ENV_KEYS = (
     "SYNAPSE_TENANT_ID",
     "SYNAPSE_HTTP_TIMEOUT",
 )
-
 
 
 def _validate_synapse_base_url(value: str) -> str:
@@ -96,7 +95,9 @@ def build_synapse_mcp_config(environ: Mapping[str, str]) -> MCPServerStdio:
     required = ("SYNAPSE_BASE_URL", "SYNAPSE_API_KEY", "SYNAPSE_TENANT_ID")
     missing = [name for name in required if not environ.get(name, "").strip()]
     if missing:
-        raise ValueError("Missing required environment variables: " + ", ".join(missing))
+        raise ValueError(
+            "Missing required environment variables: " + ", ".join(missing)
+        )
 
     base_url = _validate_synapse_base_url(environ["SYNAPSE_BASE_URL"])
 
