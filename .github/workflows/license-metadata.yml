@@ -160,6 +160,31 @@ jobs:
           PY
           "$CREWAI_VENV/bin/pip-licenses" --format=json --with-urls --from=mixed \
             > reports/crewai-example-third-party-licenses.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          entries = json.loads(
+              Path("reports/crewai-example-third-party-licenses.json").read_text()
+          )
+          normalized = {
+              entry["Name"].lower().replace("_", "-")
+              for entry in entries
+          }
+          unexpected = sorted(
+              normalized
+              & {"pymupdf", "pymupdf4llm", "pymupdf-layout"}
+          )
+          if unexpected:
+              raise SystemExit(
+                  "The native CrewAI MCP example must not pull in the "
+                  f"PyMuPDF AGPL/commercial-licensed document stack: {unexpected}"
+              )
+          print(
+              "Verified: native CrewAI MCP dependency inventory excludes "
+              "the unrelated PyMuPDF document-processing packages."
+          )
+          PY
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
