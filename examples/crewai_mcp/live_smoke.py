@@ -1,8 +1,9 @@
 """Live process-level smoke test for the CrewAI <-> Synapse MCP bridge.
 
 This starts an isolated SQLite-backed Synapse engine, seeds one synthetic fact,
-and uses CrewAI's native Agent.mcps integration to invoke the published read-only MCP
-tool over stdio. No model-provider call or customer data is involved.
+and uses CrewAI's native Agent.mcps integration to invoke the published
+read-only MCP tool over stdio. No model-provider call or customer data is
+involved.
 """
 from __future__ import annotations
 
@@ -173,7 +174,9 @@ def _start_engine(repo_root: Path, db_path: Path, port: int) -> subprocess.Popen
     env = _build_engine_environment(os.environ, repo_root, db_path)
     engine_python = os.environ.get("SYNAPSE_ENGINE_PYTHON", sys.executable)
     if not Path(engine_python).is_file():
-        raise RuntimeError("SYNAPSE_ENGINE_PYTHON must point to an installed Python executable")
+        raise RuntimeError(
+            "SYNAPSE_ENGINE_PYTHON must point to an installed Python executable"
+        )
     return subprocess.Popen(
         [
             engine_python,
@@ -280,8 +283,14 @@ def main() -> None:
 
             agent = Agent(
                 role="Live Synapse MCP smoke tester",
-                goal="Retrieve the seeded synthetic fact from the configured Synapse MCP server.",
-                backstory="A deterministic integration-test agent with access only to Synapse retrieval.",
+                goal=(
+                    "Retrieve the seeded synthetic fact from the configured "
+                    "Synapse MCP server."
+                ),
+                backstory=(
+                    "A deterministic integration-test agent with access only "
+                    "to Synapse retrieval."
+                ),
                 mcps=[mcp_config],
                 allow_delegation=False,
                 verbose=False,
@@ -305,9 +314,14 @@ def main() -> None:
             finally:
                 agent._cleanup_mcp_clients()
 
-            print("PASS: CrewAI native Agent.mcps launched the published Synapse MCP server.")
+            print(
+                "PASS: CrewAI native Agent.mcps launched the published Synapse MCP server."
+            )
             print("PASS: the MCP child used a tenant-bound memories:read API key.")
-            print("PASS: only synapse_retrieve_memory was exposed through the native tool filter.")
+            print(
+                "PASS: only synapse_retrieve_memory was exposed through the "
+                "native tool filter."
+            )
             print("PASS: the live Synapse API returned the synthetic eu-west-1 fact.")
             print("PASS: model-provider credentials were not forwarded to the MCP child.")
             print("NOTE: this smoke test exercises the live tool bridge, not an LLM kickoff.")
