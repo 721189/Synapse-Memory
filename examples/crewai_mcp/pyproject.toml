@@ -1,4 +1,4 @@
-# CrewAI + Synapse MCP example; commit uv.lock for fully reproducible resolution.
+# CrewAI + Synapse MCP example; run uv lock to freeze the resolved dependency graph.
 [project]
 name = "synapse-memory-crewai-example"
 version = "0.1.0"
