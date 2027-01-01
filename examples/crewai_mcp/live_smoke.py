@@ -1,7 +1,7 @@
 """Live process-level smoke test for the CrewAI <-> Synapse MCP bridge.
 
 This starts an isolated SQLite-backed Synapse engine, seeds one synthetic fact,
-and asks CrewAI's real MCPServerAdapter to invoke the published read-only MCP
+and uses CrewAI's native Agent.mcps integration to invoke the published read-only MCP
 tool over stdio. No model-provider call or customer data is involved.
 """
 from __future__ import annotations
@@ -20,9 +20,9 @@ from typing import Any
 
 import requests
 
-from crewai_tools import MCPServerAdapter
+from crewai import Agent
 
-from crew import build_synapse_server_params
+from crew import build_synapse_mcp_config
 
 
 TENANT_ID = "crewai-live-smoke"
@@ -266,16 +266,21 @@ def main() -> None:
                 "UVX_COMMAND": uvx,
                 "OPENAI_API_KEY": "not-a-real-provider-secret",
             }
-            server_params = build_synapse_server_params(child_environment)
-            if "OPENAI_API_KEY" in (server_params.env or {}):
+            mcp_config = build_synapse_mcp_config(child_environment)
+            if "OPENAI_API_KEY" in (mcp_config.env or {}):
                 raise AssertionError("Model-provider credentials leaked to MCP child")
 
-            with MCPServerAdapter(
-                server_params,
-                "synapse_retrieve_memory",
-                connect_timeout=60,
-            ) as tools:
-                tool_names = [tool.name for tool in tools]
+            agent = Agent(
+                role="Live Synapse MCP smoke tester",
+                goal="Retrieve the seeded synthetic fact from the configured Synapse MCP server.",
+                backstory="A deterministic integration-test agent with access only to Synapse retrieval.",
+                mcps=[mcp_config],
+                allow_delegation=False,
+                verbose=False,
+            )
+            try:
+                tools = agent.get_mcp_tools(agent.mcps)
+                tool_names = [tool.original_tool_name for tool in tools]
                 if tool_names != ["synapse_retrieve_memory"]:
                     raise AssertionError(
                         f"Expected only the retrieval tool, received {tool_names}"
@@ -289,10 +294,12 @@ def main() -> None:
                         "Live CrewAI MCP retrieval did not return the seeded "
                         f"synthetic fact. Output: {rendered[:2000]}"
                     )
+            finally:
+                agent._cleanup_mcp_clients()
 
-            print("PASS: CrewAI MCPServerAdapter launched the published Synapse MCP server.")
+            print("PASS: CrewAI native Agent.mcps launched the published Synapse MCP server.")
             print("PASS: the MCP child used a tenant-bound memories:read API key.")
-            print("PASS: only synapse_retrieve_memory was exposed to CrewAI.")
+            print("PASS: only synapse_retrieve_memory was exposed through the native tool filter.")
             print("PASS: the live Synapse API returned the synthetic eu-west-1 fact.")
             print("PASS: model-provider credentials were not forwarded to the MCP child.")
             print("NOTE: this smoke test exercises the live tool bridge, not an LLM kickoff.")
