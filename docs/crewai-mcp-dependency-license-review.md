@@ -51,16 +51,25 @@ metadata does not report a license field:
 
 - https://pypi.org/project/cel-python/0.5.0/
 
-The upstream repository currently declares Apache-2.0 in its project metadata
-and includes an Apache-2.0 LICENSE file:
+A version-specific third-party source scan for `cel-python==0.5.0`
+reports **Apache-2.0 detected from the LICENSE file in the package source**:
+
+- https://licensie.com/python/packages/cel-python/0.5.0/
+
+This is materially stronger than inferring the license from the current
+upstream branch: the scan is for the exact published version. However, PyPI
+still does not report a license field for 0.5.0, and PyPI reports that the
+release files were uploaded without provenance. The current upstream
+repository also declares Apache-2.0 and includes the license file:
 
 - https://github.com/cloud-custodian/cel-python/blob/main/pyproject.toml
 - https://github.com/cloud-custodian/cel-python/blob/main/LICENSE
 
-The current upstream metadata inspected identifies a later project version
-than the installed 0.5.0 release. Therefore this note does **not** replace the
-0.5.0 scanner result with an assumed license. Exact release-level confirmation
-remains outstanding; `cel-python==0.5.0` remains `UNKNOWN` in the inventory.
+Accordingly, keep the raw inventory's `UNKNOWN` value unchanged. Record the
+version-specific source scan as supporting evidence, not as a replacement for
+the scanner metadata or a legal clearance. A reviewer can independently
+confirm the LICENSE file in the 0.5.0 source archive before treating the
+finding as closed.
 
 ## Reproduction and maintenance
 
@@ -69,9 +78,13 @@ The workflow resolves the example dependencies from
 run, and uploads it as the `crewai-example-uv-lock` artifact from workflow run
 [#3326](https://github.com/721189/Synapse-Memory/actions/runs/53194489426).
 That artifact was generated from PR head `196dc3ca06d8167a92af6aded34b3c847c80a213`.
-The repository does not currently check in `examples/crewai_mcp/uv.lock`; the
-artifact must still be committed to make local dependency resolution identical
-by default.
+The artifact has been recovered and validated against the current
+`examples/crewai_mcp/pyproject.toml`: the manifest blob SHA is identical at
+the artifact source commit and the current PR head. Local `uv lock --check`
+and `uv sync --locked --dry-run` both pass and resolve 81 lock entries / 75
+installable packages. The repository does not yet check in
+`examples/crewai_mcp/uv.lock`; committing it remains required to make local
+dependency resolution identical by default.
 
 Re-run the inventory whenever the example dependency manifest or lock changes.
 Do not infer license compatibility solely from a dependency name or an
