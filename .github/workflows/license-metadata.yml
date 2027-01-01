@@ -140,24 +140,15 @@ jobs:
 
       - name: Resolve CrewAI example dependencies and generate license inventory
         run: |
+          python -m pip install "uv>=0.9,<1"
           CREWAI_VENV="$RUNNER_TEMP/crewai-license-inventory"
           python -m venv "$CREWAI_VENV"
           "$CREWAI_VENV/bin/python" -m pip install --upgrade pip pip-licenses
-          "$CREWAI_VENV/bin/python" - <<'PY'
-          import subprocess
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          project = tomllib.loads(
-              Path("examples/crewai_mcp/pyproject.toml").read_text()
-          )
-          dependencies = project["project"]["dependencies"]
-          subprocess.run(
-              [sys.executable, "-m", "pip", "install", *dependencies],
-              check=True,
-          )
-          PY
+          uv export --project examples/crewai_mcp --locked --no-dev \
+            --no-emit-project --format requirements-txt \
+            --output-file "$RUNNER_TEMP/crewai-example-requirements.txt"
+          "$CREWAI_VENV/bin/python" -m pip install \
+            -r "$RUNNER_TEMP/crewai-example-requirements.txt"
           "$CREWAI_VENV/bin/pip-licenses" --format=json --with-urls --from=mixed \
             > reports/crewai-example-third-party-licenses.json
           python - <<'PY'
