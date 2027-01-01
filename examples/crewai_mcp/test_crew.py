@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 from live_smoke import _build_engine_environment
-from crew import build_synapse_server_params
+from crew import build_synapse_mcp_config
+from crewai.mcp import MCPServerStdio
 
 
 class TestBuildSynapseServerParams(unittest.TestCase):
@@ -21,7 +22,8 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         }
 
     def test_pins_the_mcp_server_release(self) -> None:
-        params = build_synapse_server_params(self.environ)
+        params = build_synapse_mcp_config(self.environ)
+        self.assertIsInstance(params, MCPServerStdio)
         self.assertEqual(params.command, "uvx")
         self.assertEqual(
             params.args,
@@ -32,6 +34,12 @@ class TestBuildSynapseServerParams(unittest.TestCase):
             ],
         )
         self.assertEqual(params.env["SYNAPSE_TENANT_ID"], "demo-tenant")
+
+    def test_only_allows_the_synapse_retrieval_tool(self) -> None:
+        params = build_synapse_mcp_config(self.environ)
+        self.assertTrue(params.tool_filter({"name": "synapse_retrieve_memory"}))
+        self.assertFalse(params.tool_filter({"name": "synapse_delete_memory"}))
+        self.assertFalse(params.tool_filter({"name": "synapse_clear_memories"}))
 
     def test_does_not_forward_model_or_unrelated_secrets(self) -> None:
         params = build_synapse_server_params(self.environ)
