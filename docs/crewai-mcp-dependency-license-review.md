@@ -6,10 +6,16 @@ or a formal legal clearance.
 
 ## Automated inventory
 
-The `License and SDK Distribution Check` workflow on PR #164 produced the
+The `License and SDK Distribution Check` workflow on PR #164 produces a
 `third-party-license-inventory` artifact from the pinned CrewAI example
-environment. The example-specific inventory contains 75 resolved Python
-packages.
+environment.
+
+The first inventory attempt installed `pip-licenses` into the same virtual
+environment as the example, so the scanner and its own dependencies were
+included in the package count. This was identified during review. The workflow
+now installs the scanner in a separate environment and uses its `--python`
+option to inspect only the CrewAI example environment. The corrected package
+count is pending the next CI run; do not use the earlier count of 75.
 
 - No `pymupdf`, `pymupdf4llm`, or `pymupdf-layout` packages are present.
 - The earlier `crewai-tools[mcp]` dependency was removed because it brought
