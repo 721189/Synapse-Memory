@@ -6,7 +6,7 @@ description = "A read-only CrewAI example using the Synapse Memory MCP server."
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "crewai==1.15.56",
-  "crewai-tools[mcp]==1.15.56",
+  "mcp>=1.30.0,<2",
   "python-dotenv>=1.0.1,<2",
 ]
 
