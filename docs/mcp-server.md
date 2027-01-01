@@ -91,8 +91,9 @@ data-handling policy.
 
 ## CrewAI example
 
-CrewAI's `MCPServerAdapter` can launch the published Synapse stdio server
-without a custom CrewAI integration package. See
+CrewAI's native `Agent.mcps` API with `MCPServerStdio` can launch the
+published Synapse stdio server without a custom CrewAI integration package.
+The example does not use the legacy `MCPServerAdapter`. See
 [`examples/crewai_mcp/`](../examples/crewai_mcp/README.md) for a pinned,
 runnable agent example.
 
