@@ -1,6 +1,6 @@
 # Production-Hardening Baseline Report
 
-> **Current-status correction — 2026-10-27:** the Python SDK `synapse-memory-engine==1.3.1` is published on PyPI after its release workflow passed package build, metadata/version checks, a fresh-environment install, and trusted publishing. This is not a production sign-off: workload-specific validation, independent security review, and real customer usage remain outstanding. The sections below retain historical hardening evidence and should not be read as proof that every current deployment topology is production-ready.
+> **Historical evidence and current release note — 2027-01-01:** the test and fix evidence below belongs to the 2026-10-14 hardening baseline and is not a current deployment assessment. The currently published Python SDK is `synapse-memory-engine==1.5.2` (published to PyPI on 2026-12-07 under Apache-2.0). Publication and CI do not constitute production sign-off: workload-specific validation, independent security review, and customer usage remain outstanding. For current setup constraints, see the [security policy](../SECURITY.md), [quickstart](quickstart.md), and [operations runbook](ops-runbook.md).
 
 - Branch: `production-hardening`
 - Commits: `576f05b` (base) → `996dfc6` (P0) → `93e44c3` (P1/P2 batch)
