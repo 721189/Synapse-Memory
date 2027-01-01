@@ -24,7 +24,12 @@ and launches the Synapse MCP server from the published `1.5.2` release.
 The dependency-license workflow inventories this example's resolved Python
 dependencies separately from the SDK and Node dependencies. The native CrewAI
 integration avoids installing the unrelated `crewai-tools` package and its
-PyMuPDF document-processing dependency tree.
+PyMuPDF document-processing dependency tree. The current repository does not
+check in an `uv.lock`; the first `uv sync` resolves the allowed ranges and
+creates one locally. Commit that generated lockfile with any deployment or
+shared reproducible setup. The CI workflow also uploads its generated lock as
+a run artifact. See the [dependency-license review](../../docs/crewai-mcp-dependency-license-review.md)
+for the current scanner findings and unresolved package metadata.
 
 ## Configure
 
