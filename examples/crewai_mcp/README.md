@@ -1,11 +1,12 @@
 # CrewAI + Synapse Memory (MCP)
 
 This example connects a CrewAI agent to an existing Synapse Memory engine
-through Synapse's published stdio MCP server. It uses CrewAI's
-`MCPServerAdapter`; there is no separate CrewAI-specific Synapse adapter.
+through Synapse's published stdio MCP server. It uses CrewAI's native
+`Agent.mcps` API and `MCPServerStdio` configuration; it does not require
+`crewai-tools` or a custom Synapse-specific adapter.
 
-The example is intentionally **read-only**: it exposes only
-`synapse_retrieve_memory` and requires an API key scoped to
+The example is intentionally **read-only**: its native MCP tool filter exposes
+only `synapse_retrieve_memory` and requires an API key scoped to
 `memories:read`. Synapse retrieval increments access metadata for memories
 included in the result, so it is not a side-effect-free database read.
 
@@ -18,11 +19,12 @@ included in the result, so it is not a side-effect-free database read.
   scope.
 - A model-provider API key supported by the configured CrewAI model.
 
-The example pins the direct CrewAI and crewai-tools dependencies to `1.15.56`
-and the Synapse MCP server to `1.5.2`. Transitive Python dependencies are
-resolved by `uv` when the environment is first synchronized; commit the
-resulting `uv.lock` if you need repeatable installs across machines. Update
-the direct pins deliberately after checking upstream compatibility.
+The example pins CrewAI to `1.15.56`, installs the MCP Python SDK directly,
+and launches the Synapse MCP server from the published `1.5.2` release.
+The dependency-license workflow inventories this example's resolved Python
+dependencies separately from the SDK and Node dependencies. The native CrewAI
+integration avoids installing the unrelated `crewai-tools` package and its
+PyMuPDF document-processing dependency tree.
 
 ## Configure
 
@@ -45,6 +47,9 @@ commit `.env` or any credentials.
 The launcher allowlists the environment passed to the MCP subprocess:
 Synapse connection settings and basic process variables are forwarded, while
 model-provider credentials and unrelated secrets remain in the CrewAI process.
+CrewAI's stdio transport also inherits only its documented minimal process
+environment (such as `PATH` and the home directory) before applying this
+explicit allowlist.
 
 ## Seed a harmless test memory
 
@@ -77,9 +82,9 @@ uv run python crew.py
 ```
 
 The agent connects to Synapse over MCP, retrieves context for the configured
-question, and answers only from relevant retrieved memory. The MCP server is
-launched in an isolated `uvx` environment from the pinned PyPI release. The
-context manager shuts the MCP connection down after the crew finishes.
+question, and answers only from relevant retrieved memory. CrewAI's native
+MCP resolver manages the stdio process lifecycle and the configured tool
+filter limits the agent to the retrieval operation.
 
 Run the offline configuration tests with:
 
