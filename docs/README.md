@@ -18,6 +18,8 @@ registry as `io.github.721189/synapse-memory`, version `1.5.2`.
 - [API reference](api-reference.md) — routes, request/response contracts, and
   authorization scopes.
 
+- [CrewAI + Synapse MCP example](../examples/crewai_mcp/README.md) — connect a read-only CrewAI agent to Synapse through the published MCP server.
+
 ## Operations and trust boundaries
 
 - [Security policy](../SECURITY.md)
