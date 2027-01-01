@@ -1,7 +1,7 @@
 # Synapse Agent Reliability — Product and Engineering Roadmap
 
 **Status:** Proposed plan; validate the first customer wedge before committing to the full roadmap.  
-**Repository baseline:** \`main\` at \`e0f0e8f4ebf2d5f49fd5b4569022e0491c4376b1\` (2026-10-27).  
+**Repository baseline:** `main` at `fd16e4901f52364bab2b078a771edd9ef3fcde4a` (2026-12-27).  
 **Product intent:** Evolve Synapse Memory into a memory-aware reliability layer for existing AI agents, not another general-purpose agent framework.
 
 ## 1. Executive decision
@@ -20,7 +20,7 @@ Do not market Synapse as an autonomous self-healing system, a compliance-certifi
 
 The repo already includes a Python SDK, HTTP API, Node gateway/React dashboard, SQLite and PostgreSQL/pgvector storage, database row-level security, hybrid retrieval, memory lifecycle/deduplication, token-budgeted context packing, API-key scopes/rate limits/audit records, and retrieval evaluation. Those are useful foundations.
 
-The current observability implementation in \`sdk/python/synapse_memory/core/observability.py\` provides structured operation logs and duration/success/failure instrumentation; it is not yet a complete agent trace, loop-prevention, execution budget, or outcome-verification subsystem. Build on it deliberately rather than duplicating it.
+The repository now includes an opt-in Python run guard, tenant-scoped persistent run/event APIs (schema migration v6; current overall schema v7), retrieval-evidence events, and a metadata-only dashboard inspector. `core/observability.py` remains operational logging/metrics, not framework-wide tracing. The run guard only observes explicitly instrumented `SynapseRun` activity; it does not automatically intercept arbitrary framework/tool calls or independently prove external side effects. Extend these seams rather than building a second trace store.
 
 The current production-hardening documentation explicitly leaves workload-specific validation, independent security review, and real customer usage open. Treat commercial readiness as a separate gate from green CI.
 
@@ -54,11 +54,11 @@ Memory alone is crowded. Tracing alone is crowded. Start with **memory-aware exe
 | Area | Existing foundation | Required next check or gap |
 |---|---|---|
 | Memory/retrieval | BM25 + dense retrieval + RRF; decay; dedup/supersession; token-budget packing | Validate factual freshness, provenance, corrections, and selection explanations using realistic app queries. |
-| Agent instrumentation | Basic structured logging and operation duration/failure logging | No demonstrated end-to-end agent-run ledger, tool-call normalization, run budgets, loop detector, or outcome-verification contract yet. |
-| SDK/integrations | Published Python package; HTTP client; LangChain and LlamaIndex integrations | Design optional runtime APIs without breaking current SDK contracts. |
-| Storage/security | Postgres RLS and scoped auth; SQLite dev support; encryption of the authoritative \`content\` field | README/security docs acknowledge that \`content_plain\` and search derivatives remain plaintext. Threat-model telemetry and review deletion/retention paths before piloting sensitive data. |
+| Agent instrumentation | Opt-in `SynapseRun` guard, tenant-scoped run/event ledger, explicit tool/retrieval events, metadata-only inspector, deterministic fault-injection harness | No automatic framework-wide interception; provider-reported token/cost limits are not a universal hard budget; recorded verifier outcomes are not independent proof that external side effects occurred. |
+| SDK/integrations | Published Python package; HTTP client; optional LangChain/LlamaIndex integrations; opt-in run guard and trace APIs | Validate compatibility across real partner frameworks and avoid implying automatic instrumentation of arbitrary agents. |
+| Storage/security | Postgres RLS and scoped auth; SQLite dev support; encryption of the authoritative `content` field | README/security docs acknowledge that `content_plain` and search derivatives remain plaintext. Threat-model telemetry and review deletion/retention paths before piloting sensitive data. |
 | Evaluation | CI tests; curated semantic fixture; full LongMemEval evidence-session evaluation | Existing benchmark measures evidence retrieval, not answer correctness or overall agent-task success. Developer-specific blinded labels still need independent human review. Add agent-failure replay tests separately. |
-| UI/operations | Existing React dashboard, health/readiness/metrics, deployment docs | Confirm the existing UI and API seams before choosing new screens/endpoints; avoid building a second observability system. |
+| UI/operations | Existing React dashboard includes a tenant-scoped metadata-only run inspector; health/readiness/metrics and deployment docs | Validate export/deletion/retention operations with real pilots; raw prompt/tool/memory content access is intentionally unavailable. |
 | Commercial readiness | Package publish and automated checks | No independent production sign-off or confirmed customer demand is documented. Need pilots, support/runbooks, license review, and explicit security limitations. |
 
 ## 4. Workstreams and engineering ownership
@@ -76,7 +76,7 @@ For solo development, implement in dependency order; do not parallelize by build
 
 ## 5. Phased execution plan
 
-The schedule below assumes a part-time solo builder with study/interview preparation taking priority. Treat the weeks as sequencing guidance, not commitments. Each phase has a go/no-go gate.
+The schedule below is the original sequencing plan, not a statement that the listed work is still unimplemented. Foundational portions of phases 1–3 have since landed; the current-state table and delivery-status backlog near §6 supersede earlier forward-looking task descriptions. The weeks are sequencing guidance, not commitments. Each remaining phase has a go/no-go gate.
 
 ### Phase 0 — Verify the customer problem and repo seams
 
@@ -95,7 +95,7 @@ Tasks:
 
 **Go/no-go:** Continue the selected wedge only if at least 3 interviewees describe the problem from recent experience and at least 2 agree to a concrete pilot or technical evaluation. Otherwise narrow or revise the wedge before substantial feature coding.
 
-### Phase 1 — Safe run envelope and event contract
+### Phase 1 — Safe run envelope and event contract (foundation delivered; gaps remain)
 
 **Planning window:** Weeks 2–4.  
 **Owners:** Runtime/SDK + security/reliability.
@@ -104,7 +104,7 @@ Design an optional Python runtime layer; do not silently change how existing mem
 
 Initial conceptual API (names are illustrative until API review):
 
-\`\`\`python
+```python
 policy = RunPolicy(
     max_steps=30,
     max_tool_calls=20,
@@ -116,10 +116,10 @@ with synapse.run(policy=policy, tenant_id=tenant_id) as run:
     result = run.call_tool("lookup_customer", arguments, lookup_customer)
     run.record_memory_retrieval(query=query, memory_ids=ids)
     run.verify("customer_lookup_succeeded", verify_customer_lookup(result))
-\`\`\`
+```
 
 Implementation tasks:
-- Define typed \`RunPolicy\`, \`RunContext\`, \`RunEvent\`, stable IDs, UTC timestamps, and explicit terminal states.
+- Define typed `RunPolicy`, `RunContext`, `RunEvent`, stable IDs, UTC timestamps, and explicit terminal states.
 - Provide an explicit tool invocation wrapper/decorator. Avoid pretending the runtime can intercept arbitrary framework calls without instrumentation.
 - Enforce wall-clock, step, and tool-call limits in code, not prompts. If token/cost data is unavailable from the provider, say so; allow deterministic step/time caps regardless.
 - Canonicalize tool name/arguments for loop detection. Use a stable digest for comparison; do not store raw arguments by default.
@@ -138,7 +138,7 @@ Implementation tasks:
 - Default logs/events contain no raw secrets or full user content.
 - Existing SDK tests and public behavior remain compatible.
 
-### Phase 2 — Context evidence, freshness, and safe outcome checks
+### Phase 2 — Context evidence, freshness, and safe outcome checks (provenance foundation delivered)
 
 **Planning window:** Weeks 4–6.  
 **Owners:** Data/retrieval + runtime.
@@ -159,7 +159,7 @@ Tasks:
 - An action without a verifier cannot be presented as verified success.
 - Unknown outcome is represented explicitly and does not trigger automatic replay.
 
-### Phase 3 — Failure replay/evaluation harness and trace inspection
+### Phase 3 — Failure replay/evaluation harness and trace inspection (initial harness and inspector delivered)
 
 **Planning window:** Weeks 6–8.  
 **Owners:** Evaluation + dashboard/integration.
@@ -214,22 +214,22 @@ Tasks:
 - Run data can be exported/deleted; retention is configurable and tested; tenant boundaries are tested.
 - Release notes, migration/rollback instructions, limitations, support path, and usage/licensing terms are clear.
 
-## 6. GitHub backlog: proposed ticket order
+## 6. Delivery status and remaining backlog
 
 Create tickets in this dependency order. A ticket is not “done” because code exists: it needs tests, docs, and evidence.
 
-| Order | Ticket | Priority | Depends on |
+| Order | Work item | Current status | Remaining work |
 |---|---|---|---|
-| 1 | Customer discovery and narrow the first paid use case | P0 | None |
-| 2 | Map current API/data schemas and threat model for run/event telemetry | P0 | None; can proceed in parallel with discovery |
-| 3 | Define run lifecycle, event schema, and redaction defaults | P0 | 2 |
-| 4 | Implement Python run budgets and repeated-call guard | P0 | 3 |
-| 5 | Persist and retrieve tenant-isolated run/event traces | P0 | 3 |
-| 6 | Instrument memory retrieval and expose evidence/provenance | P1 | 3, 5 |
-| 7 | Add deterministic postcondition verification contracts | P1 | 3, 4 |
-| 8 | Add agent-failure replay/evaluation fixtures | P1 | 4–7 |
-| 9 | Add minimal trace inspector to existing UI | P1 | 5–6 |
-| 10 | Pilot onboarding, security review, and reliability report | P0 launch gate | 1, 8, 9 |
+| 1 | Customer discovery and narrow the first paid use case | **Open** | Interview teams, document pain frequency/impact, and agree measurable pilot outcomes before committing to a paid wedge. |
+| 2 | Current API/data-schema and threat-model map | **Foundation exists** | Keep the map synchronized with v7 schema and run-trace APIs; commission independent security review. |
+| 3 | Run lifecycle, event schema and redaction defaults | **Implemented foundation** | Version compatibility and privacy regression coverage remain ongoing release work. |
+| 4 | Python run budgets and repeated-call guard | **Implemented opt-in guard** | Arbitrary framework calls are not automatically intercepted; do not claim a universal provider token/cost ceiling. |
+| 5 | Tenant-isolated run/event persistence and APIs | **Implemented** | Validate migrations, operational backup, retention, and deletion in partner deployments. |
+| 6 | Retrieval evidence and provenance | **Implemented foundation** | Validate relevance/provenance quality on independently reviewed, customer-representative tasks. |
+| 7 | Deterministic postcondition verification | **Partial** | Trace outcomes can be recorded; an event does not independently prove an external side effect. Build/verifiably integrate authoritative state checks. |
+| 8 | Failure replay/evaluation harness | **Deterministic scenarios implemented** | Add independent relevance labels and partner workflow evidence; distinguish synthetic tests from production claims. |
+| 9 | Metadata-only trace inspector | **Implemented** | Raw content is intentionally unavailable. Validate usability, export and deletion with partners. |
+| 10 | Pilot onboarding, external security review and production hardening | **Open launch gate** | Complete documented pilots, threat review, recovery drills, support process, licensing review and customer-specific SLOs. |
 
 ## 7. Architecture principles
 
@@ -298,4 +298,4 @@ The founder's primary near-term goal remains interview preparation and technical
 
 ---
 
-**Recommended first implementation:** after the Phase 0 discovery and architecture review, implement the event contract plus a Python run guard for bounded steps/time and repeated equivalent tool-call failures. That is the smallest path from the existing memory substrate toward a differentiated, testable reliability product.
+**Recommended next step:** execute Phase 0 customer discovery and validate the highest-priority agent reliability failure with real engineering teams. The event contract, tenant-scoped run ledger, metadata inspector, and opt-in Python guard already exist; do not restart that implementation work. Use the interviews to select one measurable workflow, then run a bounded design-partner evaluation before expanding the product surface.

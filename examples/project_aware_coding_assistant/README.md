@@ -1,10 +1,17 @@
 # Project-Aware Coding Assistant
 
-> **SDK compatibility:** the example uses the current Synapse Memory Python SDK API (1.5.1). Install the SDK from the repository checkout as shown below; for released-package usage see the [PyPI package](https://pypi.org/project/synapse-memory-engine/).
+> **SDK compatibility:** the example targets the Synapse Memory Python SDK 1.5.2 API. The published 1.5.2 artifact dates from 2026-12-07; later changes on repository `main` may not be in that wheel. See the [PyPI package](https://pypi.org/project/synapse-memory-engine/) for published versions.
 
-A FastAPI application providing project-scoped context management for coding
+A FastAPI example providing project-scoped context management for coding
 agents. It stores projects, documents, code snippets, and cross-project links,
-with semantic search across all artifacts.
+with Synapse memories isolated by project tenant.
+
+**Local demonstration only:** the example API does not implement its own
+caller authentication or production authorization policy. Bind it to
+`127.0.0.1`; do not expose it to a LAN, public network, or untrusted users
+without adding authentication, authorization, request limits, and a reviewed
+storage/security configuration. The application metadata database is a plain
+SQLite store, separate from Synapse's encrypted memory store.
 
 ## Architecture
 
@@ -40,18 +47,24 @@ projects/
 ```bash
 cd examples/project_aware_coding_assistant
 python -m venv .venv && source .venv/bin/activate
-pip install -e "sdk/python[dev]"
+python -m pip install -e "../../sdk/python[dev]"
 
-# Set environment variables
-export SYNAPSE_PROJECTS_DB=./data/projects.db
-export SYNAPSE_ENCRYPTION_KEY=your-secret-key-32-bytes-here
+# Set environment variables. PROJECTS_DB is the name read by server.py.
+export PROJECTS_DB=./data/projects.db
+export SYNAPSE_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+export SYNAPSE_EMBEDDING_PROVIDER=deterministic  # local demo only; not semantic
 export PORT=8000
 ```
+
+The deterministic provider is convenient for a no-provider local demo but is
+not semantic. For meaningful semantic retrieval, choose a supported provider
+and configure its API key before starting (for example `gemini` with
+`GEMINI_API_KEY`, or `openai` with `OPENAI_API_KEY`). Do not commit the key.
 
 ## Run
 
 ```bash
-uvicorn server:app --reload --port $PORT
+uvicorn server:app --reload --host 127.0.0.1 --port "${PORT:-8000}"
 ```
 
 ## API

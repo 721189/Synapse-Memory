@@ -28,8 +28,10 @@ install commands as `pip install synapse-memory-engine[...]`.
 
 ## License metadata and distribution checks
 
-The repository SDK source and the published `1.5.1` PyPI artifact (released
-2026-12-01) are licensed under Apache License 2.0. The earlier PyPI `1.4.0`
+The repository SDK source is licensed under Apache License 2.0. The published
+`1.5.2` PyPI artifact was released on 2026-12-07 under Apache License 2.0.
+The current `main` source includes changes made after that published artifact;
+do not assume post-release audit/gateway fixes are present in the 1.5.2 wheel. The earlier PyPI `1.4.0`
 artifact retains the license notice and distribution terms included in that
 artifact; the later repository migration does not retroactively relicense it.
 Do not describe `1.4.0` as Apache-licensed. For every future release, verify
@@ -52,14 +54,14 @@ inventories described in [the licensing policy](licensing.md). Do not infer
 that dependencies are Apache-licensed merely because Synapse is.
 
 The Apache 2.0 license applies to repository revisions and package artifacts
-that include the licensing change, including the published `1.5.1` artifact.
+that include the licensing change, including the published `1.5.2` artifact.
 Previously published artifacts such as `1.4.0` are not retroactively relicensed.
 Do not overwrite or relabel an existing PyPI release; publish the next version
 through the version-tag workflow.
 
 ## One-time setup (operator / maintainer)
 
-1. **PyPI — trusted publishing configured and verified.** The `1.5.1` release
+1. **PyPI — trusted publishing configured and verified.** The `1.5.2` release
    completed successfully through the configured GitHub Actions OIDC publisher.
    For a new project, configure it on PyPI → Account settings → Publishing →
    *Add a new pending publisher*:
@@ -69,9 +71,9 @@ through the version-tag workflow.
 
    A pending publisher registers a new project on its first successful OIDC
    publish — no API token is created or stored. Synapse's publisher is already
-   configured; the successful 1.5.1 run verifies this path.
+   configured; the successful 1.5.2 run verifies this path.
 2. **GitHub — `pypi` environment.** The repository's `pypi` environment is
-   configured and was exercised by the successful 1.5.1 release. Review its
+   configured and was exercised by the successful 1.5.2 release. Review its
    protection rules under Settings → Environments; require reviewer approval
    for production releases where appropriate. The tag-triggered package workflow
    is not a substitute for full main-branch CI and deployment smoke testing.
@@ -83,8 +85,8 @@ through the version-tag workflow.
    `sdk/python/synapse_memory/client.py` (`SDK_VERSION`),
    `sdk/python/synapse_memory/api/fastapi_server.py` (OpenAPI version),
    root `pyproject.toml`, the source-version summary in `README.md`, and
-   `CHANGELOG.md`. The SDK version is checked independently from
-   `package.json` and deployment image tags: publishing to PyPI does **not**
+   `CHANGELOG.md`. The SDK version, gateway package version, deployment image tag, and Helm chart
+   version are independent version tracks. Publishing to PyPI does **not**
    publish or retag the engine/gateway container images.
 2. Update `CHANGELOG.md`; merge to `main`; wait for the full CI matrix, the
    3072-dimensional pgvector integration test, and deployment smoke test to pass.
@@ -92,7 +94,7 @@ through the version-tag workflow.
 3. Tag and push — the tag must equal `v<version>`:
 
    ```bash
-   VERSION=1.5.2  # example; replace with the version being released
+   VERSION=1.5.3  # example only; bump all SDK version metadata and changelog first
    git tag -s "v${VERSION}" -m "Release Synapse Memory ${VERSION}"
    git push origin "v${VERSION}"
    ```

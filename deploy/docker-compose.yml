@@ -168,6 +168,7 @@ services:
 
 networks:
   synapse-internal:
+    name: ${SYNAPSE_NETWORK_NAME:-synapse-internal}
     driver: bridge
 
 volumes:

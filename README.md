@@ -1,13 +1,11 @@
 # Synapse Memory
 
-<!-- Automated fix commit -->
-
 <div align="center">
 
 **Self-hostable, tenant-aware memory infrastructure for AI applications.**
 
 Field-level encryption on `content` at rest (the `content_plain` search projection is plaintext â€” see [SECURITY.md](SECURITY.md)) Â· Hybrid retrieval (BM25 + pgvector HNSW + RRF) Â· Token-budgeted context packing (0/1 Knapsack DP)
-Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI 1.5.2 published under Apache 2.0; the older 1.4.0 artifact retains its original proprietary terms
+Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are covered by tests Â· PyPI SDK 1.5.2 published under Apache 2.0; 1.4.0 retains its original proprietary terms. Current `main` includes changes made after the 1.5.2 wheel was published.
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/721189/badge.svg)](https://hub.xerj.org/contributors/721189)
 [![CI/CD Pipeline](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml/badge.svg)](https://github.com/721189/Synapse-Memory/actions/workflows/ci.yml)
@@ -16,7 +14,7 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-green.svg)](https://nodejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/postgres-16%20%2B%20pgvector%20HNSW-336791.svg)](https://github.com/pgvector/pgvector)
 [![Tests](https://img.shields.io/badge/tests-unit%20%2B%20integration-blue.svg)](sdk/python/tests)
-[![Security](https://img.shields.io/badge/security-bandit%20%C2%B7%20Trivy%20%C2%B7%20TruffleHog%20clean-red.svg)](SECURITY.md)
+[![Security checks](https://img.shields.io/badge/security-checks%20in%20CI-blue.svg)](SECURITY.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 </div>
@@ -55,11 +53,15 @@ Database-level tenant isolation (PostgreSQL RLS) Â· Fail-closed paths are cove
 
 ## 1. Executive Summary
 
-**Synapse Memory** (v1.5.2) is a persistent, encrypted, multi-tenant memory layer that solves the
+**Synapse Memory** is a persistent, encrypted, multi-tenant memory layer that addresses the
 statelessness of LLM APIs. It ingests text, embeds it, deduplicates it, stores it encrypted, and later
 returns **only the most relevant context that fits a finite token budget** â€” fused across lexical and
 dense retrieval, decayed by recency and usage, and packed by dynamic programming instead of naive
 truncation.
+
+**Version boundary:** the latest published Python SDK is v1.5.2; the HTTP API compatibility
+track is v1; the default container image track remains v1.3.1. The current source tree may contain
+changes made after the published SDK artifact.
 
 | | |
 |---|---|
@@ -67,9 +69,9 @@ truncation.
 | **Surfaces** | HTTP engine (FastAPI, `:8008`) · Node gateway + React dashboard (`:3000`) · Python SDK (`synapse-memory-engine` 1.5.2 on PyPI) · MCP server (`synapse-mcp` / `synapse-memory-engine`) |
 | **Storage** | PostgreSQL 16 + pgvector HNSW (production) Â· SQLite (single-node dev) â€” both with Fernet field encryption |
 | **Integrations** | LangChain Â· LlamaIndex Â· raw HTTP (any language) |
-| **Deployment** | Docker Compose (4 services) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
+| **Deployment** | Docker Compose (5 services: gateway, engine, one-shot DB provisioner, PostgreSQL, Redis) Â· Kubernetes Helm chart (split engine/gateway + HPA) Â· bare `uvicorn` |
 | **Guarantees** | Database-level tenant isolation (RLS) Â· fail-closed (no silent fallbacks) Â· least-privilege DB roles Â· SHA-pinned CI |
-| **Quality gates** | flake8 Â· mypy (26 files) Â· bandit Â· Trivy (CRITICAL,HIGH) Â· TruffleHog Â· 150+ pytest Â· live pgvector integration suite |
+| **Quality gates** | flake8 Â· mypy type checks Â· bandit Â· Trivy (CRITICAL,HIGH) Â· TruffleHog Â· pytest unit, contract, security and integration suites Â· live pgvector integration suite |
 
 ---
 
@@ -241,7 +243,7 @@ flowchart LR
 flowchart TD
     REQ["Incoming request"] --> AUTH{"API key valid<br/>+ scope + tenant?"}
     AUTH -->|no| GEN403["HTTP 403 generic<br/>'Authentication failed.'<br/>detail to audit log"]
-    AUTH -->|yes| RLIM{"Rate limit<br/>120 req/min per key+path"}
+    AUTH -->|yes| RLIM{"Rate limit<br/>120 req/min per IP + X-Synapse-API-Key hash + route<br/>Bearer-only/anonymous: IP bucket"}
     RLIM -->|exceeded| GEN429["HTTP 429 +<br/>synapse_rate_limit_rejections_total"]
     RLIM -->|ok| DB{"Database reachable?"}
     DB -->|no| GEN503["HTTP 503 â€” never fake success<br/>/liveness OK, /readiness 503"]
@@ -262,12 +264,12 @@ flowchart TD
 
 | Engine | Algorithm | Complexity | Key parameters & behavior |
 |---|---|---|---|
-| `HybridSearch` | BM25 (PostgreSQL FTS) + cosine (HNSW) fused by Reciprocal Rank Fusion | O(n) per channel | k=60; `COALESCE`-safe per-channel scores (NULL channel never zeroes a hit); top-100 per pool, dedup by id before fusion |
+| `HybridSearch` | BM25 (PostgreSQL FTS) + cosine (HNSW approximate nearest-neighbor) fused by Reciprocal Rank Fusion | Index-assisted; workload/selectivity dependent | k=60; `COALESCE`-safe per-channel scores; top-100 per pool, dedup by id before fusion |
 | `KnapsackPacker` | 0/1 dynamic programming with greedy fallback | O(n Â· budget) | `value = relevance Ã— 1000`, `weight = token_cost`; greedy kicks in when `n Ã— budget > 2M`; hard cap `max_token_budget â‰¤ 8000` |
 | `DecayEngine` | Ebbinghaus forgetting curve Ã— usage strength | O(1) per node | `relevance Ã— e^(âˆ’t/S)` with **`S = R Ã— D` composition** (retention Ã— access); `S = 86400 Ã— (1 + access_count Ã— 0.45)`; floor at 0.10; RLAIF feedback adjusts confidence |
 | `Deduplicator` | Two-stage: lexical screen â†’ dense verify | O(n) per insert | Jaccard token overlap prefilter, cosine â‰¥ 0.85 confirms; merges confidence + supersede chain instead of discarding |
-| `SecurityManager` | SHA-256 key hashing + Fernet + scope RBAC | O(1) per request | Keys hashed at rest (never stored/returned plaintext); scopes `memories:read/write/delete`, `admin`; tenant from key or `X-Tenant-ID`; full audit trail |
-| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per key+path (tunable); Redis outage degrades to per-replica windows â€” never fails requests |
+| `SecurityManager` | SHA-256 key hashing + Fernet + scope RBAC | O(1) per request | Keys hashed at rest; scopes include `memories:read/write/delete/trust`, `agent-runs:read/write/delete`, and `admin`; tenant is resolved from the authenticated principal; a tenant-bound key may only assert its own tenant via `X-Tenant-ID`, while only `platform_admin` may explicitly select another tenant; security audit events are buffered (see `SECURITY.md` for durability limits) |
+| `RateLimiter` | Redis sorted-set sliding window (Lua) / in-process fallback | O(log n) | 120 req/min per client IP + truncated `X-Synapse-API-Key` hash + route bucket (tunable); bearer-only/anonymous callers use IP alone; all agent-run paths share one bucket; Redis outage degrades to per-replica windows |
 | `ThreadedConnectionPool` | Thread-safe pool with acquire timeout | O(1) | Rollback-on-return (no transaction leakage); `pool_stats()` exported to `/metrics`; ThreadedConnectionPool for multi-worker safety |
 | `PGVectorMemoryStore` | pgvector + HNSW + `FORCE ROW LEVEL SECURITY` | index-assisted | Explicit `tenant_id` predicate **in addition to** RLS; fail-closed on errors; migrate-then-run aware (`apply_schema=False`) |
 | `SQLiteMemoryStore` | File-backed SQLite | O(n) | Single-node development only; app-level tenant scoping; same encryption and dedup contracts |
@@ -297,21 +299,21 @@ Dedup merge     = Jaccard â‰¥ threshold  AND  cosine â‰¥ 0.85  â†’ 
 | | SHA-256 hashed API keys, scope RBAC, generic auth errors (no reason leakage) | âœ… |
 | | PostgreSQL `FORCE ROW LEVEL SECURITY` + explicit tenant predicates | âœ… |
 | | Least-privilege DB roles (DML-only runtime role, `NOBYPASSRLS`, verified in CI) | âœ… |
-| | PII scrubbing (emails, phones, SSNs, cards, `sk-*` keys, Aadhaar, PAN) | âœ… |
-| | GDPR right-to-erasure (`/api/security/gdpr-delete` with audited `deleted_count`) | âœ… |
+| | Best-effort regex-v2 PII pattern masking (emails, phones, SSNs, cards, `sk-*` keys, Aadhaar, PAN); not full DLP | âœ… |
+| | GDPR right-to-erasure (`/api/security/gdpr-delete` returns `deleted_count`; audit event buffered by default) | âœ… |
 | | Distributed rate limiting (Redis) + audit log export (SIEM-ready) | âœ… |
 | **Reliability** | Fail-closed: 503 on DB outage, refuse-to-start on missing schema | âœ… |
 | | Liveness vs readiness probes (DB-independent vs DB-backed) | âœ… |
 | | Thread-safe connection pool, rollback-on-return, pool metrics | âœ… |
-| | Idempotent forward-only migrations (schema v4), backup/restore drill | âœ… |
-| | Load/resilience suite (concurrency, outages, restarts, bursts â€” 17 tests) | âœ… |
+| | Idempotent forward-only migrations (current schema v7), backup/restore drill | âœ… |
+| | Load/resilience suite (concurrency, outages, restarts, bursts) | âœ… |
 | **Operations** | Live Prometheus `/metrics` (requests, p50/p95, auth, pool, packing) | âœ… |
 | | Split Docker images + Trivy scanning; Helm chart with HPA + Ingress | âœ… |
 | | Compose health gating; ops runbook; branch-protection spec | âœ… |
 | **Ecosystem** | Python SDK `SynapseClient` (typed, retries, envelope-aware) | âœ… |
 | | LangChain & LlamaIndex integrations | âœ… |
 | | React dashboard (retrieval, decay, knapsack, security, graph tabs) | âœ… |
-| | Docker Compose (4 services) + Kubernetes Helm chart | âœ… |
+| | Docker Compose (5 services: gateway, engine, one-shot DB provisioner, PostgreSQL, Redis) + Kubernetes Helm chart | âœ… |
 
 ---
 
@@ -384,7 +386,7 @@ cp deploy/.env.example deploy/.env
 
 # Generate five distinct secrets for deploy/.env:
 python -c "import secrets; print('syn_live_' + secrets.token_hex(24))"           # SYNAPSE_API_KEY
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"  # SYNAPSE_ENCRYPTION_KEY
+python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"  # SYNAPSE_ENCRYPTION_KEY
 python -c "import secrets; print(secrets.token_urlsafe(32))"                     # POSTGRES_PASSWORD (bootstrap superuser)
 python -c "import secrets; print(secrets.token_urlsafe(32))"                     # SYNAPSE_ADMIN_DB_PASSWORD (migration role)
 python -c "import secrets; print(secrets.token_urlsafe(32))"                     # SYNAPSE_APP_DB_PASSWORD (runtime role)
@@ -395,7 +397,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"                    
 # required value is missing; the API key and encryption key are not passwords
 # for the PostgreSQL bootstrap, migration, or runtime database roles.
 
-docker compose -f deploy/docker-compose.yml up -d
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
 ```
 
 **Clean-install path (empty volume).** The engine connects as `synapse_app`, a
@@ -488,7 +490,7 @@ PYTHONPATH=sdk/python uvicorn synapse_memory.api.fastapi_server:app --port 8008
 
 ---
 
-### 6.2 Reproducible agent reliability demo
+### 6.6 Reproducible agent reliability demo
 
 The SDK also includes a deterministic, local-only example of the opt-in run guard.
 It simulates a read-only tool timing out twice, then verifies that an equivalent
@@ -594,7 +596,7 @@ python scripts/provision_db_roles.py --verify-only   # must exit 0
 | Schema | **v7 ledger** | forward-only; v7 adds memory provenance, temporal validity, and retraction metadata |
 | Python | 3.10 / 3.11 / 3.12 | CI-tested matrix |
 | Node.js | â‰¥ 20.19 (20.x, 22.x in CI) | gateway build matrix |
-| PostgreSQL | 16 + pgvector â‰¥ 0.2 | HNSW index, `tsvector`, RLS |
+| PostgreSQL | 16 + pgvector â‰¥ 0.7.0 | Required for halfvec HNSW with 3,072-dimensional Gemini embeddings; also uses `tsvector` and RLS |
 
 ---
 
@@ -640,7 +642,7 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `RATE_LIMIT_PER_MIN` | `120` | Per key + path on mutating/heavy-retrieval routes |
+| `RATE_LIMIT_PER_MIN` | `120` | Per client IP + truncated `X-Synapse-API-Key` hash + route bucket on memory mutation/heavy-retrieval and all agent-run routes; bearer-only/anonymous callers use IP alone |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
 | `REDIS_URL` | â€” | When set: distributed Redis sorted-set window across ALL replicas; unset: in-process per replica. Redis outage never fails requests |
 | `TOKEN_BUDGET_MAX` | `1500` | Default knapsack budget cap (hard limit 8000) |
@@ -657,9 +659,8 @@ Single source of truth: [`deploy/.env.example`](deploy/.env.example) (compose) a
 
 | Variable | Default | Description |
 |---|---|---|
-| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | DML-only runtime role (non-owner, `NOBYPASSRLS`) |
-| `SYNAPSE_DB_ADMIN_ROLE` | `synapse_admin` | Non-superuser schema-migration role (DDL only) |
-| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | Non-owner, DML-only API runtime role; must not own tables or have `BYPASSRLS` |
+| `SYNAPSE_DB_ADMIN_ROLE` | `synapse_admin` | Non-superuser schema-migration role; not used for API traffic |
+| `SYNAPSE_DB_RUNTIME_ROLE` | `synapse_app` | DML-only, non-owner API role; must not be superuser or have `BYPASSRLS` |
 | `SYNAPSE_BOOTSTRAP_DATABASE_URL` | â€” | Bootstrap/superuser DSN for extension installation and role provisioning only |
 | `SYNAPSE_MIGRATION_DATABASE_URL` | â€” | Separate DSN used for schema migrations; must not be the bootstrap role |
 | `SYNAPSE_APP_DB_PASSWORD` / `SYNAPSE_ADMIN_DB_PASSWORD` | â€” | Distinct passwords for runtime and migration roles |
@@ -800,13 +801,13 @@ flowchart TD
     subgraph L1["Layer 1 â€” Edge"]
         TLS["TLS termination (ingress)"]
         CORS["CORS allowlist"]
-        RL["Rate limit 120 req/min/key<br/>fail-closed"]
+        RL["Rate limit 120 req/min<br/>IP + key hash + route bucket<br/>Redis → in-process fallback"]
     end
     subgraph L2["Layer 2 â€” Authentication & authorization"]
         KEY["API key: SHA-256 at rest<br/>never stored or echoed plaintext"]
-        SCOPE["RBAC scopes: memories:read/write/delete, admin"]
+        SCOPE["RBAC scopes: memories:read/write/delete/trust<br/>agent-runs:read/write/delete; admin"]
         TEN["Tenant resolution<br/>resolve_tenant rejects mismatch (403)"]
-        AUD["Audit log: every auth event<br/>+ destructive action"]
+        AUD["Buffered security audit events<br/>not synchronous commit receipts"]
     end
     subgraph L3["Layer 3 â€” Data"]
         ENC["Fernet field encryption (content)<br/>AES-128-CBC + HMAC-SHA256"]
@@ -818,7 +819,7 @@ flowchart TD
         SHA["Actions pinned to full commit SHAs"]
         BANDIT["bandit + Trivy (CRITICAL,HIGH)"]
         SECRET["TruffleHog secret scan (base/head)"]
-        BP["Branch protection: required checks + CODEOWNERS"]
+        BP["Branch protection: required checks + configured review policy"]
     end
     L1 --> L2 --> L3 --> L4
 ```
@@ -833,9 +834,9 @@ flowchart TD
 | Tenancy | `FORCE ROW LEVEL SECURITY` on pgvector **+** app-level `resolve_tenant` | live CI job with least-privilege role (`test_pgvector_integration.py`) |
 | Least privilege | `provision_db_roles.py`: DML-only runtime role, invariant fails the build | `test_db_role_provisioning.py` |
 | Encryption at rest | Fernet field-level on `content` (+ `content_plain` search projection) | `test_encryption.py` |
-| PII | Regex scrubbing: emails, phones, SSNs, credit cards, `sk-*`, Aadhaar, PAN | `test_p0_safety_regressions.py` |
-| GDPR | `POST /api/security/gdpr-delete` â€” per-tenant hard delete, audited count | contract tests |
-| Abuse control | Redis distributed sliding-window limiter; 429s metricized | `test_rate_limit.py` (14) |
+| PII | Best-effort regex-v2 pattern masking: emails, phones, SSNs, cards, `sk-*`, Aadhaar, PAN; not full DLP | `test_p0_safety_regressions.py` |
+| GDPR | `POST /api/security/gdpr-delete` â€” per-tenant hard delete; audit event is buffered by default | contract tests |
+| Abuse control | Redis distributed sliding-window limiter; 429s metricized | `test_rate_limit.py` |
 | Secrets hygiene | TruffleHog on push/PR (base..head), SHA-pinned actions | CI `secret-scan` job |
 | Vulnerabilities | bandit (Python), Trivy CRITICAL+HIGH (images), mypy strict typing | CI matrix |
 
@@ -888,20 +889,19 @@ engine logs, audit entries, and the gateway â€” one id correlates the whole
 
 ## 13. Testing & Quality Gates
 
-### CI matrix (`.github/workflows/ci.yml`, all actions SHA-pinned)
+### CI pipeline (all actions SHA-pinned)
 
-| Job | What it proves |
-|---|---|
-| `python-lint-and-type` (3.10 Ã— 3.11 Ã— 3.12) | flake8 clean, mypy strict, bandit clean, **clean module imports** |
-| `python-tests` (3.10 Ã— 3.11 Ã— 3.12) | full pytest suite (offline: no network, no external DB) |
-| `frontend-build` (Node 20.x Ã— 22.x) | `tsc --noEmit` lint + production Vite bundle |
-| `container-build` | monolithic image builds (validation) |
-| `python-pgvector-integration-tests` (PG16 service) | **live RLS/tenancy proof**: provision roles â†’ migrate as admin â†’ grant DML â†’ verify invariant â†’ run pgvector suite |
-| `split-image-build` | engine + gateway images, compose config valid, **Trivy CRITICAL+HIGH** on both |
-| `helm-validate` | `helm lint`, template render, YAML parse + offline contract tests |
-| `secret-scan` | TruffleHog across `github.event.before..github.event.after` (push) / base..head (PR) |
+The pipeline uses explicit display names; the exact current contexts include
+Python 3.10/3.11/3.12 tests and lint/type checks, Node.js Frontend & Gateway
+Build (20.x and 22.x), Python PGVector Integration Tests, Docker Container
+Image Validation, Split Docker Images + Compose Smoke, Helm Template
+Validation, Secret Scan, Version Consistency, Production Startup Guard,
+Deployment Smoke (Compose), Deterministic Agent Reliability Fault Injection,
+Reproducible Retrieval Benchmark, and Semantic Retrieval + Packing Evaluation.
+Matrix expansion and optional workflows can change the total job count; use
+the Actions run for the exact commit as the source of truth.
 
-### Local gates (mirror CI exactly)
+### Local gates (core subset; CI remains authoritative)
 
 ```bash
 pip install -r requirements-dev.txt && pip install -e "sdk/python[all,dev]"
@@ -910,23 +910,27 @@ PYTHONPATH=sdk/python pytest sdk/python/tests -v      # unit + integration tests
 flake8 sdk/python/synapse_memory scripts --config=setup.cfg
 mypy sdk/python/synapse_memory --config-file=setup.cfg
 bandit -r sdk/python/synapse_memory scripts -s B101,B104,B105,B110,B310,B311,B608
+python scripts/check_version_consistency.py
+python scripts/validate_docs.py
 npm ci && npm run lint && npm run build
+
+# PostgreSQL, Docker, Helm, secret scans and benchmark gates run in GitHub Actions.
 ```
 
 ### Test suite map
 
-The suite includes unit, contract, security, resilience and PostgreSQL integration tests. Database- and provider-gated cases must be explicitly enabled in a disposable test environment; passing the default offline suite does not prove every production configuration.
+The suite includes unit, contract, security, resilience, backup/restore and PostgreSQL integration tests. Test files and counts change as coverage evolves; read the test tree and the exact CI run rather than relying on a copied test count. Database- and provider-gated cases must be explicitly enabled in a disposable test environment; passing the default offline suite does not prove every production configuration.
 
-| Suite | Tests | Proves |
-|---|---|---|
-| `test_load_resilience.py` | 17 | parallel writers/readers lose nothing; DB outage fail-fast + recovery; slow provider degradation; crash-restart durability; 1000-row corpus |
-| `test_rate_limit.py` | 14 | limiter behavior incl. window edges |
-| `test_db_role_provisioning.py` | 20 | role invariants, idempotency, `--verify-only` |
-| `test_helm_chart.py` | 18 | offline Helm rendering contracts (env ordering, split services) |
-| `test_p1_contract_regressions.py` | 9 | API envelope, metrics emission, error taxonomy |
-| `test_p0_safety_regressions.py` | 4 | P0 regressions incl. PII scrubbing, fail-closed paths |
-| `test_pgvector.py` (offline) / `test_pgvector_integration.py` (live CI job) | 3 + 16 | RLS isolation with the **real runtime role** (not just owner) |
-| `test_encryption.py`, `test_auth_multitenancy.py`, `test_migrations.py`, and the rest | 63 | engine-by-engine contracts (see Â§4) |
+| Suite | Proves |
+|---|---|
+| `test_load_resilience.py` | concurrent readers/writers, database outage and recovery, slow-provider behavior and restart durability |
+| `test_rate_limit.py` | limiter behavior, window boundaries, backend fallback and rejection semantics |
+| `test_db_role_provisioning.py` | role invariants, idempotency and `--verify-only` behavior |
+| `test_helm_chart.py` | offline Helm rendering contracts, environment ordering and split services |
+| `test_p1_contract_regressions.py` | API envelopes, metrics emission and error taxonomy |
+| `test_p0_safety_regressions.py` | safety regressions including PII masking and fail-closed paths |
+| `test_pgvector.py` / `test_pgvector_integration.py` | RLS isolation with the **real runtime role** (not just the table owner) |
+| Encryption, auth, migrations, audit and run-trace suites | engine, storage and SDK contracts; inspect the current test tree for full coverage |
 
 ---
 
@@ -961,7 +965,7 @@ flowchart TD
     Q2 -->|yes| DBACT["pgvector down / DSN / pool exhausted<br/>check /health + synapse_db_pool_in_use<br/>failover DB, restart engine"]
     Q2 -->|no| ENG["engine down entirely<br/>check crash-loop logs<br/>(missing schema? env ordering?)"]
     Q1 -->|no| Q3{"429 spike?"}
-    Q3 -->|yes| RATE["per-key burst<br/>check synapse_rate_limit_rejections_total<br/>verify Redis backend active, raise limit or re-key"]
+    Q3 -->|yes| RATE["IP / API-key-hash / route bucket<br/>check synapse_rate_limit_rejections_total<br/>verify Redis backend active, raise limit or re-key"]
     Q3 -->|no| Q4{"403 / cross-tenant concern?"}
     Q4 -->|yes| SEC["rotate keys, audit GET /api/auth/audit<br/>verify resolve_tenant rejects (403)<br/>treat runtime DSN as sensitive"]
     Q4 -->|no| APP["app-level error<br/>trace with X-Request-ID"]
@@ -975,7 +979,7 @@ flowchart TD
 | `/readiness` 503, `/liveness` OK | DB issue | triage order: `/health` â†’ `/metrics` pool gauges â†’ failover |
 | 404 `{simulated: true}` on demo routes | demo routes gated off | expected in prod (`ENABLE_DEMO_ROUTES=false`) |
 | Literal `$(DB_PASSWORD)` in DSN after Helm | env ordering edited | `DB_PASSWORD` must precede `DATABASE_URL` in `deployment.yaml` |
-| 429 on one tenant | key-level burst | confirm `synapse_rate_limit_backend{backend="redis"}` for multi-replica |
+| 429 on one tenant | IP / API-key-hash / route bucket | confirm `synapse_rate_limit_backend{backend="redis"}` for multi-replica |
 
 ### Scaling
 
@@ -999,8 +1003,8 @@ flowchart TD
 | [`docs/backup-recovery.md`](docs/backup-recovery.md) | backup strategy + `scripts/backup_restore_drill.py` drill |
 | [`docs/performance-baseline.md`](docs/performance-baseline.md) | measured baseline + 5-step SLO process |
 | [`docs/production-hardening-baseline.md`](docs/production-hardening-baseline.md) | Historical hardening checklist, known gaps and current verification status |
-| [`docs/branch-protection.md`](docs/branch-protection.md) | GitHub rule settings: required checks, CODEOWNERS, stale-dismiss |
-| [`docs/publishing.md`](docs/publishing.md) | PyPI release pipeline (`synapse-memory-engine`), trusted publishing, fresh-install guarantee |
+| [`docs/branch-protection.md`](docs/branch-protection.md) | GitHub rule settings: required checks and configured review policy |
+| [`docs/publishing.md`](docs/publishing.md) | PyPI release pipeline (`synapse-memory-engine`), trusted publishing and fresh-install verification |
 | [`SECURITY.md`](SECURITY.md) | threat model, known limitations, vulnerability disclosure |
 | [`CHANGELOG.md`](CHANGELOG.md) | release history + compatibility matrix |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) Â· [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | PR workflow, code of conduct |
@@ -1018,17 +1022,17 @@ Synapse-Memory/
 â”‚   â”‚   â”‚                           # decay_engine, deduplicator, auth, encryption, embedder,
 â”‚   â”‚   â”‚                           # sqlite_db, pgvector_db, rate_limiter, observability,
 â”‚   â”‚   â”‚                           # pruner, migrations
-â”‚   â”‚   â”œâ”€â”€ api/fastapi_server.py   # HTTP engine :8008 (26 routes, envelope, metrics)
+â”‚   â”‚   â”œâ”€â”€ api/fastapi_server.py   # HTTP engine :8008 (versioned API, envelopes, metrics)
 â”‚   â”‚   â”œâ”€â”€ client.py               # SynapseClient (typed, retries, envelope-aware)
 â”‚   â”‚   â”œâ”€â”€ integrations/           # langchain.py, llamaindex.py
 â”‚   â”‚   â””â”€â”€ cli/synapse_cli.py      # synapse / synapse-memory entrypoints
 â”‚   â”œâ”€â”€ benchmark/                  # bench_suite.py (offline, projections labeled)
-â”‚   â””â”€â”€ tests/                      # 23 suites: P0/P1 regressions, load, pgvector, helm, â€¦
-â”œâ”€â”€ src/                            # React dashboard (13 tabs: retrieval, decay, knapsack,
+â”‚   â””â”€â”€ tests/                      # unit, contract, security, integration, load and migration tests â€¦
+â”œâ”€â”€ src/                            # React dashboard (retrieval, decay, knapsack,
 â”‚                                   # security, poisoning lab, RLAIFF, graphs, â€¦)
 â”œâ”€â”€ server.ts                       # Node gateway :3000 (proxy, CORS, readiness)
 â”œâ”€â”€ deploy/
-â”‚   â”œâ”€â”€ docker-compose.yml          # 4 services, health-gated dependencies
+â”‚   â”œâ”€â”€ docker-compose.yml          # engine, gateway, db-provision, PostgreSQL and Redis; health-gated
 â”‚   â”œâ”€â”€ .env.example                # single source of truth for configuration
 â”‚   â””â”€â”€ helm-chart/                 # engine+gateway Deployments, HPA, Ingress, NOTES.txt
 â”œâ”€â”€ scripts/
@@ -1036,7 +1040,7 @@ Synapse-Memory/
 â”‚   â””â”€â”€ backup_restore_drill.py     # backup/restore drill
 â”œâ”€â”€ docs/                           # see Â§16 Documentation Index
 â”œâ”€â”€ examples/knowledge_assistant_api/  # end-to-end example server
-â”œâ”€â”€ .github/workflows/ci.yml        # 8-job matrix, SHA-pinned actions
+â”œâ”€â”€ .github/workflows/ci.yml        # Python/Node/DB/container/security/benchmark CI; SHA-pinned actions
 â”œâ”€â”€ Dockerfile.engine / Dockerfile.gateway   # split production images
 â”œâ”€â”€ SECURITY.md Â· CODEOWNERS Â· CHANGELOG.md
 ```
@@ -1066,7 +1070,7 @@ Open production-readiness work: validate a fresh PostgreSQL/pgvector Compose dep
 2. Branch from `main`; all local gates must pass before pushing (Â§13 commands).
 3. CI must be green on your PR â€” lint/type, tests (3 Python versions), frontend build,
    container scans, Helm validation, secret scan.
-4. CODEOWNERS review required; branch protection spec in
+4. Request the applicable maintainer/Code Owner review; whether it is a hard merge requirement depends on the live branch-protection rule. See
    [`docs/branch-protection.md`](docs/branch-protection.md).
 5. Keep docs in sync: user-visible changes update `CHANGELOG.md` + relevant `docs/*` page.
 
@@ -1074,9 +1078,9 @@ Open production-readiness work: validate a fresh PostgreSQL/pgvector Compose dep
 flowchart LR
     F["Fork / branch"] --> L["Local gates<br/>flake8 Â· mypy Â· bandit Â· pytest Â· npm build"]
     L --> P["Open PR"]
-    P --> CI["CI matrix (8 jobs, SHA-pinned)"]
+    P --> CI["CI pipeline (matrix-expanded, SHA-pinned checks)"]
     CI -->|red| F
-    CI -->|green| R["CODEOWNERS review<br/>+ required checks"]
+    CI -->|green| R["Maintainer / Code Owner review<br/>+ required checks"]
     R --> M["Merge to main<br/>â†’ release gate green"]
 ```
 

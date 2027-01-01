@@ -16,17 +16,18 @@ class KeyManagementProvider:
     """
     Durable encryption key manager with team-safe loading order.
 
-    Resolution order (first hit wins):
-      1. `SYNAPSE_ENCRYPTION_KEY` — raw 32-byte urlsafe-base64 Fernet key.
-      2. `SYNAPSE_ENCRYPTION_KEY_B64_FILE` — path to a file containing ONLY the key.
+    Resolution order (first configured source wins):
+      1. `SYNAPSE_ENCRYPTION_KEYS` — comma-separated Fernet keys; the existing
+         memory-store provider selects only the first key. This is not
+         MultiFernet and does not provide multi-key decryption/rotation.
+      2. `SYNAPSE_ENCRYPTION_KEY` — one raw 32-byte urlsafe-base64 Fernet key.
+      3. `SYNAPSE_ENCRYPTION_KEY_B64_FILE` — path to a file containing ONLY the key.
          (The correct way to inject a secret in Docker/K8s without baking it
          into the image or leaving it in process args.)
-      3. KMS/Vault provider hook: if `SYNAPSE_KMS_PROVIDER` is set, the matching
-         loader below is invoked with `SYNAPSE_KMS_KEY_REF`. Providers are
-         best-effort optional — unknown or misconfigured providers raise, never
-         silently fall through, so a prod boot fails loudly instead of
-         encrypting with a throwaway key.
-      4. Local keyfile (dev fallback): `SYNAPSE_KEY_FILE` (default `.synapse_key`).
+      4. KMS/Vault provider hook: if `SYNAPSE_KMS_PROVIDER` is set, the matching
+         loader below is invoked with `SYNAPSE_KMS_KEY_REF`. Unknown or
+         misconfigured providers raise rather than silently falling back.
+      5. Local keyfile (dev fallback): `SYNAPSE_KEY_FILE` (default `.synapse_key`).
 
     Production deployments MUST use (1), (2), or (3). The local keyfile (4) is a
     convenience that must never back team/production data.
@@ -37,9 +38,11 @@ class KeyManagementProvider:
 
         Resolution order (first configured source wins):
           1. `SYNAPSE_ENCRYPTION_KEYS` — comma-separated list of urlsafe-base64
-             Fernet keys. The first key encrypts new writes; every listed key can
-             decrypt, so older keys can be retired without re-encrypting existing
-             ciphertext (MultiFernet rotation).
+             Fernet keys. `get_encryption_key()` and the current
+             `FernetEncryptionProvider` select only the first value. Additional
+             values are returned by this helper but are **not** tried by the
+             memory-store decrypt path. This does not implement MultiFernet or
+             safe key rotation.
           2. `SYNAPSE_ENCRYPTION_KEY` — single key (backward compatible).
           3. `SYNAPSE_ENCRYPTION_KEY_B64_FILE` — path to a file containing ONE key.
           4. KMS/Vault provider hook (`SYNAPSE_KMS_PROVIDER` + `SYNAPSE_KMS_KEY_REF`).
@@ -50,7 +53,7 @@ class KeyManagementProvider:
         """
         keys: List[bytes] = []
 
-        # 1. Direct env key(s) — comma separated; first listed key encrypts.
+        # 1. Direct env key(s) — comma separated. The current store selects only the first.
         env_keys = os.environ.get("SYNAPSE_ENCRYPTION_KEYS")
         if env_keys:
             for k in env_keys.split(","):

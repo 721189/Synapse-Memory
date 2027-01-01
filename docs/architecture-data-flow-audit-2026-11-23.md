@@ -6,6 +6,8 @@
 
 > This is a source-code inspection, not an independent penetration test, deployment review, or compliance assessment. Statements below distinguish implemented behavior from recommendations and items that still require runtime verification.
 
+> **Follow-up status — 2026-12-27:** this file remains a dated 2026-11-23 inspection snapshot. Since that snapshot, the repository has added/advanced the opt-in `SynapseRun` guard, persistent tenant-scoped run/event APIs, retrieval evidence and provenance (overall schema v7), and a metadata-only run inspector. Do not use this dated report as the current inventory; see the current [agent-reliability roadmap](agent-reliability-product-roadmap.md), [API contract](api-reference.md), and [operations runbook](ops-runbook.md). The plaintext searchable projection and need for independent deployment/security review remain material limitations.
+
 ## 1. Executive summary
 
 The repository already contains substantially more than the earlier planning documents describe. In particular, the current main branch has a versioned, tenant-scoped agent-run trace store, API endpoints for run/event lifecycle, metadata allow-listing, idempotent event replay, PostgreSQL row-level security, and corresponding tests. The roadmap's older statement that no end-to-end run ledger exists is therefore stale and should be updated.
