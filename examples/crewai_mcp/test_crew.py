@@ -42,7 +42,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         self.assertFalse(params.tool_filter({"name": "synapse_clear_memories"}))
 
     def test_does_not_forward_model_or_unrelated_secrets(self) -> None:
-        params = build_synapse_server_params(self.environ)
+        params = build_synapse_mcp_config(self.environ)
         self.assertNotIn("OPENAI_API_KEY", params.env)
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", params.env)
         self.assertEqual(params.env["SYNAPSE_API_KEY"], "syn_live_test_only")
@@ -91,7 +91,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
             "http://[::1]:8008",
         ):
             with self.subTest(url=url):
-                params = build_synapse_server_params(
+                params = build_synapse_mcp_config(
                     dict(self.environ, SYNAPSE_BASE_URL=url)
                 )
                 self.assertEqual(params.env["SYNAPSE_BASE_URL"], url)
@@ -104,7 +104,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         ):
             with self.subTest(url=url):
                 with self.assertRaisesRegex(ValueError, "must use HTTPS"):
-                    build_synapse_server_params(
+                    build_synapse_mcp_config(
                         dict(self.environ, SYNAPSE_BASE_URL=url)
                     )
 
@@ -112,7 +112,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         for url in ("ftp://memory.example.test", "file:///tmp/synapse"):
             with self.subTest(url=url):
                 with self.assertRaisesRegex(ValueError, "absolute HTTP"):
-                    build_synapse_server_params(
+                    build_synapse_mcp_config(
                         dict(self.environ, SYNAPSE_BASE_URL=url)
                     )
 
@@ -128,7 +128,7 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         ):
             with self.subTest(url=url):
                 with self.assertRaises(ValueError):
-                    build_synapse_server_params(
+                    build_synapse_mcp_config(
                         dict(self.environ, SYNAPSE_BASE_URL=url)
                     )
 
@@ -136,12 +136,12 @@ class TestBuildSynapseServerParams(unittest.TestCase):
         incomplete = dict(self.environ)
         incomplete.pop("SYNAPSE_API_KEY")
         with self.assertRaisesRegex(ValueError, "SYNAPSE_API_KEY"):
-            build_synapse_server_params(incomplete)
+            build_synapse_mcp_config(incomplete)
 
     def test_rejects_non_release_version_strings(self) -> None:
         invalid = dict(self.environ, SYNAPSE_SDK_VERSION="1.5.2 --malicious-argument")
         with self.assertRaisesRegex(ValueError, "stable x.y.z"):
-            build_synapse_server_params(invalid)
+            build_synapse_mcp_config(invalid)
 
 
 if __name__ == "__main__":
