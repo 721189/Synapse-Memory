@@ -48,7 +48,6 @@ class TestBuildSynapseMcpConfig(unittest.TestCase):
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", params.env)
         self.assertEqual(params.env["SYNAPSE_API_KEY"], "syn_live_test_only")
 
-
     def test_engine_process_uses_an_explicit_environment_allowlist(self) -> None:
         inherited = {
             "PATH": "/usr/bin",
@@ -83,7 +82,6 @@ class TestBuildSynapseMcpConfig(unittest.TestCase):
             "OPENAI_API_KEY",
         ):
             self.assertNotIn(key, env)
-
 
     def test_allows_plain_http_for_loopback_only(self) -> None:
         for url in (
