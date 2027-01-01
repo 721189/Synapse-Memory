@@ -815,3 +815,11 @@ jobs:
       - name: Run offline configuration tests
         working-directory: examples/crewai_mcp
         run: python -m unittest -v
+
+      - name: Install the Synapse engine and uv launcher
+        run: |
+          python -m pip install "uv>=0.9,<1"
+          python -m pip install -e sdk/python
+
+      - name: Run live CrewAI-to-Synapse MCP bridge smoke
+        run: python examples/crewai_mcp/live_smoke.py
