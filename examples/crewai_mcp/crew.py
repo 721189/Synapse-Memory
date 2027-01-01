@@ -42,9 +42,14 @@ def _validate_synapse_base_url(value: str) -> str:
     API keys are sent to this endpoint by the MCP client. Reject URL userinfo,
     query strings, fragments, invalid ports, and non-HTTP schemes.
     """
-    base_url = value.strip()
-    if not base_url or any(
-        character.isspace() or ord(character) < 0x20 for character in base_url
+    base_url = value
+    if (
+        not base_url
+        or base_url != base_url.strip()
+        or any(
+            character.isspace() or ord(character) < 0x20
+            for character in base_url
+        )
     ):
         raise ValueError(
             "SYNAPSE_BASE_URL must not contain whitespace or control characters"
