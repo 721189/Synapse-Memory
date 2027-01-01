@@ -47,7 +47,7 @@ for the current scanner findings and unresolved package metadata.
 From this directory:
 
 ```bash
-uv sync
+uv sync --locked
 cp .env.example .env
 ```
 
@@ -94,7 +94,7 @@ delete, trust-elevation, or administrative scopes.
 ## Run
 
 ```bash
-uv run python crew.py
+uv run --locked python crew.py
 ```
 
 The agent connects to Synapse over MCP, retrieves context for the configured
@@ -105,7 +105,7 @@ filter limits the agent to the retrieval operation.
 Run the offline configuration tests with:
 
 ```bash
-uv run python -m unittest -v
+uv run --locked python -m unittest -v
 ```
 
 ## Security and limitations
