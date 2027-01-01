@@ -115,9 +115,12 @@ def _start_engine(repo_root: Path, db_path: Path, port: int) -> subprocess.Popen
             "NODE_ENV": "development",
         }
     )
+    engine_python = os.environ.get("SYNAPSE_ENGINE_PYTHON", sys.executable)
+    if not Path(engine_python).is_file():
+        raise RuntimeError("SYNAPSE_ENGINE_PYTHON must point to an installed Python executable")
     return subprocess.Popen(
         [
-            sys.executable,
+            engine_python,
             "-m",
             "uvicorn",
             "synapse_memory.api.fastapi_server:app",
