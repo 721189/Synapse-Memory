@@ -78,13 +78,15 @@ The workflow resolves the example dependencies from
 run, and uploads it as the `crewai-example-uv-lock` artifact from workflow run
 [#3326](https://github.com/721189/Synapse-Memory/actions/runs/53194489426).
 That artifact was generated from PR head `196dc3ca06d8167a92af6aded34b3c847c80a213`.
-The artifact has been recovered and validated against the current
-`examples/crewai_mcp/pyproject.toml`: the manifest blob SHA is identical at
-the artifact source commit and the current PR head. Local `uv lock --check`
+The artifact was recovered, validated against the current
+`examples/crewai_mcp/pyproject.toml`, and committed as
+`examples/crewai_mcp/uv.lock`. The manifest blob SHA was identical at the
+artifact source commit and the PR head before the lockfile commit. The committed
+lockfile's Git blob SHA is `7cf03e20a5a5ce8f33236744d543494a4f48b03f`, matching
+the recovered artifact byte-for-byte (239,481 bytes). Local `uv lock --check`
 and `uv sync --locked --dry-run` both pass and resolve 81 lock entries / 75
-installable packages. The repository does not yet check in
-`examples/crewai_mcp/uv.lock`; committing it remains required to make local
-dependency resolution identical by default.
+installable packages. The example README now uses `uv sync --locked` and
+locked `uv run` commands.
 
 Re-run the inventory whenever the example dependency manifest or lock changes.
 Do not infer license compatibility solely from a dependency name or an
