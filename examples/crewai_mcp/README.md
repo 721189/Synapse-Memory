@@ -3,7 +3,8 @@
 This example connects a CrewAI agent to an existing Synapse Memory engine
 through Synapse's published stdio MCP server. It uses CrewAI's native
 `Agent.mcps` API and `MCPServerStdio` configuration; it does not require
-`crewai-tools` or a custom Synapse-specific adapter.
+`crewai-tools`, the separate host-side `mcp` package, or a custom
+Synapse-specific adapter.
 
 The example is intentionally **read-only**: its native MCP tool filter exposes
 only `synapse_retrieve_memory` and requires an API key scoped to
@@ -19,12 +20,18 @@ included in the result, so it is not a side-effect-free database read.
   scope.
 - A model-provider API key supported by the configured CrewAI model.
 
-The example pins CrewAI to `1.15.56`, the MCP Python SDK to `1.30.0`,
-and `python-dotenv` to `1.2.5`. It launches the Synapse MCP server from the
-published `1.5.2` release.
+The CrewAI host environment pins `crewai==1.15.56` and
+`python-dotenv==1.2.5`. CrewAI's native `Agent.mcps` implementation includes
+its own MCP client, so the host does not need the separate `mcp` Python SDK
+or the legacy `crewai-tools[mcp]` adapter dependency.
 
-A checked-in `uv.lock` freezes the complete transitive dependency graph.
-Install the exact locked environment from this directory with:
+The Synapse server runs as a separate `uvx` subprocess from the published
+`synapse-memory-engine[mcp]==1.5.2` release. The `mcp` SDK is installed in
+that child environment through the Synapse package's `mcp` extra; it is not
+installed into the CrewAI host environment.
+
+A checked-in `uv.lock` freezes the CrewAI host environment. Install the exact
+locked dependencies from this directory with:
 
 ```bash
 uv sync --locked
@@ -35,12 +42,15 @@ Use `uv run --locked python crew.py` to run the example and
 tests. The `--locked` flag makes uv fail rather than silently re-resolve or
 rewrite the committed lockfile when the manifest and lock drift.
 
+API reference: [CrewAI 1.15.56 MCP integration documentation](https://docs.crewai.com/v1.15.56/en/mcp/overview).
+The pinned [CrewAI stdio transport source](https://github.com/crewAIInc/crewAI/blob/1.15.56/lib/crewai/src/crewai/mcp/transports/stdio.py)
+documents and implements the minimal inherited OS environment plus explicitly
+provided MCP environment values.
+
 The dependency-license workflow inventories this example's resolved Python
-dependencies separately from the SDK and Node dependencies. The native CrewAI
-integration avoids installing the unrelated `crewai-tools` package and its
-PyMuPDF document-processing dependency tree. See the
+dependencies separately from the SDK and Node dependencies. See the
 [dependency-license review](../../docs/crewai-mcp-dependency-license-review.md)
-for the current scanner findings and unresolved package metadata.
+for the scanner findings and release-level source evidence.
 
 ## Configure
 
@@ -63,9 +73,8 @@ commit `.env` or any credentials.
 The launcher allowlists the environment passed to the MCP subprocess:
 Synapse connection settings and basic process variables are forwarded, while
 model-provider credentials and unrelated secrets remain in the CrewAI process.
-CrewAI's stdio transport also inherits only its documented minimal process
-environment (such as `PATH` and the home directory) before applying this
-explicit allowlist.
+CrewAI's stdio transport inherits only its documented minimal process
+environment before applying this explicit allowlist.
 
 ## Seed a harmless test memory
 
