@@ -865,7 +865,7 @@ jobs:
         env:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          if git diff --quiet -- examples/crewai_mcp/uv.lock; then
+          if [ -z "$(git status --porcelain -- examples/crewai_mcp/uv.lock)" ]; then
             echo "CrewAI lockfile is already current."
             exit 0
           fi
