@@ -14,12 +14,16 @@ The first inventory attempt installed `pip-licenses` into the same virtual
 environment as the example, so the scanner and its own dependencies were
 included in the package count. This was identified during review. The workflow
 now installs the scanner in a separate environment and uses its `--python`
-option to inspect only the CrewAI example environment. The corrected inventory
-from the successful January 1, 2027 run contains **75 packages** in
-`crewai-example-third-party-licenses.json` (workflow run [#3326](https://github.com/721189/Synapse-Memory/actions/runs/53194489426)).
-This is the corrected count; the earlier 75-entry inventory was generated with
-the scanner installed in the same environment and must not be treated as the
-corrected result.
+option to inspect only the CrewAI example environment. The final inventory
+from workflow run [#1042](https://github.com/721189/Synapse-Memory/actions/runs/53208193377)
+on the final PR head contains **75 packages** in
+`crewai-example-third-party-licenses.json`. The run completed successfully
+and uploaded artifact `third-party-license-inventory` (artifact ID
+`18428303054`, SHA-256
+`df02bafcb4cc7a981c58ff52c510da64f40b498fb015585366509fde1eaab870`).
+The earlier corrected run #3326 had the same package count; the initial
+shared-scanner inventory is superseded and must not be treated as the final
+result.
 
 - No `pymupdf`, `pymupdf4llm`, or `pymupdf-layout` packages are present.
 - The earlier `crewai-tools[mcp]` dependency was removed because it brought
@@ -27,6 +31,12 @@ corrected result.
 - The scanner reports `UNKNOWN` for four distributions:
   `crewai==1.15.56`, `crewai-cli==1.15.56`, `crewai-core==1.15.56`, and
   `cel-python==0.5.0`.
+- Other reported license expressions worth retaining for downstream review
+  include `certifi==2026.11.20` (`MPL-2.0`),
+  `tqdm==4.70.2` (`MPL-2.0 AND MIT`),
+  `Pygments==2.21.1` (`BSD-2-Clause`), and `cffi==2.1.1`
+  (`MIT-0`). The raw scanner output retains the full metadata strings for
+  all packages; do not normalize or replace those values in this note.
 
 ## Source checks for scanner UNKNOWN entries
 
