@@ -89,6 +89,22 @@ memory content can itself be sensitive; MCP clients and model providers may
 receive tool output, so connect only trusted clients and apply your
 data-handling policy.
 
+## CrewAI example
+
+CrewAI's native `Agent.mcps` API with `MCPServerStdio` can launch the
+published Synapse stdio server without a custom CrewAI integration package.
+The example does not use the legacy `MCPServerAdapter`. See
+[`examples/crewai_mcp/`](../examples/crewai_mcp/README.md) for a pinned,
+runnable agent example.
+
+The example filters the MCP tool set to `synapse_retrieve_memory` and uses
+a tenant-bound API key with `memories:read`. Synapse retrieval still updates
+access metadata, and returned memory content can be sent to the model provider.
+The example therefore forwards only the Synapse connection settings and
+process variables to the MCP child process; model-provider credentials remain
+in the CrewAI process. Use only trusted model providers and non-sensitive test
+data while evaluating the integration.
+
 ## Support
 
 For MCP server and SDK support, contact the maintainer at `singhshivam20009@gmail.com` or open an issue in the [GitHub issue tracker](https://github.com/721189/Synapse-Memory/issues). Please do not include API keys, memory contents, prompts, or other sensitive customer data in public issues.

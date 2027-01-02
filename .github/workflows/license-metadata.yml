@@ -12,6 +12,7 @@ on:
       - "requirements*.txt"
       - "pyproject.toml"
       - "README.md"
+      - "examples/crewai_mcp/**"
       - "CONTRIBUTING.md"
       - "CHANGELOG.md"
       - "TRADEMARKS.md"
@@ -24,6 +25,7 @@ on:
       - "LICENSE"
       - "sdk/python/LICENSE"
       - "sdk/python/**"
+      - "examples/crewai_mcp/**"
       - ".github/workflows/license-metadata.yml"
 
 permissions:
@@ -135,6 +137,53 @@ jobs:
           mkdir -p reports
           pip-licenses --format=json --with-urls --from=mixed \
             > reports/python-third-party-licenses.json
+
+      - name: Resolve CrewAI example dependencies and generate license inventory
+        run: |
+          python -m pip install "uv>=0.9,<1"
+          CREWAI_VENV="$RUNNER_TEMP/crewai-example-environment"
+          LICENSE_VENV="$RUNNER_TEMP/crewai-license-scanner"
+          python -m venv "$CREWAI_VENV"
+          python -m venv "$LICENSE_VENV"
+          "$CREWAI_VENV/bin/python" -m pip install --upgrade pip
+          "$LICENSE_VENV/bin/python" -m pip install --upgrade pip pip-licenses
+          if [ ! -f examples/crewai_mcp/uv.lock ]; then
+            uv lock --project examples/crewai_mcp --python 3.11
+          fi
+          uv export --project examples/crewai_mcp --locked --no-dev \
+            --no-emit-project --format requirements-txt \
+            --output-file "$RUNNER_TEMP/crewai-example-requirements.txt"
+          "$CREWAI_VENV/bin/python" -m pip install \
+            -r "$RUNNER_TEMP/crewai-example-requirements.txt"
+          "$LICENSE_VENV/bin/pip-licenses" \
+            --python "$CREWAI_VENV/bin/python" \
+            --format=json --with-urls --from=mixed \
+            > reports/crewai-example-third-party-licenses.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          entries = json.loads(
+              Path("reports/crewai-example-third-party-licenses.json").read_text()
+          )
+          normalized = {
+              entry["Name"].lower().replace("_", "-")
+              for entry in entries
+          }
+          unexpected = sorted(
+              normalized
+              & {"pymupdf", "pymupdf4llm", "pymupdf-layout"}
+          )
+          if unexpected:
+              raise SystemExit(
+                  "The native CrewAI MCP example must not pull in the "
+                  f"PyMuPDF AGPL/commercial-licensed document stack: {unexpected}"
+              )
+          print(
+              "Verified: native CrewAI MCP dependency inventory excludes "
+              "the unrelated PyMuPDF document-processing packages."
+          )
+          PY
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
